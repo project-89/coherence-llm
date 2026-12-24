@@ -175,3 +175,44 @@ def test_u9_compiled_core_bridge_if_available() -> None:
         assert r_north_cut.verdict.answer != "Alpha" or r_north_cut.verdict.held is True
     finally:
         core.close()
+
+
+def test_u10_compiled_core_bridge_if_available() -> None:
+    u10_root = os.environ.get("COHERENCE_CORE_U10_ROOT")
+    if not u10_root or not Path(u10_root).is_dir():
+        pytest.skip("COHERENCE_CORE_U10_ROOT not set in environment")
+
+    core = PurePhysicsU9Bridge(
+        core_root=u10_root,
+        dim=32,
+        v_cap=32,
+        hold_margin=0.05,
+        enable_u10=True,
+    )
+    try:
+        assert core.u10_enabled is True
+        assert core.blob_magic == "CCU7BLBH"
+        sess = DetachableLivingMindSession(core, _DummyStatelessShell("Shell-A"))
+        sess.step("TEACH: Quorix -> Amber")
+        sess.step("TEACH: N1 -> N2")
+        sess.step("TEACH: N2 -> N3")
+        sess.step("TEACH: N3 -> N4")
+
+        dig_pre = core.state_digest()
+        d_before, d_after, blob_len = core.reflect_checkpoint_roundtrip(shift=3)
+        assert d_before == dig_pre == d_after
+        assert blob_len > 0
+
+        sess.detach_shell()
+        sess.swap_shell(_DummyStatelessShell("Shell-B"))
+        assert sess.step("ASK: Quorix", allow_writes=False).verdict.answer == "Amber"
+        assert sess.step("PLAN: N1 -> N4", allow_writes=False).verdict.path == ("N1", "N2", "N3", "N4")
+        assert sess.step("ASK: Quorix", read_cut_mask=core.cut_full_living, allow_writes=False).verdict.held is True
+
+        # Exercise U10 begin_episode + silence HOLD
+        core.begin_episode(0)
+        assert core.state_digest() != dig_pre
+        r_unk = sess.step("ASK: NeverTaughtEntity", allow_writes=False)
+        assert r_unk.verdict.act == "HOLD" and r_unk.verdict.held is True
+    finally:
+        core.close()

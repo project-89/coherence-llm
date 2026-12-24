@@ -25,6 +25,7 @@ zero agency decisions):
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -211,13 +212,30 @@ def _signed_permutation_matrix(dim: int, *, shift: int = 1) -> list[float]:
     return mat
 
 
+def _load_u7_binding(py_dir: Path) -> Any:
+    """Load `coherence_u7.py` isolated by resolved path so U9 and U10 bindings never collide."""
+    mod_path = (py_dir / "coherence_u7.py").resolve()
+    key = "coherence_u7_" + hashlib.sha256(str(mod_path).encode("utf-8")).hexdigest()[:12]
+    if key in sys.modules:
+        return sys.modules[key]
+    spec = importlib.util.spec_from_file_location(key, str(mod_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load binding spec from {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[key] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class PurePhysicsU9Bridge:
-    """Bridge to the certified compiled pure-physics `coherence-core` U9 organism (`libcoherence_ffi`).
+    """Bridge to certified compiled pure-physics `coherence-core` U9 / U10 (`libcoherence_ffi`).
 
     All memory, bond learning (`dK/dt != 0`), situation disambiguation, multi-hop wave
     planning (`cc_u7_look_ahead`), epistemic HOLD gating (`leastLead`), orthogonal frame
-    reflection (`save_reflected` / `wake_reflected`), and cryptographic `state_digest()`
-    execute exclusively inside compiled Rust FFI — zero neural networks, zero Python fallback.
+    reflection (`save_reflected` / `wake_reflected`), cryptographic `state_digest()`, and
+    (when `enable_u10=True`) U10 gyrotropic precession/transport, episodic refractoriness,
+    local surprise-calibrated arbitration, and signed role binding execute exclusively
+    inside compiled Rust FFI — zero neural networks, zero Python organism math.
     """
 
     def __init__(
@@ -233,35 +251,44 @@ class PurePhysicsU9Bridge:
         coordination: float = 10.0,
         beta: float = 8.0,
         hold_margin: float = 0.01,
+        alpha_ctx: float = 0.25,
+        roles: int = 0,
         initial_edge_k_grid: int = 250_000_000,
+        enable_u10: bool = False,
+        u10_write_cuts: int = 0,
+        expected_build_id: str | None = None,
     ) -> None:
-        root_env = os.environ.get("COHERENCE_CORE_U9_ROOT")
+        root_env = (
+            os.environ.get("COHERENCE_CORE_U10_ROOT") if enable_u10 else None
+        ) or os.environ.get("COHERENCE_CORE_U9_ROOT")
         root = Path(core_root) if core_root is not None else (Path(root_env) if root_env else None)
         if root is None or not root.is_dir():
             raise FileNotFoundError(
-                "Certified U9 core_root directory is required (pass core_root=... or set COHERENCE_CORE_U9_ROOT)."
+                "Certified core_root directory is required (pass core_root=... or set COHERENCE_CORE_U10_ROOT / COHERENCE_CORE_U9_ROOT)."
             )
         py_dir = root / "python"
         lib_path = root / "target" / "release" / "libcoherence_ffi.dylib"
         if not lib_path.is_file():
             lib_path = root / "target" / "release" / "libcoherence_ffi.so"
         if not (py_dir / "coherence_u7.py").is_file() or not lib_path.is_file():
-            raise FileNotFoundError(f"Missing U9 python binding or compiled shared library under {root}")
+            raise FileNotFoundError(f"Missing python binding or compiled shared library under {root}")
 
-        if str(py_dir) not in sys.path:
-            sys.path.insert(0, str(py_dir))
-        import coherence_u7 as u7  # type: ignore[import-not-found]
+        u7 = _load_u7_binding(py_dir)
 
         self._u7 = u7
         self._lib_path = lib_path
         self._lib = u7.load_library(lib_path)
         self._build_id = u7.build_id(self._lib)
+        if expected_build_id is not None and self._build_id != expected_build_id:
+            raise RuntimeError(f"Core build_id mismatch: {self._build_id} != {expected_build_id}")
+        self._u10_enabled = bool(enable_u10)
+        self._u10_write_cuts = int(u10_write_cuts)
         self._dim = int(dim)
         self._v_cap = int(v_cap)
         self._lifetime = int(lifetime)
         self._initial_edge_k_grid = int(initial_edge_k_grid)
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="u9-shell-")
-        self._custody_path = Path(self._tmpdir.name) / "u9_custody"
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="u10-shell-" if enable_u10 else "u9-shell-")
+        self._custody_path = Path(self._tmpdir.name) / "core_custody"
 
         cfg = u7.ConfigC()
         cfg.lifetime = self._lifetime
@@ -283,7 +310,7 @@ class PurePhysicsU9Bridge:
         cfg.hold_margin = float(hold_margin)
         cfg.noise_floor = 1e-6
         cfg.unadmitted_reserve = 0.05
-        cfg.alpha_ctx = 0.25
+        cfg.alpha_ctx = float(alpha_ctx)
         cfg.burg_alpha = 0.05
         cfg.kappa_surprise = 2.0
         cfg.g_min = 0.15
@@ -293,7 +320,7 @@ class PurePhysicsU9Bridge:
         cfg.route_read = 0
         cfg.hold_states = 0
         cfg.slow_bank = 0
-        cfg.roles = 0
+        cfg.roles = int(roles)
         cfg.limits = u7.DoseC(
             work=500_000,
             energy=500_000,
@@ -309,6 +336,11 @@ class PurePhysicsU9Bridge:
         self._org = u7.OrganismU7.create(
             cfg, self._custody_path, expected_build_id=self._build_id, lib_path=self._lib_path
         )
+        if self._u10_enabled:
+            if not hasattr(self._org, "enable_u10"):
+                self.close()
+                raise RuntimeError(f"Loaded core at {root} does not support U10 (enable_u10 missing).")
+            self._org.enable_u10(self._u10_write_cuts)
 
         # Pure lexicon bijection (label <-> orthogonal site index & symbol ID); NO facts stored here!
         self._label_to_site: dict[str, int] = {}
@@ -320,7 +352,16 @@ class PurePhysicsU9Bridge:
 
     @property
     def backend_name(self) -> str:
-        return f"coherence-core-u9:{self._build_id[:12]}"
+        tag = "coherence-core-u10" if self._u10_enabled else "coherence-core-u9"
+        return f"{tag}:{self._build_id[:12]}"
+
+    @property
+    def u10_enabled(self) -> bool:
+        return self._u10_enabled
+
+    @property
+    def blob_magic(self) -> str:
+        return bytes(getattr(self._u7, "BLOB_MAGIC", b"")).decode("ascii", errors="replace")
 
     @property
     def build_id(self) -> str:
@@ -333,6 +374,59 @@ class PurePhysicsU9Bridge:
     @property
     def cut_situation(self) -> int:
         return int(self._u7.CC_U7_CUT_SITUATION)
+
+    @property
+    def cut_role(self) -> int:
+        return int(self._u7.CC_U7_CUT_ROLE)
+
+    @property
+    def cut_arbitration(self) -> int:
+        return int(self._u7.CC_U7_CUT_ARBITRATION)
+
+    @property
+    def cut_gate_open(self) -> int:
+        return int(self._u7.CC_U7_CUT_GATE_OPEN)
+
+    @property
+    def cut_gate_each(self) -> int:
+        return int(self._u7.CC_U7_CUT_GATE_EACH)
+
+    @property
+    def cut_low_floor(self) -> int:
+        return int(getattr(self._u7, "CC_U7_CUT_LOW_FLOOR", 1 << 25))
+
+    @property
+    def cut_innovation(self) -> int:
+        return int(getattr(self._u7, "CC_U7_CUT_INNOVATION", 1 << 26))
+
+    @property
+    def cut_calibration(self) -> int:
+        return int(getattr(self._u7, "CC_U7_CUT_CALIBRATION", 1 << 27))
+
+    @property
+    def cut_precession(self) -> int:
+        return int(getattr(self._u7, "CC_U7_CUT_PRECESSION", 1 << 28))
+
+    @property
+    def cut_transport(self) -> int:
+        return int(getattr(self._u7, "CC_U7_CUT_TRANSPORT", 1 << 29))
+
+    @property
+    def cut_refractory(self) -> int:
+        return int(getattr(self._u7, "CC_U7_CUT_REFRACTORY", 1 << 30))
+
+    @property
+    def cut_manifold_prior(self) -> int:
+        return int(self._u7.CC_U7_CUT_MANIFOLD_PRIOR)
+
+    def begin_episode(self, half_lives: int = 0) -> None:
+        """Enable or reset U10 fast episodic refractoriness (explicit write on live U10 handle)."""
+        if not hasattr(self._org, "begin_episode"):
+            raise RuntimeError("Loaded core does not support U10 begin_episode.")
+        self._org.begin_episode(int(half_lives))
+
+    def free_capital(self) -> float:
+        return float(self._org.free_capital())
 
     def _basis(self, site_idx: int) -> list[float]:
         v = [0.0] * self._dim
@@ -551,6 +645,10 @@ class PurePhysicsU9Bridge:
         if getattr(self, "_tmpdir", None) is not None:
             self._tmpdir.cleanup()
             self._tmpdir = None
+
+
+# Clean alias emphasizing support for both certified U9 and U10 compiled cores.
+PurePhysicsCoreBridge = PurePhysicsU9Bridge
 
 
 class PurePhysicsCLRCore:

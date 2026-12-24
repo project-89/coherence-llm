@@ -202,10 +202,19 @@ def run_five_suites_for_shell(
     *,
     is_symbolic: bool = False,
     hold_margin: float = 0.05,
+    enable_u10: bool = False,
+    expected_build_id: str | None = None,
 ) -> dict[str, Any]:
-    """Run Suites 1–5 on a fresh certified U9 organism docked to `shell`."""
+    """Run Suites 1–5 on a fresh certified U9/U10 organism docked to `shell`."""
     core = PurePhysicsU9Bridge(
-        core_root=u9_root, dim=64, v_cap=64, e_cap=512, cold_cap=256, hold_margin=hold_margin
+        core_root=u9_root,
+        dim=64,
+        v_cap=64,
+        e_cap=512,
+        cold_cap=256,
+        hold_margin=hold_margin,
+        enable_u10=enable_u10,
+        expected_build_id=expected_build_id,
     )
     sess = DetachableLivingMindSession(core, shell)
 
@@ -592,10 +601,19 @@ def run_suite6_cross_family_hotswap(
     device: str,
     *,
     hold_margin: float = 0.05,
+    enable_u10: bool = False,
+    expected_build_id: str | None = None,
 ) -> dict[str, Any]:
-    """Single live U9 organism traversed by Shell A -> UNPLUGGED -> Orthogonal Reflect -> Shell B -> Shell A."""
+    """Single live U9/U10 organism traversed by Shell A -> UNPLUGGED -> Orthogonal Reflect -> Shell B -> Shell A."""
     core = PurePhysicsU9Bridge(
-        core_root=u9_root, dim=64, v_cap=64, e_cap=512, cold_cap=256, hold_margin=hold_margin
+        core_root=u9_root,
+        dim=64,
+        v_cap=64,
+        e_cap=512,
+        cold_cap=256,
+        hold_margin=hold_margin,
+        enable_u10=enable_u10,
+        expected_build_id=expected_build_id,
     )
     transcript: list[dict[str, Any]] = []
     try:
@@ -739,38 +757,58 @@ def main() -> None:
     ap.add_argument("--shell-b", type=str, default="Qwen/Qwen2.5-3B-Instruct")
     ap.add_argument("--device", type=str, default="mps" if torch.backends.mps.is_available() else "cpu")
     ap.add_argument("--hold-margin", type=float, default=0.05)
+    ap.add_argument("--enable-u10", action="store_true")
+    ap.add_argument("--expected-build-id", type=str, default=None)
     ap.add_argument("--out", type=str, default="results/detachable_shell_u9_v2.json")
     args = ap.parse_args()
 
     if not args.u9_root or not Path(args.u9_root).is_dir():
-        raise SystemExit("Pass --u9-root <path-to-frozen-u9> or set COHERENCE_CORE_U9_ROOT.")
+        raise SystemExit("Pass --u9-root <path-to-frozen-core> or set COHERENCE_CORE_U9_ROOT.")
 
     u9_root = Path(args.u9_root)
     t_start = time.perf_counter()
 
     per_shell: dict[str, Any] = {}
 
-    print("[1/4] Running UNPLUGGED_SYMBOLIC baseline on compiled U9...", flush=True)
+    print(f"[1/4] Running UNPLUGGED_SYMBOLIC baseline (u10={args.enable_u10})...", flush=True)
     per_shell["UNPLUGGED_SYMBOLIC"] = run_five_suites_for_shell(
-        UnpluggedSymbolicShell(), u9_root, is_symbolic=True, hold_margin=args.hold_margin
+        UnpluggedSymbolicShell(),
+        u9_root,
+        is_symbolic=True,
+        hold_margin=args.hold_margin,
+        enable_u10=args.enable_u10,
+        expected_build_id=args.expected_build_id,
     )
 
     for idx, model_id in enumerate((args.shell_a, args.shell_b), start=2):
         print(f"[{idx}/4] Loading & running {model_id} on {args.device}...", flush=True)
         sh = _load_hf_shell(model_id, args.device)
         per_shell[model_id] = run_five_suites_for_shell(
-            sh, u9_root, is_symbolic=False, hold_margin=args.hold_margin
+            sh,
+            u9_root,
+            is_symbolic=False,
+            hold_margin=args.hold_margin,
+            enable_u10=args.enable_u10,
+            expected_build_id=args.expected_build_id,
         )
         _unload_hf_shell(sh)
 
     print("[4/4] Running Suite 6: Cross-family live hot-swap + orthogonal reflected wake...", flush=True)
     suite6 = run_suite6_cross_family_hotswap(
-        args.shell_a, args.shell_b, u9_root, args.device, hold_margin=args.hold_margin
+        args.shell_a,
+        args.shell_b,
+        u9_root,
+        args.device,
+        hold_margin=args.hold_margin,
+        enable_u10=args.enable_u10,
+        expected_build_id=args.expected_build_id,
     )
 
     elapsed_sec = round(time.perf_counter() - t_start, 2)
     payload = {
-        "schema_version": "detachable_shell_u9_v2",
+        "schema_version": "detachable_shell_u10_v1" if args.enable_u10 else "detachable_shell_u9_v2",
+        "enable_u10": bool(args.enable_u10),
+        "expected_build_id": args.expected_build_id,
         "device": args.device,
         "hold_margin": args.hold_margin,
         "elapsed_sec": elapsed_sec,

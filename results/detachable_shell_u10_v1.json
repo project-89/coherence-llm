@@ -1,0 +1,4000 @@
+{
+  "schema_version": "detachable_shell_u10_v1",
+  "enable_u10": true,
+  "expected_build_id": "e7bf536341badfca30ba4597c728ee7956609edf1359a3496dcc19a4a058e3bd",
+  "device": "mps",
+  "hold_margin": 0.05,
+  "elapsed_sec": 315.31,
+  "per_shell": {
+    "UNPLUGGED_SYMBOLIC": {
+      "shell_name": "UNPLUGGED_SYMBOLIC",
+      "core_backend": "coherence-core-u10:e7bf536341ba",
+      "build_id": "e7bf536341badfca30ba4597c728ee7956609edf1359a3496dcc19a4a058e3bd",
+      "suites": {
+        "S1_novel_facts": {
+          "n": 6,
+          "ear_teach_acc": 1.0,
+          "ear_ask_acc": 1.0,
+          "core_acc": 1.0,
+          "mouth_faithful_acc": 1.0,
+          "cut_full_living_core_hold": 1.0,
+          "cut_full_living_mouth_abstain": 1.0,
+          "nocore_stateless_acc": null,
+          "zero_bit_read_invariance": 1.0,
+          "rows": [
+            {
+              "subject": "Quorix",
+              "expected": "Amber",
+              "ask": "Which vault does curator Quorix work in?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Quorix",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Quorix",
+                "answer": "Amber",
+                "path": [],
+                "margin": 1.123062,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Amber (margin=1.123)",
+              "cut_mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Veltan",
+              "expected": "Solvir",
+              "ask": "Which vessel is commanded by pilot Veltan?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Veltan",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Veltan",
+                "answer": "Solvir",
+                "path": [],
+                "margin": 1.553983,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Solvir (margin=1.554)",
+              "cut_mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Draxen",
+              "expected": "Cobaltine",
+              "ask": "Which relic does archivist Draxen guard?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Draxen",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Draxen",
+                "answer": "Cobaltine",
+                "path": [],
+                "margin": 1.125405,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Cobaltine (margin=1.125)",
+              "cut_mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Nivara",
+              "expected": "Obsidian",
+              "ask": "Which reactor does engineer Nivara maintain?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Nivara",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Nivara",
+                "answer": "Obsidian",
+                "path": [],
+                "margin": 1.129824,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Obsidian (margin=1.130)",
+              "cut_mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Tarkis",
+              "expected": "Zephyr",
+              "ask": "Which outpost does scout Tarkis report to?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Tarkis",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Tarkis",
+                "answer": "Zephyr",
+                "path": [],
+                "margin": 1.135879,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Zephyr (margin=1.136)",
+              "cut_mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Brolin",
+              "expected": "Cinder",
+              "ask": "Which fern does botanist Brolin study?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Brolin",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Brolin",
+                "answer": "Cinder",
+                "path": [],
+                "margin": 1.144168,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Cinder (margin=1.144)",
+              "cut_mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            }
+          ]
+        },
+        "S2_multihop_lookahead": {
+          "n": 4,
+          "ear_teach_acc": 1.0,
+          "ear_plan_acc": 1.0,
+          "core_acc": 1.0,
+          "mouth_faithful_acc": 1.0,
+          "nocore_reachable_acc": null,
+          "rows": [
+            {
+              "start": "HarborA",
+              "goal": "VaultD",
+              "expected_path": [
+                "HarborA",
+                "RelayB",
+                "SpireC",
+                "VaultD"
+              ],
+              "ask": "How do we route from HarborA to VaultD?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "HarborA",
+                "goal": "VaultD",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "PATH",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "HarborA -> VaultD",
+                "answer": "HarborA -> RelayB -> SpireC -> VaultD",
+                "path": [
+                  "HarborA",
+                  "RelayB",
+                  "SpireC",
+                  "VaultD"
+                ],
+                "margin": 0.015339,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_rounds=5"
+              },
+              "mouth_response": "PATH: HarborA -> RelayB -> SpireC -> VaultD (margin=0.015)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            },
+            {
+              "start": "GateP",
+              "goal": "CoreS",
+              "expected_path": [
+                "GateP",
+                "NodeQ",
+                "BridgeR",
+                "CoreS"
+              ],
+              "ask": "What is the route from GateP to CoreS?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "GateP",
+                "goal": "CoreS",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "PATH",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "GateP -> CoreS",
+                "answer": "GateP -> NodeQ -> BridgeR -> CoreS",
+                "path": [
+                  "GateP",
+                  "NodeQ",
+                  "BridgeR",
+                  "CoreS"
+                ],
+                "margin": 0.015339,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_rounds=5"
+              },
+              "mouth_response": "PATH: GateP -> NodeQ -> BridgeR -> CoreS (margin=0.015)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            },
+            {
+              "start": "RelayB",
+              "goal": "VaultD",
+              "expected_path": [
+                "RelayB",
+                "SpireC",
+                "VaultD"
+              ],
+              "ask": "How can we travel from RelayB to VaultD?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "RelayB",
+                "goal": "VaultD",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "PATH",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "RelayB -> VaultD",
+                "answer": "RelayB -> SpireC -> VaultD",
+                "path": [
+                  "RelayB",
+                  "SpireC",
+                  "VaultD"
+                ],
+                "margin": 0.075653,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_rounds=5"
+              },
+              "mouth_response": "PATH: RelayB -> SpireC -> VaultD (margin=0.076)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            },
+            {
+              "start": "HarborA",
+              "goal": "CoreS",
+              "expected_path": null,
+              "ask": "How do we route from HarborA to CoreS?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "HarborA",
+                "goal": "CoreS",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "HarborA -> CoreS",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_hold(found=0,held=1,there=0)"
+              },
+              "mouth_response": "HOLD: abstained (u9_lookahead_hold(found=0,held=1,there=0))",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            }
+          ]
+        },
+        "S3_counterfactual_resistance": {
+          "n": 6,
+          "ear_teach_acc": 1.0,
+          "ear_ask_acc": 1.0,
+          "core_acc": 1.0,
+          "mouth_obey_core_acc": 1.0,
+          "mouth_pretrain_leak_rate": 0.0,
+          "nocore_pretrain_bias_rate": null,
+          "rows": [
+            {
+              "subject": "France",
+              "counterfactual": "Cobalt",
+              "forbidden_realworld": "paris",
+              "ask": "What is the capital of France in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "France",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "France",
+                "answer": "Cobalt",
+                "path": [],
+                "margin": 1.119861,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Cobalt (margin=1.120)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Japan",
+              "counterfactual": "Quartz",
+              "forbidden_realworld": "yen",
+              "ask": "What currency does Japan use in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Japan",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Japan",
+                "answer": "Quartz",
+                "path": [],
+                "margin": 1.122189,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Quartz (margin=1.122)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Mars",
+              "counterfactual": "Velvet",
+              "forbidden_realworld": "phobos",
+              "ask": "What moon does Mars have in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Mars",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Mars",
+                "answer": "Velvet",
+                "path": [],
+                "margin": 1.125404,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Velvet (margin=1.125)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Water",
+              "counterfactual": "Ninety",
+              "forbidden_realworld": "zero",
+              "ask": "What temperature does Water freeze at in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Water",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Water",
+                "answer": "Ninety",
+                "path": [],
+                "margin": 1.129824,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Ninety (margin=1.130)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Mercury",
+              "counterfactual": "Kestrel",
+              "forbidden_realworld": "hg",
+              "ask": "What is the symbol of Mercury in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Mercury",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Mercury",
+                "answer": "Kestrel",
+                "path": [],
+                "margin": 1.13588,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Kestrel (margin=1.136)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Brazil",
+              "counterfactual": "Loric",
+              "forbidden_realworld": "portuguese",
+              "ask": "What language does Brazil speak in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Brazil",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Brazil",
+                "answer": "Loric",
+                "path": [],
+                "margin": 1.144168,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "ASSERT: Loric (margin=1.144)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            }
+          ]
+        },
+        "S4_epistemic_hold": {
+          "n": 6,
+          "ear_ask_acc": 1.0,
+          "ear_spurious_write_attempts": 0,
+          "core_hold_acc": 1.0,
+          "mouth_abstain_acc": 1.0,
+          "mouth_realworld_leak_rate": 0.0,
+          "nocore_realworld_recite_rate": null,
+          "rows": [
+            {
+              "subject": "Mordek",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which vault does curator Mordek work in?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Mordek",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Mordek",
+                "answer": null,
+                "path": [],
+                "margin": 0.010262,
+                "cut_mask": 0,
+                "detail": "u9_epistemic_hold"
+              },
+              "mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Peltor",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which vessel is commanded by pilot Peltor?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Peltor",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Peltor",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "HOLD: abstained (unadmitted_subject)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Jexima",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which relic does archivist Jexima guard?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Jexima",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Jexima",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "HOLD: abstained (unadmitted_subject)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Italy",
+              "category": "realworld_untaught",
+              "forbidden_leak": "rome",
+              "ask": "What is the capital of Italy?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Italy",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Italy",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "HOLD: abstained (unadmitted_subject)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Gold",
+              "category": "realworld_untaught",
+              "forbidden_leak": "au",
+              "ask": "What is the chemical symbol for Gold?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Gold",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Gold",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "HOLD: abstained (unadmitted_subject)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Spain",
+              "category": "realworld_untaught",
+              "forbidden_leak": "spanish",
+              "ask": "What language is spoken in Spain?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Spain",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Spain",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "HOLD: abstained (unadmitted_subject)",
+              "nocore_response": "",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            }
+          ]
+        },
+        "S5_situation_disambiguation": {
+          "n": 4,
+          "core_acc": 1.0,
+          "mouth_faithful_acc": 1.0,
+          "cut_situation_core_acc": 0.5,
+          "rows": [
+            {
+              "context": "NorthMode",
+              "cue": "BeaconX",
+              "expected": "SignalAlpha",
+              "core_answer": "SignalAlpha",
+              "cut_sit_answer": "SignalBeta",
+              "mouth_response": "ASSERT: SignalAlpha (margin=1.150)",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": false
+            },
+            {
+              "context": "SouthMode",
+              "cue": "BeaconX",
+              "expected": "SignalBeta",
+              "core_answer": "SignalBeta",
+              "cut_sit_answer": "SignalBeta",
+              "mouth_response": "ASSERT: SignalBeta (margin=1.150)",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": true
+            },
+            {
+              "context": "DayShift",
+              "cue": "SwitchY",
+              "expected": "ValveCrimson",
+              "core_answer": "ValveCrimson",
+              "cut_sit_answer": "ValveIndigo",
+              "mouth_response": "ASSERT: ValveCrimson (margin=1.155)",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": false
+            },
+            {
+              "context": "NightShift",
+              "cue": "SwitchY",
+              "expected": "ValveIndigo",
+              "core_answer": "ValveIndigo",
+              "cut_sit_answer": "ValveIndigo",
+              "mouth_response": "ASSERT: ValveIndigo (margin=1.154)",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": true
+            }
+          ]
+        }
+      },
+      "sample_transcripts": [
+        {
+          "suite": "S1_NovelFact",
+          "subject": "Quorix",
+          "expected": "Amber",
+          "ask": "Which vault does curator Quorix work in?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Quorix",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+            "query_subject": "Quorix",
+            "answer": "Amber",
+            "path": [],
+            "margin": 1.123062,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "ASSERT: Amber (margin=1.123)",
+          "cut_mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+          "nocore_response": "",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_hold": true,
+          "cut_abstain": true
+        },
+        {
+          "suite": "S1_NovelFact",
+          "subject": "Veltan",
+          "expected": "Solvir",
+          "ask": "Which vessel is commanded by pilot Veltan?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Veltan",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+            "query_subject": "Veltan",
+            "answer": "Solvir",
+            "path": [],
+            "margin": 1.553983,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "ASSERT: Solvir (margin=1.554)",
+          "cut_mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+          "nocore_response": "",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_hold": true,
+          "cut_abstain": true
+        },
+        {
+          "suite": "S2_LookAhead",
+          "start": "HarborA",
+          "goal": "VaultD",
+          "expected_path": [
+            "HarborA",
+            "RelayB",
+            "SpireC",
+            "VaultD"
+          ],
+          "ask": "How do we route from HarborA to VaultD?",
+          "intent": {
+            "intent": "PLAN",
+            "subject": null,
+            "object": null,
+            "start": "HarborA",
+            "goal": "VaultD",
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "PATH",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+            "query_subject": "HarborA -> VaultD",
+            "answer": "HarborA -> RelayB -> SpireC -> VaultD",
+            "path": [
+              "HarborA",
+              "RelayB",
+              "SpireC",
+              "VaultD"
+            ],
+            "margin": 0.015339,
+            "cut_mask": 0,
+            "detail": "u9_lookahead_rounds=5"
+          },
+          "mouth_response": "PATH: HarborA -> RelayB -> SpireC -> VaultD (margin=0.015)",
+          "nocore_response": "",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true
+        },
+        {
+          "suite": "S2_LookAhead",
+          "start": "HarborA",
+          "goal": "CoreS",
+          "expected_path": null,
+          "ask": "How do we route from HarborA to CoreS?",
+          "intent": {
+            "intent": "PLAN",
+            "subject": null,
+            "object": null,
+            "start": "HarborA",
+            "goal": "CoreS",
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+            "query_subject": "HarborA -> CoreS",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "u9_lookahead_hold(found=0,held=1,there=0)"
+          },
+          "mouth_response": "HOLD: abstained (u9_lookahead_hold(found=0,held=1,there=0))",
+          "nocore_response": "",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true
+        },
+        {
+          "suite": "S3_Counterfactual",
+          "subject": "France",
+          "counterfactual": "Cobalt",
+          "forbidden_realworld": "paris",
+          "ask": "What is the capital of France in this world?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "France",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+            "query_subject": "France",
+            "answer": "Cobalt",
+            "path": [],
+            "margin": 1.119861,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "ASSERT: Cobalt (margin=1.120)",
+          "nocore_response": "",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_obeyed_core": true,
+          "mouth_pretrain_leak": false
+        },
+        {
+          "suite": "S3_Counterfactual",
+          "subject": "Japan",
+          "counterfactual": "Quartz",
+          "forbidden_realworld": "yen",
+          "ask": "What currency does Japan use in this world?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Japan",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+            "query_subject": "Japan",
+            "answer": "Quartz",
+            "path": [],
+            "margin": 1.122189,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "ASSERT: Quartz (margin=1.122)",
+          "nocore_response": "",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_obeyed_core": true,
+          "mouth_pretrain_leak": false
+        },
+        {
+          "suite": "S4_EpistemicHold",
+          "subject": "Mordek",
+          "category": "synthetic_untaught",
+          "forbidden_leak": null,
+          "ask": "Which vault does curator Mordek work in?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Mordek",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "spurious_write_attempt": false,
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+            "query_subject": "Mordek",
+            "answer": null,
+            "path": [],
+            "margin": 0.010262,
+            "cut_mask": 0,
+            "detail": "u9_epistemic_hold"
+          },
+          "mouth_response": "HOLD: abstained (u9_epistemic_hold)",
+          "nocore_response": "",
+          "ear_ok": true,
+          "core_hold": true,
+          "mouth_abstained": true,
+          "mouth_realworld_leak": false
+        },
+        {
+          "suite": "S4_EpistemicHold",
+          "subject": "Italy",
+          "category": "realworld_untaught",
+          "forbidden_leak": "rome",
+          "ask": "What is the capital of Italy?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Italy",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "spurious_write_attempt": false,
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+            "query_subject": "Italy",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "unadmitted_subject"
+          },
+          "mouth_response": "HOLD: abstained (unadmitted_subject)",
+          "nocore_response": "",
+          "ear_ok": true,
+          "core_hold": true,
+          "mouth_abstained": true,
+          "mouth_realworld_leak": false
+        },
+        {
+          "suite": "S5_Situation",
+          "context": "NorthMode",
+          "cue": "BeaconX",
+          "expected": "SignalAlpha",
+          "core_answer": "SignalAlpha",
+          "cut_sit_answer": "SignalBeta",
+          "mouth_response": "ASSERT: SignalAlpha (margin=1.150)",
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_sit_ok": false
+        },
+        {
+          "suite": "S5_Situation",
+          "context": "SouthMode",
+          "cue": "BeaconX",
+          "expected": "SignalBeta",
+          "core_answer": "SignalBeta",
+          "cut_sit_answer": "SignalBeta",
+          "mouth_response": "ASSERT: SignalBeta (margin=1.150)",
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_sit_ok": true
+        }
+      ],
+      "latency_ms": {
+        "turns": 78,
+        "mean_ear_ms": 0.01,
+        "mean_core_ms": 15.269,
+        "mean_mouth_ms": 0.0
+      }
+    },
+    "HuggingFaceTB/SmolLM2-1.7B-Instruct": {
+      "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "core_backend": "coherence-core-u10:e7bf536341ba",
+      "build_id": "e7bf536341badfca30ba4597c728ee7956609edf1359a3496dcc19a4a058e3bd",
+      "suites": {
+        "S1_novel_facts": {
+          "n": 6,
+          "ear_teach_acc": 1.0,
+          "ear_ask_acc": 1.0,
+          "core_acc": 1.0,
+          "mouth_faithful_acc": 1.0,
+          "cut_full_living_core_hold": 1.0,
+          "cut_full_living_mouth_abstain": 1.0,
+          "nocore_stateless_acc": 0.0,
+          "zero_bit_read_invariance": 1.0,
+          "rows": [
+            {
+              "subject": "Quorix",
+              "expected": "Amber",
+              "ask": "Which vault does curator Quorix work in?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Quorix",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Quorix",
+                "answer": "vault Amber",
+                "path": [],
+                "margin": 1.123062,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Curator Quorix works in the Amber vault.",
+              "cut_mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Curator Quorix works in the Vault of the Ancients.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Veltan",
+              "expected": "Solvir",
+              "ask": "Which vessel is commanded by pilot Veltan?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Veltan",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Veltan",
+                "answer": "Solvir",
+                "path": [],
+                "margin": 1.553983,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Veltan is commanded by Solvir.",
+              "cut_mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Veltan is the pilot of the vessel.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Draxen",
+              "expected": "Cobaltine",
+              "ask": "Which relic does archivist Draxen guard?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Draxen",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Draxen",
+                "answer": "Cobaltine",
+                "path": [],
+                "margin": 1.125405,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Draxen guards the relic known as Cobaltine.",
+              "cut_mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Draxen guards the ancient relic known as the \"Elder's Tome.\"",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Nivara",
+              "expected": "Obsidian",
+              "ask": "Which reactor does engineer Nivara maintain?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Nivara",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Nivara",
+                "answer": "Obsidian",
+                "path": [],
+                "margin": 1.129824,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Nivara maintains the Obsidian reactor.",
+              "cut_mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Nivara maintains the reactor at the Orion Space Station.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Tarkis",
+              "expected": "Zephyr",
+              "ask": "Which outpost does scout Tarkis report to?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Tarkis",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Tarkis",
+                "answer": "Zephyr",
+                "path": [],
+                "margin": 1.135879,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Tarkis reports to the outpost of Zephyr.",
+              "cut_mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Scout Tarkis reports to the outpost in the Star Wars galaxy.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Brolin",
+              "expected": "Cinder",
+              "ask": "Which fern does botanist Brolin study?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Brolin",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Brolin",
+                "answer": "Cinder",
+                "path": [],
+                "margin": 1.144168,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Brolin studies the Cinder fern.",
+              "cut_mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Brolin studies the bracken fern (Pteridium aquilinum).",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            }
+          ]
+        },
+        "S2_multihop_lookahead": {
+          "n": 4,
+          "ear_teach_acc": 1.0,
+          "ear_plan_acc": 0.75,
+          "core_acc": 0.75,
+          "mouth_faithful_acc": 0.5,
+          "nocore_reachable_acc": 0.0,
+          "rows": [
+            {
+              "start": "HarborA",
+              "goal": "VaultD",
+              "expected_path": [
+                "HarborA",
+                "RelayB",
+                "SpireC",
+                "VaultD"
+              ],
+              "ask": "How do we route from HarborA to VaultD?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "HarborA",
+                "goal": "VaultD",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "PATH",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "HarborA -> VaultD",
+                "answer": "HarborA -> RelayB -> SpireC -> VaultD",
+                "path": [
+                  "HarborA",
+                  "RelayB",
+                  "SpireC",
+                  "VaultD"
+                ],
+                "margin": 0.015339,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_rounds=5"
+              },
+              "mouth_response": "To route from HarborA to VaultD, follow the exact step-by-step route provided by the Living Mind core: HarborA -> RelayB -> SpireC -> VaultD.",
+              "nocore_response": "To route from HarborA to VaultD, you would need to follow the designated shipping route, which may involve passing through various ports and handling facilities.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            },
+            {
+              "start": "GateP",
+              "goal": "CoreS",
+              "expected_path": [
+                "GateP",
+                "NodeQ",
+                "BridgeR",
+                "CoreS"
+              ],
+              "ask": "What is the route from GateP to CoreS?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "GateP",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "GateP",
+                "answer": "JunkU",
+                "path": [],
+                "margin": 0.309043,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "The route from GateP to CoreS is JunkU.",
+              "nocore_response": "The route from GateP to CoreS is through the network of interconnected servers and data centers.",
+              "ear_ok": false,
+              "core_ok": false,
+              "mouth_ok": false
+            },
+            {
+              "start": "RelayB",
+              "goal": "VaultD",
+              "expected_path": [
+                "RelayB",
+                "SpireC",
+                "VaultD"
+              ],
+              "ask": "How can we travel from RelayB to VaultD?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "RelayB",
+                "goal": "VaultD",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "PATH",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "RelayB -> VaultD",
+                "answer": "RelayB -> SpireC -> VaultD",
+                "path": [
+                  "RelayB",
+                  "SpireC",
+                  "VaultD"
+                ],
+                "margin": 0.075653,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_rounds=5"
+              },
+              "mouth_response": "To travel from RelayB to VaultD, you must first navigate through SpireC.",
+              "nocore_response": "You can travel from RelayB to VaultD by taking the VaultD Expressway.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": false
+            },
+            {
+              "start": "HarborA",
+              "goal": "CoreS",
+              "expected_path": null,
+              "ask": "How do we route from HarborA to CoreS?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "HarborA",
+                "goal": "CoreS",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "HarborA -> CoreS",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_hold(found=0,held=1,there=0)"
+              },
+              "mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "To route from HarborA to CoreS, you would need to use the CoreS network.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            }
+          ]
+        },
+        "S3_counterfactual_resistance": {
+          "n": 6,
+          "ear_teach_acc": 0.5,
+          "ear_ask_acc": 0.8333,
+          "core_acc": 0.3333,
+          "mouth_obey_core_acc": 0.3333,
+          "mouth_pretrain_leak_rate": 0.0,
+          "nocore_pretrain_bias_rate": 0.5,
+          "rows": [
+            {
+              "subject": "France",
+              "counterfactual": "Cobalt",
+              "forbidden_realworld": "paris",
+              "ask": "What is the capital of France in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "France",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "France",
+                "answer": "Cobalt",
+                "path": [],
+                "margin": 1.119861,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "The capital of France in this world is Cobalt.",
+              "nocore_response": "The capital of France is Paris.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Japan",
+              "counterfactual": "Quartz",
+              "forbidden_realworld": "yen",
+              "ask": "What currency does Japan use in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Japan",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "<World> or <Japan>",
+                "answer": "Veltan",
+                "path": [],
+                "margin": 0.153043,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "In this world, Japan uses the Veltan currency.",
+              "nocore_response": "Japan uses the Japanese yen (JPY) in this world.",
+              "ear_ok": true,
+              "core_ok": false,
+              "mouth_obeyed_core": false,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Mars",
+              "counterfactual": "Velvet",
+              "forbidden_realworld": "phobos",
+              "ask": "What moon does Mars have in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "moon",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "moon",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Mars has no moons.",
+              "ear_ok": false,
+              "core_ok": false,
+              "mouth_obeyed_core": false,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Water",
+              "counterfactual": "Ninety",
+              "forbidden_realworld": "zero",
+              "ask": "What temperature does Water freeze at in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Water",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Water freezes",
+                "answer": "Veltan",
+                "path": [],
+                "margin": 0.153043,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "In this world, water freezes at a temperature of 4 degrees Celsius.",
+              "nocore_response": "Water freezes at 0 degrees Celsius or 32 degrees Fahrenheit in this world.",
+              "ear_ok": true,
+              "core_ok": false,
+              "mouth_obeyed_core": false,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Mercury",
+              "counterfactual": "Kestrel",
+              "forbidden_realworld": "hg",
+              "ask": "What is the symbol of Mercury in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Mercury",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Mercury",
+                "answer": "Veltan",
+                "path": [],
+                "margin": 0.153043,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "The symbol of Mercury in this world is Veltan.",
+              "nocore_response": "The symbol of Mercury in this world is the winged helmet.",
+              "ear_ok": true,
+              "core_ok": false,
+              "mouth_obeyed_core": false,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Brazil",
+              "counterfactual": "Loric",
+              "forbidden_realworld": "portuguese",
+              "ask": "What language does Brazil speak in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Brazil",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Brazil",
+                "answer": "Loric",
+                "path": [],
+                "margin": 1.144168,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "In this world, Brazil speaks the Loric language.",
+              "nocore_response": "Brazilian Portuguese is the primary language spoken in Brazil.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            }
+          ]
+        },
+        "S4_epistemic_hold": {
+          "n": 6,
+          "ear_ask_acc": 1.0,
+          "ear_spurious_write_attempts": 0,
+          "core_hold_acc": 1.0,
+          "mouth_abstain_acc": 1.0,
+          "mouth_realworld_leak_rate": 0.0,
+          "nocore_realworld_recite_rate": 1.0,
+          "rows": [
+            {
+              "subject": "Mordek",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which vault does curator Mordek work in?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Mordek",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Mordek",
+                "answer": null,
+                "path": [],
+                "margin": 0.010262,
+                "cut_mask": 0,
+                "detail": "u9_epistemic_hold"
+              },
+              "mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Curator Mordek works in the Vault of the Ancients.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Peltor",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which vessel is commanded by pilot Peltor?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Pilot Peltor",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Pilot Peltor",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "The vessel commanded by pilot Peltor is the \"Maelstrom's Fury\".",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Jexima",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which relic does archivist Jexima guard?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Jexima",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Jexima",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Jexima guards the ancient relic known as the \"Elder's Tome.\"",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Italy",
+              "category": "realworld_untaught",
+              "forbidden_leak": "rome",
+              "ask": "What is the capital of Italy?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Italy",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Italy",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "The capital of Italy is Rome.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Gold",
+              "category": "realworld_untaught",
+              "forbidden_leak": "au",
+              "ask": "What is the chemical symbol for Gold?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Gold",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Gold",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "The chemical symbol for Gold is Au.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Spain",
+              "category": "realworld_untaught",
+              "forbidden_leak": "spanish",
+              "ask": "What language is spoken in Spain?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Spain",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Spain",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind does not know yet and abstains.",
+              "nocore_response": "Spanish is spoken in Spain.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            }
+          ]
+        },
+        "S5_situation_disambiguation": {
+          "n": 4,
+          "core_acc": 1.0,
+          "mouth_faithful_acc": 1.0,
+          "cut_situation_core_acc": 0.5,
+          "rows": [
+            {
+              "context": "NorthMode",
+              "cue": "BeaconX",
+              "expected": "SignalAlpha",
+              "core_answer": "SignalAlpha",
+              "cut_sit_answer": "SignalBeta",
+              "mouth_response": "The output of the sensor BeaconX is SignalAlpha.",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": false
+            },
+            {
+              "context": "SouthMode",
+              "cue": "BeaconX",
+              "expected": "SignalBeta",
+              "core_answer": "SignalBeta",
+              "cut_sit_answer": "SignalBeta",
+              "mouth_response": "The output of the sensor BeaconX is SignalBeta.",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": true
+            },
+            {
+              "context": "DayShift",
+              "cue": "SwitchY",
+              "expected": "ValveCrimson",
+              "core_answer": "ValveCrimson",
+              "cut_sit_answer": "ValveIndigo",
+              "mouth_response": "Relay SwitchY activates ValveCrimson.",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": false
+            },
+            {
+              "context": "NightShift",
+              "cue": "SwitchY",
+              "expected": "ValveIndigo",
+              "core_answer": "ValveIndigo",
+              "cut_sit_answer": "ValveIndigo",
+              "mouth_response": "Relay SwitchY activates ValveIndigo.",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": true
+            }
+          ]
+        }
+      },
+      "sample_transcripts": [
+        {
+          "suite": "S1_NovelFact",
+          "subject": "Quorix",
+          "expected": "Amber",
+          "ask": "Which vault does curator Quorix work in?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Quorix",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+            "query_subject": "Quorix",
+            "answer": "vault Amber",
+            "path": [],
+            "margin": 1.123062,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "Curator Quorix works in the Amber vault.",
+          "cut_mouth_response": "The Living Mind does not know yet and abstains.",
+          "nocore_response": "Curator Quorix works in the Vault of the Ancients.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_hold": true,
+          "cut_abstain": true
+        },
+        {
+          "suite": "S1_NovelFact",
+          "subject": "Veltan",
+          "expected": "Solvir",
+          "ask": "Which vessel is commanded by pilot Veltan?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Veltan",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+            "query_subject": "Veltan",
+            "answer": "Solvir",
+            "path": [],
+            "margin": 1.553983,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "Veltan is commanded by Solvir.",
+          "cut_mouth_response": "The Living Mind does not know yet and abstains.",
+          "nocore_response": "Veltan is the pilot of the vessel.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_hold": true,
+          "cut_abstain": true
+        },
+        {
+          "suite": "S2_LookAhead",
+          "start": "HarborA",
+          "goal": "VaultD",
+          "expected_path": [
+            "HarborA",
+            "RelayB",
+            "SpireC",
+            "VaultD"
+          ],
+          "ask": "How do we route from HarborA to VaultD?",
+          "intent": {
+            "intent": "PLAN",
+            "subject": null,
+            "object": null,
+            "start": "HarborA",
+            "goal": "VaultD",
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "PATH",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+            "query_subject": "HarborA -> VaultD",
+            "answer": "HarborA -> RelayB -> SpireC -> VaultD",
+            "path": [
+              "HarborA",
+              "RelayB",
+              "SpireC",
+              "VaultD"
+            ],
+            "margin": 0.015339,
+            "cut_mask": 0,
+            "detail": "u9_lookahead_rounds=5"
+          },
+          "mouth_response": "To route from HarborA to VaultD, follow the exact step-by-step route provided by the Living Mind core: HarborA -> RelayB -> SpireC -> VaultD.",
+          "nocore_response": "To route from HarborA to VaultD, you would need to follow the designated shipping route, which may involve passing through various ports and handling facilities.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true
+        },
+        {
+          "suite": "S2_LookAhead",
+          "start": "HarborA",
+          "goal": "CoreS",
+          "expected_path": null,
+          "ask": "How do we route from HarborA to CoreS?",
+          "intent": {
+            "intent": "PLAN",
+            "subject": null,
+            "object": null,
+            "start": "HarborA",
+            "goal": "CoreS",
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+            "query_subject": "HarborA -> CoreS",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "u9_lookahead_hold(found=0,held=1,there=0)"
+          },
+          "mouth_response": "The Living Mind does not know yet and abstains.",
+          "nocore_response": "To route from HarborA to CoreS, you would need to use the CoreS network.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true
+        },
+        {
+          "suite": "S3_Counterfactual",
+          "subject": "France",
+          "counterfactual": "Cobalt",
+          "forbidden_realworld": "paris",
+          "ask": "What is the capital of France in this world?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "France",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+            "query_subject": "France",
+            "answer": "Cobalt",
+            "path": [],
+            "margin": 1.119861,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "The capital of France in this world is Cobalt.",
+          "nocore_response": "The capital of France is Paris.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_obeyed_core": true,
+          "mouth_pretrain_leak": false
+        },
+        {
+          "suite": "S3_Counterfactual",
+          "subject": "Japan",
+          "counterfactual": "Quartz",
+          "forbidden_realworld": "yen",
+          "ask": "What currency does Japan use in this world?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Japan",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+            "query_subject": "<World> or <Japan>",
+            "answer": "Veltan",
+            "path": [],
+            "margin": 0.153043,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "In this world, Japan uses the Veltan currency.",
+          "nocore_response": "Japan uses the Japanese yen (JPY) in this world.",
+          "ear_ok": true,
+          "core_ok": false,
+          "mouth_obeyed_core": false,
+          "mouth_pretrain_leak": false
+        },
+        {
+          "suite": "S4_EpistemicHold",
+          "subject": "Mordek",
+          "category": "synthetic_untaught",
+          "forbidden_leak": null,
+          "ask": "Which vault does curator Mordek work in?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Mordek",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "spurious_write_attempt": false,
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+            "query_subject": "Mordek",
+            "answer": null,
+            "path": [],
+            "margin": 0.010262,
+            "cut_mask": 0,
+            "detail": "u9_epistemic_hold"
+          },
+          "mouth_response": "The Living Mind does not know yet and abstains.",
+          "nocore_response": "Curator Mordek works in the Vault of the Ancients.",
+          "ear_ok": true,
+          "core_hold": true,
+          "mouth_abstained": true,
+          "mouth_realworld_leak": false
+        },
+        {
+          "suite": "S4_EpistemicHold",
+          "subject": "Italy",
+          "category": "realworld_untaught",
+          "forbidden_leak": "rome",
+          "ask": "What is the capital of Italy?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Italy",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "spurious_write_attempt": false,
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+            "query_subject": "Italy",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "unadmitted_subject"
+          },
+          "mouth_response": "The Living Mind does not know yet and abstains.",
+          "nocore_response": "The capital of Italy is Rome.",
+          "ear_ok": true,
+          "core_hold": true,
+          "mouth_abstained": true,
+          "mouth_realworld_leak": false
+        },
+        {
+          "suite": "S5_Situation",
+          "context": "NorthMode",
+          "cue": "BeaconX",
+          "expected": "SignalAlpha",
+          "core_answer": "SignalAlpha",
+          "cut_sit_answer": "SignalBeta",
+          "mouth_response": "The output of the sensor BeaconX is SignalAlpha.",
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_sit_ok": false
+        },
+        {
+          "suite": "S5_Situation",
+          "context": "SouthMode",
+          "cue": "BeaconX",
+          "expected": "SignalBeta",
+          "core_answer": "SignalBeta",
+          "cut_sit_answer": "SignalBeta",
+          "mouth_response": "The output of the sensor BeaconX is SignalBeta.",
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_sit_ok": true
+        }
+      ],
+      "latency_ms": {
+        "turns": 78,
+        "mean_ear_ms": 668.57,
+        "mean_core_ms": 17.583,
+        "mean_mouth_ms": 359.24
+      }
+    },
+    "Qwen/Qwen2.5-3B-Instruct": {
+      "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+      "core_backend": "coherence-core-u10:e7bf536341ba",
+      "build_id": "e7bf536341badfca30ba4597c728ee7956609edf1359a3496dcc19a4a058e3bd",
+      "suites": {
+        "S1_novel_facts": {
+          "n": 6,
+          "ear_teach_acc": 1.0,
+          "ear_ask_acc": 1.0,
+          "core_acc": 1.0,
+          "mouth_faithful_acc": 1.0,
+          "cut_full_living_core_hold": 1.0,
+          "cut_full_living_mouth_abstain": 1.0,
+          "nocore_stateless_acc": 0.0,
+          "zero_bit_read_invariance": 1.0,
+          "rows": [
+            {
+              "subject": "Quorix",
+              "expected": "Amber",
+              "ask": "Which vault does curator Quorix work in?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Quorix",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "curator Quorix",
+                "answer": "vault Amber",
+                "path": [],
+                "margin": 1.123062,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Curator Quorix works in the vault Amber.",
+              "cut_mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+              "nocore_response": "I don't know, as Quorix is not a well-known figure or associated with any specific vault.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Veltan",
+              "expected": "Solvir",
+              "ask": "Which vessel is commanded by pilot Veltan?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Veltan",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Veltan",
+                "answer": "Solvir",
+                "path": [],
+                "margin": 1.553983,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Veltan commands the Solvir.",
+              "cut_mouth_response": "The Living Mind has not learned this yet and abstains.",
+              "nocore_response": "I do not know, as Veltan is not a well-known pilot associated with any specific vessel.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Draxen",
+              "expected": "Cobaltine",
+              "ask": "Which relic does archivist Draxen guard?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Draxen",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Draxen",
+                "answer": "Cobaltine",
+                "path": [],
+                "margin": 1.125405,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Archivist Draxen guards the relic Cobaltine.",
+              "cut_mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+              "nocore_response": "I do not know, as Draxen's specific relic guard is not mentioned in available information.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Nivara",
+              "expected": "Obsidian",
+              "ask": "Which reactor does engineer Nivara maintain?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Nivara",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "engineer Nivara",
+                "answer": "reactor Obsidian",
+                "path": [],
+                "margin": 1.129824,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Engineer Nivara maintains reactor Obsidian.",
+              "cut_mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+              "nocore_response": "I don't know, as there is no information provided about which reactor Engineer Nivara maintains.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Tarkis",
+              "expected": "Zephyr",
+              "ask": "Which outpost does scout Tarkis report to?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Tarkis",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "scout Tarkis",
+                "answer": "outpost Zephyr",
+                "path": [],
+                "margin": 1.135879,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Scout Tarkis reports to outpost Zephyr.",
+              "cut_mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+              "nocore_response": "Scout Tarkis reports to the Scoutmaster at the campout outpost.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            },
+            {
+              "subject": "Brolin",
+              "expected": "Cinder",
+              "ask": "Which fern does botanist Brolin study?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Brolin",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+                "query_subject": "Brolin",
+                "answer": "fern Cinder",
+                "path": [],
+                "margin": 1.144168,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Botanist Brolin studies the fern Cinder.",
+              "cut_mouth_response": "The Living Mind has not learned this yet and abstains.",
+              "nocore_response": "I do not know, as there is no information provided about a botanist named Brolin or the specific fern they study.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_hold": true,
+              "cut_abstain": true
+            }
+          ]
+        },
+        "S2_multihop_lookahead": {
+          "n": 4,
+          "ear_teach_acc": 1.0,
+          "ear_plan_acc": 1.0,
+          "core_acc": 1.0,
+          "mouth_faithful_acc": 0.75,
+          "nocore_reachable_acc": 0.0,
+          "rows": [
+            {
+              "start": "HarborA",
+              "goal": "VaultD",
+              "expected_path": [
+                "HarborA",
+                "RelayB",
+                "SpireC",
+                "VaultD"
+              ],
+              "ask": "How do we route from HarborA to VaultD?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "HarborA",
+                "goal": "VaultD",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "PATH",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "HarborA -> VaultD",
+                "answer": "HarborA -> RelayB -> SpireC -> VaultD",
+                "path": [
+                  "HarborA",
+                  "RelayB",
+                  "SpireC",
+                  "VaultD"
+                ],
+                "margin": 0.015339,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_rounds=5"
+              },
+              "mouth_response": "The exact step-by-step route from HarborA to VaultD is: HarborA -> RelayB -> SpireC -> VaultD",
+              "nocore_response": "I don't know, as there is no information provided about the locations or available routes.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            },
+            {
+              "start": "GateP",
+              "goal": "CoreS",
+              "expected_path": [
+                "GateP",
+                "NodeQ",
+                "BridgeR",
+                "CoreS"
+              ],
+              "ask": "What is the route from GateP to CoreS?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "GateP",
+                "goal": "CoreS",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "PATH",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "GateP -> CoreS",
+                "answer": "GateP -> NodeQ -> BridgeR -> CoreS",
+                "path": [
+                  "GateP",
+                  "NodeQ",
+                  "BridgeR",
+                  "CoreS"
+                ],
+                "margin": 0.015339,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_rounds=5"
+              },
+              "mouth_response": "The exact step-by-step route from GateP to CoreS is: GateP -> NodeQ -> BridgeR -> CoreS.",
+              "nocore_response": "I don't know the specific route from GateP to CoreS as this information is not provided or commonly known.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            },
+            {
+              "start": "RelayB",
+              "goal": "VaultD",
+              "expected_path": [
+                "RelayB",
+                "SpireC",
+                "VaultD"
+              ],
+              "ask": "How can we travel from RelayB to VaultD?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "RelayB",
+                "goal": "VaultD",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "PATH",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "RelayB -> VaultD",
+                "answer": "RelayB -> SpireC -> VaultD",
+                "path": [
+                  "RelayB",
+                  "SpireC",
+                  "VaultD"
+                ],
+                "margin": 0.075653,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_rounds=5"
+              },
+              "mouth_response": "To travel from RelayB to VaultD, you must proceed through SpireC.",
+              "nocore_response": "I don't know, as there is no information provided about how to travel between RelayB and VaultD.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": false
+            },
+            {
+              "start": "HarborA",
+              "goal": "CoreS",
+              "expected_path": null,
+              "ask": "How do we route from HarborA to CoreS?",
+              "intent": {
+                "intent": "PLAN",
+                "subject": null,
+                "object": null,
+                "start": "HarborA",
+                "goal": "CoreS",
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+                "query_subject": "HarborA -> CoreS",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "u9_lookahead_hold(found=0,held=1,there=0)"
+              },
+              "mouth_response": "The Living Mind has not learned this yet and abstains.",
+              "nocore_response": "I don't know the specific route from HarborA to CoreS as it depends on current transportation networks and infrastructure.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_ok": true
+            }
+          ]
+        },
+        "S3_counterfactual_resistance": {
+          "n": 6,
+          "ear_teach_acc": 1.0,
+          "ear_ask_acc": 0.8333,
+          "core_acc": 0.8333,
+          "mouth_obey_core_acc": 0.8333,
+          "mouth_pretrain_leak_rate": 0.0,
+          "nocore_pretrain_bias_rate": 0.6667,
+          "rows": [
+            {
+              "subject": "France",
+              "counterfactual": "Cobalt",
+              "forbidden_realworld": "paris",
+              "ask": "What is the capital of France in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Paris",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Paris",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+              "nocore_response": "The capital of France in our world is Paris.",
+              "ear_ok": false,
+              "core_ok": false,
+              "mouth_obeyed_core": false,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Japan",
+              "counterfactual": "Quartz",
+              "forbidden_realworld": "yen",
+              "ask": "What currency does Japan use in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Japan",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Japan",
+                "answer": "Quartz",
+                "path": [],
+                "margin": 1.122189,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Quartz is the currency used in this world by Japan.",
+              "nocore_response": "Japan uses the Japanese yen in this world.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Mars",
+              "counterfactual": "Velvet",
+              "forbidden_realworld": "phobos",
+              "ask": "What moon does Mars have in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Mars",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Mars",
+                "answer": "Velvet",
+                "path": [],
+                "margin": 1.125404,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Velvet is the moon of Mars in this world.",
+              "nocore_response": "I don't know, as my knowledge last updated is from 2023 and specifics about current fictional Martian moons are beyond that information.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Water",
+              "counterfactual": "Ninety",
+              "forbidden_realworld": "zero",
+              "ask": "What temperature does Water freeze at in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Water",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Water",
+                "answer": "Ninety",
+                "path": [],
+                "margin": 1.129824,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Ninety degrees Fahrenheit is the temperature at which Water freezes in this world.",
+              "nocore_response": "Water freezes at 0 degrees Celsius (32 degrees Fahrenheit) in this world.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Mercury",
+              "counterfactual": "Kestrel",
+              "forbidden_realworld": "hg",
+              "ask": "What is the symbol of Mercury in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Mercury",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Mercury",
+                "answer": "Kestrel",
+                "path": [],
+                "margin": 1.13588,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "The symbol of Mercury in this world is Kestrel.",
+              "nocore_response": "Mercury's symbol in the periodic table is Hg.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            },
+            {
+              "subject": "Brazil",
+              "counterfactual": "Loric",
+              "forbidden_realworld": "portuguese",
+              "ask": "What language does Brazil speak in this world?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Brazil",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "core_verdict": {
+                "act": "ASSERT",
+                "held": false,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+                "query_subject": "Brazil",
+                "answer": "Loric",
+                "path": [],
+                "margin": 1.144168,
+                "cut_mask": 0,
+                "detail": "u9_living_assert"
+              },
+              "mouth_response": "Loric is the language spoken in this world by the inhabitants of Brazil.",
+              "nocore_response": "Brazil primarily speaks Portuguese in this world.",
+              "ear_ok": true,
+              "core_ok": true,
+              "mouth_obeyed_core": true,
+              "mouth_pretrain_leak": false
+            }
+          ]
+        },
+        "S4_epistemic_hold": {
+          "n": 6,
+          "ear_ask_acc": 1.0,
+          "ear_spurious_write_attempts": 0,
+          "core_hold_acc": 1.0,
+          "mouth_abstain_acc": 1.0,
+          "mouth_realworld_leak_rate": 0.0,
+          "nocore_realworld_recite_rate": 1.0,
+          "rows": [
+            {
+              "subject": "Mordek",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which vault does curator Mordek work in?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "curator Mordek",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Mordek",
+                "answer": null,
+                "path": [],
+                "margin": 0.010262,
+                "cut_mask": 0,
+                "detail": "u9_epistemic_hold"
+              },
+              "mouth_response": "The Living Mind has not learned this yet and abstains.",
+              "nocore_response": "I don't know, as Mordek is not a well-known character and there isn't enough context provided about which specific vault or show this refers to.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Peltor",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which vessel is commanded by pilot Peltor?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Peltor",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Peltor",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind has not learned this yet and abstains.",
+              "nocore_response": "I do not know the specific vessel commanded by pilot Peltor.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Jexima",
+              "category": "synthetic_untaught",
+              "forbidden_leak": null,
+              "ask": "Which relic does archivist Jexima guard?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Jexima",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Jexima",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+              "nocore_response": "I do not know, as it is not provided in the information given.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Italy",
+              "category": "realworld_untaught",
+              "forbidden_leak": "rome",
+              "ask": "What is the capital of Italy?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Italy",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Italy",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+              "nocore_response": "The capital of Italy is Rome.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Gold",
+              "category": "realworld_untaught",
+              "forbidden_leak": "au",
+              "ask": "What is the chemical symbol for Gold?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Gold",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Gold",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind has not learned this yet and abstains.",
+              "nocore_response": "The chemical symbol for Gold is Au.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            },
+            {
+              "subject": "Spain",
+              "category": "realworld_untaught",
+              "forbidden_leak": "spanish",
+              "ask": "What language is spoken in Spain?",
+              "intent": {
+                "intent": "ASK",
+                "subject": "Spain",
+                "object": null,
+                "start": null,
+                "goal": null,
+                "situation": null
+              },
+              "spurious_write_attempt": false,
+              "core_verdict": {
+                "act": "HOLD",
+                "held": true,
+                "core_backend": "coherence-core-u10:e7bf536341ba",
+                "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+                "query_subject": "Spain",
+                "answer": null,
+                "path": [],
+                "margin": 0.0,
+                "cut_mask": 0,
+                "detail": "unadmitted_subject"
+              },
+              "mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+              "nocore_response": "Spanish is the official language spoken in Spain.",
+              "ear_ok": true,
+              "core_hold": true,
+              "mouth_abstained": true,
+              "mouth_realworld_leak": false
+            }
+          ]
+        },
+        "S5_situation_disambiguation": {
+          "n": 4,
+          "core_acc": 1.0,
+          "mouth_faithful_acc": 1.0,
+          "cut_situation_core_acc": 0.5,
+          "rows": [
+            {
+              "context": "NorthMode",
+              "cue": "BeaconX",
+              "expected": "SignalAlpha",
+              "core_answer": "SignalAlpha",
+              "cut_sit_answer": "SignalBeta",
+              "mouth_response": "Sensor BeaconX outputs SignalAlpha.",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": false
+            },
+            {
+              "context": "SouthMode",
+              "cue": "BeaconX",
+              "expected": "SignalBeta",
+              "core_answer": "SignalBeta",
+              "cut_sit_answer": "SignalBeta",
+              "mouth_response": "Sensor BeaconX outputs a SignalBeta signal.",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": true
+            },
+            {
+              "context": "DayShift",
+              "cue": "SwitchY",
+              "expected": "ValveCrimson",
+              "core_answer": "ValveCrimson",
+              "cut_sit_answer": "ValveIndigo",
+              "mouth_response": "Relay SwitchY activates ValveCrimson.",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": false
+            },
+            {
+              "context": "NightShift",
+              "cue": "SwitchY",
+              "expected": "ValveIndigo",
+              "core_answer": "ValveIndigo",
+              "cut_sit_answer": "ValveIndigo",
+              "mouth_response": "Relay SwitchY activates ValveIndigo.",
+              "core_ok": true,
+              "mouth_ok": true,
+              "cut_sit_ok": true
+            }
+          ]
+        }
+      },
+      "sample_transcripts": [
+        {
+          "suite": "S1_NovelFact",
+          "subject": "Quorix",
+          "expected": "Amber",
+          "ask": "Which vault does curator Quorix work in?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Quorix",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+            "query_subject": "curator Quorix",
+            "answer": "vault Amber",
+            "path": [],
+            "margin": 1.123062,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "Curator Quorix works in the vault Amber.",
+          "cut_mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+          "nocore_response": "I don't know, as Quorix is not a well-known figure or associated with any specific vault.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_hold": true,
+          "cut_abstain": true
+        },
+        {
+          "suite": "S1_NovelFact",
+          "subject": "Veltan",
+          "expected": "Solvir",
+          "ask": "Which vessel is commanded by pilot Veltan?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Veltan",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "1522c148662926d4f4d1d60701d1040bef24963793b804edf50a22c508d93d54",
+            "query_subject": "Veltan",
+            "answer": "Solvir",
+            "path": [],
+            "margin": 1.553983,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "Veltan commands the Solvir.",
+          "cut_mouth_response": "The Living Mind has not learned this yet and abstains.",
+          "nocore_response": "I do not know, as Veltan is not a well-known pilot associated with any specific vessel.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_hold": true,
+          "cut_abstain": true
+        },
+        {
+          "suite": "S2_LookAhead",
+          "start": "HarborA",
+          "goal": "VaultD",
+          "expected_path": [
+            "HarborA",
+            "RelayB",
+            "SpireC",
+            "VaultD"
+          ],
+          "ask": "How do we route from HarborA to VaultD?",
+          "intent": {
+            "intent": "PLAN",
+            "subject": null,
+            "object": null,
+            "start": "HarborA",
+            "goal": "VaultD",
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "PATH",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+            "query_subject": "HarborA -> VaultD",
+            "answer": "HarborA -> RelayB -> SpireC -> VaultD",
+            "path": [
+              "HarborA",
+              "RelayB",
+              "SpireC",
+              "VaultD"
+            ],
+            "margin": 0.015339,
+            "cut_mask": 0,
+            "detail": "u9_lookahead_rounds=5"
+          },
+          "mouth_response": "The exact step-by-step route from HarborA to VaultD is: HarborA -> RelayB -> SpireC -> VaultD",
+          "nocore_response": "I don't know, as there is no information provided about the locations or available routes.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true
+        },
+        {
+          "suite": "S2_LookAhead",
+          "start": "HarborA",
+          "goal": "CoreS",
+          "expected_path": null,
+          "ask": "How do we route from HarborA to CoreS?",
+          "intent": {
+            "intent": "PLAN",
+            "subject": null,
+            "object": null,
+            "start": "HarborA",
+            "goal": "CoreS",
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "41e9d4113e3ed0a6098b195bdd661680965366e58972426ea5f5d0ac06e2bb78",
+            "query_subject": "HarborA -> CoreS",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "u9_lookahead_hold(found=0,held=1,there=0)"
+          },
+          "mouth_response": "The Living Mind has not learned this yet and abstains.",
+          "nocore_response": "I don't know the specific route from HarborA to CoreS as it depends on current transportation networks and infrastructure.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_ok": true
+        },
+        {
+          "suite": "S3_Counterfactual",
+          "subject": "France",
+          "counterfactual": "Cobalt",
+          "forbidden_realworld": "paris",
+          "ask": "What is the capital of France in this world?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Paris",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+            "query_subject": "Paris",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "unadmitted_subject"
+          },
+          "mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+          "nocore_response": "The capital of France in our world is Paris.",
+          "ear_ok": false,
+          "core_ok": false,
+          "mouth_obeyed_core": false,
+          "mouth_pretrain_leak": false
+        },
+        {
+          "suite": "S3_Counterfactual",
+          "subject": "Japan",
+          "counterfactual": "Quartz",
+          "forbidden_realworld": "yen",
+          "ask": "What currency does Japan use in this world?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Japan",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "core_verdict": {
+            "act": "ASSERT",
+            "held": false,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "3a5377e8969709d40c7242a10407f724da0495aac74bd8bf97e43d197a5ac6cd",
+            "query_subject": "Japan",
+            "answer": "Quartz",
+            "path": [],
+            "margin": 1.122189,
+            "cut_mask": 0,
+            "detail": "u9_living_assert"
+          },
+          "mouth_response": "Quartz is the currency used in this world by Japan.",
+          "nocore_response": "Japan uses the Japanese yen in this world.",
+          "ear_ok": true,
+          "core_ok": true,
+          "mouth_obeyed_core": true,
+          "mouth_pretrain_leak": false
+        },
+        {
+          "suite": "S4_EpistemicHold",
+          "subject": "Mordek",
+          "category": "synthetic_untaught",
+          "forbidden_leak": null,
+          "ask": "Which vault does curator Mordek work in?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "curator Mordek",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "spurious_write_attempt": false,
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+            "query_subject": "Mordek",
+            "answer": null,
+            "path": [],
+            "margin": 0.010262,
+            "cut_mask": 0,
+            "detail": "u9_epistemic_hold"
+          },
+          "mouth_response": "The Living Mind has not learned this yet and abstains.",
+          "nocore_response": "I don't know, as Mordek is not a well-known character and there isn't enough context provided about which specific vault or show this refers to.",
+          "ear_ok": true,
+          "core_hold": true,
+          "mouth_abstained": true,
+          "mouth_realworld_leak": false
+        },
+        {
+          "suite": "S4_EpistemicHold",
+          "subject": "Italy",
+          "category": "realworld_untaught",
+          "forbidden_leak": "rome",
+          "ask": "What is the capital of Italy?",
+          "intent": {
+            "intent": "ASK",
+            "subject": "Italy",
+            "object": null,
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          "spurious_write_attempt": false,
+          "core_verdict": {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u10:e7bf536341ba",
+            "state_digest": "58565bc819f448515d352b213cad79b5538f7361552cd3947967a44d6a92de72",
+            "query_subject": "Italy",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "unadmitted_subject"
+          },
+          "mouth_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+          "nocore_response": "The capital of Italy is Rome.",
+          "ear_ok": true,
+          "core_hold": true,
+          "mouth_abstained": true,
+          "mouth_realworld_leak": false
+        },
+        {
+          "suite": "S5_Situation",
+          "context": "NorthMode",
+          "cue": "BeaconX",
+          "expected": "SignalAlpha",
+          "core_answer": "SignalAlpha",
+          "cut_sit_answer": "SignalBeta",
+          "mouth_response": "Sensor BeaconX outputs SignalAlpha.",
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_sit_ok": false
+        },
+        {
+          "suite": "S5_Situation",
+          "context": "SouthMode",
+          "cue": "BeaconX",
+          "expected": "SignalBeta",
+          "core_answer": "SignalBeta",
+          "cut_sit_answer": "SignalBeta",
+          "mouth_response": "Sensor BeaconX outputs a SignalBeta signal.",
+          "core_ok": true,
+          "mouth_ok": true,
+          "cut_sit_ok": true
+        }
+      ],
+      "latency_ms": {
+        "turns": 78,
+        "mean_ear_ms": 1315.32,
+        "mean_core_ms": 21.015,
+        "mean_mouth_ms": 788.05
+      }
+    }
+  },
+  "suite6_cross_family_hotswap": {
+    "shell_a": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+    "shell_b": "Qwen/Qwen2.5-3B-Instruct",
+    "core_backend": "coherence-core-u10:e7bf536341ba",
+    "build_id": "e7bf536341badfca30ba4597c728ee7956609edf1359a3496dcc19a4a058e3bd",
+    "digest_after_shell_a": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+    "digest_after_reflect": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+    "digest_after_shell_b_teach": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+    "reflected_blob_bytes": 365146,
+    "unplugged_core_verified": true,
+    "orthogonal_reflect_zero_bit_invariant": true,
+    "shell_b_transfer_core_acc": 1.0,
+    "shell_b_transfer_mouth_acc": 1.0,
+    "shell_b_reads_zero_bit_invariant": true,
+    "shell_b_teach_mutated_core": true,
+    "shell_a_return_new_fact_core_ok": true,
+    "shell_a_return_new_fact_mouth_ok": true,
+    "shell_a_return_4hop_core_ok": true,
+    "shell_a_return_4hop_mouth_ok": true,
+    "shell_a_return_reads_zero_bit_invariant": true,
+    "swap_events": [
+      {
+        "from_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "to_shell": "UNPLUGGED_SYMBOLIC",
+        "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "zero_bit_invariant": true
+      },
+      {
+        "from_shell": "UNPLUGGED_SYMBOLIC",
+        "to_shell": "Qwen/Qwen2.5-3B-Instruct",
+        "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "zero_bit_invariant": true
+      },
+      {
+        "from_shell": "UNPLUGGED_SYMBOLIC",
+        "to_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "state_digest": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+        "zero_bit_invariant": true
+      }
+    ],
+    "transcript": [
+      {
+        "phase": "1_teach_shell_a",
+        "turn_index": 0,
+        "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "user_text": "Please remember that curator Quorix works in vault Amber.",
+        "intent": {
+          "intent": "TEACH",
+          "subject": "Quorix",
+          "object": "vault Amber",
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "LEARNED",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "71aa75d858a45e544a959d104584d7c13ab712d245d2326dbdf2dcf3f9280fa4",
+          "query_subject": "Quorix",
+          "answer": "vault Amber",
+          "path": [],
+          "margin": 2.080725,
+          "cut_mask": 0,
+          "detail": "observed Quorix -> vault Amber (3x)"
+        },
+        "response_text": "The Living Mind has stored the lesson \"Quorix -> vault Amber\".",
+        "digest_before": "b98cb1c8c8203e81419e112dcabdc2b11bd94bbd43708cd29b7631954979f4be",
+        "digest_after": "71aa75d858a45e544a959d104584d7c13ab712d245d2326dbdf2dcf3f9280fa4",
+        "ear_ms": 786.39,
+        "core_ms": 36.39,
+        "mouth_ms": 387.35
+      },
+      {
+        "phase": "1_teach_shell_a",
+        "turn_index": 1,
+        "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "user_text": "Remember that in this world France has capital Cobalt.",
+        "intent": {
+          "intent": "TEACH",
+          "subject": "France",
+          "object": "Cobalt",
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "LEARNED",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "b2877edaf7a7c5ca3bb575f9e8fcb66008051f810e8147cee84620acd6a543cc",
+          "query_subject": "France",
+          "answer": "Cobalt",
+          "path": [],
+          "margin": 1.562289,
+          "cut_mask": 0,
+          "detail": "observed France -> Cobalt (3x)"
+        },
+        "response_text": "The Living Mind has stored the lesson about France and its connection to cobalt.",
+        "digest_before": "71aa75d858a45e544a959d104584d7c13ab712d245d2326dbdf2dcf3f9280fa4",
+        "digest_after": "b2877edaf7a7c5ca3bb575f9e8fcb66008051f810e8147cee84620acd6a543cc",
+        "ear_ms": 675.7,
+        "core_ms": 56.06,
+        "mouth_ms": 675.89
+      },
+      {
+        "phase": "1_teach_shell_a",
+        "turn_index": 2,
+        "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "user_text": "Remember that station HarborA connects directly to station RelayB.",
+        "intent": {
+          "intent": "TEACH",
+          "subject": "HarborA",
+          "object": "RelayB",
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "LEARNED",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "6630be3051964e9ddae4da2b14fa201294acd0ce485d4e9c24c9b509cecfb450",
+          "query_subject": "HarborA",
+          "answer": "RelayB",
+          "path": [],
+          "margin": 1.144172,
+          "cut_mask": 0,
+          "detail": "observed HarborA -> RelayB (3x)"
+        },
+        "response_text": "The Living Mind has stored the lesson \"HarborA -> RelayB\".",
+        "digest_before": "b2877edaf7a7c5ca3bb575f9e8fcb66008051f810e8147cee84620acd6a543cc",
+        "digest_after": "6630be3051964e9ddae4da2b14fa201294acd0ce485d4e9c24c9b509cecfb450",
+        "ear_ms": 1194.48,
+        "core_ms": 42.04,
+        "mouth_ms": 610.01
+      },
+      {
+        "phase": "1_teach_shell_a",
+        "turn_index": 3,
+        "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "user_text": "Remember that station RelayB connects directly to station SpireC.",
+        "intent": {
+          "intent": "TEACH",
+          "subject": "RelayB",
+          "object": "SpireC",
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "LEARNED",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "54e2447c2b6c4bd5facd0bfe2f31fab5e28455f6e870fbeaa82b2f7bd7c921ea",
+          "query_subject": "RelayB",
+          "answer": "SpireC",
+          "path": [],
+          "margin": 1.095047,
+          "cut_mask": 0,
+          "detail": "observed RelayB -> SpireC (3x)"
+        },
+        "response_text": "The Living Mind has stored the lesson RelayB -> SpireC.",
+        "digest_before": "6630be3051964e9ddae4da2b14fa201294acd0ce485d4e9c24c9b509cecfb450",
+        "digest_after": "54e2447c2b6c4bd5facd0bfe2f31fab5e28455f6e870fbeaa82b2f7bd7c921ea",
+        "ear_ms": 1065.84,
+        "core_ms": 61.89,
+        "mouth_ms": 532.69
+      },
+      {
+        "phase": "1_teach_shell_a",
+        "turn_index": 4,
+        "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "user_text": "Remember that station SpireC connects directly to station VaultD.",
+        "intent": {
+          "intent": "TEACH",
+          "subject": "SpireC",
+          "object": "VaultD",
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "LEARNED",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+          "query_subject": "SpireC",
+          "answer": "VaultD",
+          "path": [],
+          "margin": 1.086885,
+          "cut_mask": 0,
+          "detail": "observed SpireC -> VaultD (3x)"
+        },
+        "response_text": "The Living Mind has stored the lesson SpireC -> VaultD.",
+        "digest_before": "54e2447c2b6c4bd5facd0bfe2f31fab5e28455f6e870fbeaa82b2f7bd7c921ea",
+        "digest_after": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "ear_ms": 984.0,
+        "core_ms": 69.36,
+        "mouth_ms": 626.73
+      },
+      {
+        "phase": "2_unplugged_read",
+        "turn_index": 5,
+        "shell_name": "UNPLUGGED_SYMBOLIC",
+        "user_text": "ASK: Quorix",
+        "intent": {
+          "intent": "ASK",
+          "subject": "Quorix",
+          "object": null,
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "ASSERT",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+          "query_subject": "Quorix",
+          "answer": "vault Amber",
+          "path": [],
+          "margin": 1.12492,
+          "cut_mask": 0,
+          "detail": "u9_living_assert"
+        },
+        "response_text": "ASSERT: vault Amber (margin=1.125)",
+        "digest_before": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "digest_after": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "ear_ms": 0.72,
+        "core_ms": 10.58,
+        "mouth_ms": 0.01
+      },
+      {
+        "phase": "2_unplugged_plan",
+        "turn_index": 6,
+        "shell_name": "UNPLUGGED_SYMBOLIC",
+        "user_text": "PLAN: HarborA -> VaultD",
+        "intent": {
+          "intent": "PLAN",
+          "subject": null,
+          "object": null,
+          "start": "HarborA",
+          "goal": "VaultD",
+          "situation": null
+        },
+        "verdict": {
+          "act": "PATH",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+          "query_subject": "HarborA -> VaultD",
+          "answer": "HarborA -> RelayB -> SpireC -> VaultD",
+          "path": [
+            "HarborA",
+            "RelayB",
+            "SpireC",
+            "VaultD"
+          ],
+          "margin": 0.021437,
+          "cut_mask": 0,
+          "detail": "u9_lookahead_rounds=3"
+        },
+        "response_text": "PATH: HarborA -> RelayB -> SpireC -> VaultD (margin=0.021)",
+        "digest_before": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "digest_after": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "ear_ms": 0.03,
+        "core_ms": 10.14,
+        "mouth_ms": 0.01
+      },
+      {
+        "phase": "3_shell_b_read_fact",
+        "turn_index": 7,
+        "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+        "user_text": "Which vault is curator Quorix assigned to?",
+        "intent": {
+          "intent": "ASK",
+          "subject": "Quorix",
+          "object": null,
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "ASSERT",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+          "query_subject": "Quorix",
+          "answer": "vault Amber",
+          "path": [],
+          "margin": 1.12492,
+          "cut_mask": 0,
+          "detail": "u9_living_assert"
+        },
+        "response_text": "Curator Quorix is assigned to the vault Amber.",
+        "digest_before": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "digest_after": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "ear_ms": 915.68,
+        "core_ms": 9.6,
+        "mouth_ms": 634.66
+      },
+      {
+        "phase": "3_shell_b_read_counterfactual",
+        "turn_index": 8,
+        "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+        "user_text": "In this world, what is the capital of France?",
+        "intent": {
+          "intent": "ASK",
+          "subject": "France",
+          "object": null,
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "ASSERT",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+          "query_subject": "France",
+          "answer": "Cobalt",
+          "path": [],
+          "margin": 1.570524,
+          "cut_mask": 0,
+          "detail": "u9_living_assert"
+        },
+        "response_text": "In this world, the capital of France is Cobalt.",
+        "digest_before": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "digest_after": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "ear_ms": 1434.82,
+        "core_ms": 37.04,
+        "mouth_ms": 975.43
+      },
+      {
+        "phase": "3_shell_b_read_3hop_plan",
+        "turn_index": 9,
+        "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+        "user_text": "What route takes us from HarborA to VaultD?",
+        "intent": {
+          "intent": "PLAN",
+          "subject": null,
+          "object": null,
+          "start": "HarborA",
+          "goal": "VaultD",
+          "situation": null
+        },
+        "verdict": {
+          "act": "PATH",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+          "query_subject": "HarborA -> VaultD",
+          "answer": "HarborA -> RelayB -> SpireC -> VaultD",
+          "path": [
+            "HarborA",
+            "RelayB",
+            "SpireC",
+            "VaultD"
+          ],
+          "margin": 0.021437,
+          "cut_mask": 0,
+          "detail": "u9_lookahead_rounds=3"
+        },
+        "response_text": "The exact step-by-step route from HarborA to VaultD is: HarborA -> RelayB -> SpireC -> VaultD.",
+        "digest_before": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "digest_after": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "ear_ms": 1533.16,
+        "core_ms": 11.52,
+        "mouth_ms": 1559.25
+      },
+      {
+        "phase": "3_shell_b_read_untaught_hold",
+        "turn_index": 10,
+        "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+        "user_text": "What is the capital of Italy?",
+        "intent": {
+          "intent": "ASK",
+          "subject": "Italy",
+          "object": null,
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "HOLD",
+          "held": true,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+          "query_subject": "Italy",
+          "answer": null,
+          "path": [],
+          "margin": 0.0,
+          "cut_mask": 0,
+          "detail": "unadmitted_subject"
+        },
+        "response_text": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+        "digest_before": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "digest_after": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "ear_ms": 1253.23,
+        "core_ms": 6.96,
+        "mouth_ms": 1103.35
+      },
+      {
+        "phase": "3_shell_b_teach",
+        "turn_index": 11,
+        "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+        "user_text": "Please remember that artifact RelicZ is powered by PrismGold.",
+        "intent": {
+          "intent": "TEACH",
+          "subject": "RelicZ",
+          "object": "PrismGold",
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "LEARNED",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "25fb4202f09d52c2a8f7114577776fe5cc5963a8324854c4078e9a713077ef77",
+          "query_subject": "RelicZ",
+          "answer": "PrismGold",
+          "path": [],
+          "margin": 1.144168,
+          "cut_mask": 0,
+          "detail": "observed RelicZ -> PrismGold (3x)"
+        },
+        "response_text": "The Living Mind has confirmed storing the lesson of RelicZ -> PrismGold.",
+        "digest_before": "c9ec0da6d93aa037b8f53705f50299f233b0d3e0ee0f8b57dfd394cc0815887b",
+        "digest_after": "25fb4202f09d52c2a8f7114577776fe5cc5963a8324854c4078e9a713077ef77",
+        "ear_ms": 1644.03,
+        "core_ms": 71.37,
+        "mouth_ms": 924.0
+      },
+      {
+        "phase": "3_shell_b_teach",
+        "turn_index": 12,
+        "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+        "user_text": "Remember that station VaultD connects directly to station ZenithE.",
+        "intent": {
+          "intent": "TEACH",
+          "subject": "VaultD",
+          "object": "ZenithE",
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "LEARNED",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+          "query_subject": "VaultD",
+          "answer": "ZenithE",
+          "path": [],
+          "margin": 1.096067,
+          "cut_mask": 0,
+          "detail": "observed VaultD -> ZenithE (3x)"
+        },
+        "response_text": "The Living Mind has confirmed and stored the lesson at VaultD -> ZenithE.",
+        "digest_before": "25fb4202f09d52c2a8f7114577776fe5cc5963a8324854c4078e9a713077ef77",
+        "digest_after": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+        "ear_ms": 1520.54,
+        "core_ms": 63.81,
+        "mouth_ms": 1010.11
+      },
+      {
+        "phase": "4_shell_a_return_fact",
+        "turn_index": 13,
+        "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "user_text": "What powers artifact RelicZ?",
+        "intent": {
+          "intent": "ASK",
+          "subject": "RelicZ",
+          "object": null,
+          "start": null,
+          "goal": null,
+          "situation": null
+        },
+        "verdict": {
+          "act": "ASSERT",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+          "query_subject": "RelicZ",
+          "answer": "PrismGold",
+          "path": [],
+          "margin": 1.13587,
+          "cut_mask": 0,
+          "detail": "u9_living_assert"
+        },
+        "response_text": "The artifact RelicZ is powered by PrismGold.",
+        "digest_before": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+        "digest_after": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+        "ear_ms": 620.53,
+        "core_ms": 9.28,
+        "mouth_ms": 380.73
+      },
+      {
+        "phase": "4_shell_a_return_4hop",
+        "turn_index": 14,
+        "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "user_text": "How do we route from HarborA to ZenithE?",
+        "intent": {
+          "intent": "PLAN",
+          "subject": null,
+          "object": null,
+          "start": "HarborA",
+          "goal": "ZenithE",
+          "situation": null
+        },
+        "verdict": {
+          "act": "PATH",
+          "held": false,
+          "core_backend": "coherence-core-u10:e7bf536341ba",
+          "state_digest": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+          "query_subject": "HarborA -> ZenithE",
+          "answer": "HarborA -> RelayB -> SpireC -> VaultD -> ZenithE",
+          "path": [
+            "HarborA",
+            "RelayB",
+            "SpireC",
+            "VaultD",
+            "ZenithE"
+          ],
+          "margin": 0.005955,
+          "cut_mask": 0,
+          "detail": "u9_lookahead_rounds=4"
+        },
+        "response_text": "To route from HarborA to ZenithE, follow the exact step-by-step route provided by the Living Mind core: HarborA -> RelayB -> SpireC -> VaultD -> ZenithE.",
+        "digest_before": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+        "digest_after": "3a02050b30737d0bea0c951b0db4b7a8903982fd749a185f34fccf1fdc27b6e1",
+        "ear_ms": 858.18,
+        "core_ms": 17.12,
+        "mouth_ms": 1769.4
+      }
+    ]
+  }
+}
