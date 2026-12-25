@@ -41,6 +41,13 @@ from coherence_llm.living.detachable_shell import (
     StatelessShellBackend,
     UnpluggedSymbolicShell,
 )
+from coherence_llm.living.geometric_coupler import (
+    AnalyticalSubspaceProjector,
+    ContinuousGeometricCoupler,
+    DirectResidualSteerer,
+    GeometricCouplingResult,
+    linear_contract_kv_slots,
+)
 from coherence_llm.living.kernels import (
     CAP_LOG_DEEP,
     CAP_LOG_FRONTIER,
@@ -85,11 +92,15 @@ __all__ = [
     "CLR_R",
     "EVICT_HARD",
     "LIVING_ATTN_IMPL_NAME",
+    "AnalyticalSubspaceProjector",
     "BandDiscoveryReport",
+    "ContinuousGeometricCoupler",
     "CoreIntent",
     "CoreVerdict",
     "DetachableLivingMindSession",
+    "DirectResidualSteerer",
     "FrozenHFLanguageShell",
+    "GeometricCouplingResult",
     "LivingCursorState",
     "LivingFoldPage",
     "LivingGenerationResult",
@@ -125,6 +136,7 @@ __all__ = [
     "gen_update_u_candidate",
     "hill_gate",
     "layer_sinkfree_energy",
+    "linear_contract_kv_slots",
     "margin_of",
     "native_kernel_available",
     "norm100",
