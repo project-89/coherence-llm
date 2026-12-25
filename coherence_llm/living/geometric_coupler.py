@@ -274,7 +274,7 @@ class ContinuousGeometricCoupler:
         self._prefix_ids = self.tokenizer.encode(self._prefix_str, add_special_tokens=False)
         self._prefix_len = len(self._prefix_ids)
         self._dot_id = self.tokenizer.encode(".", add_special_tokens=False)[0]
-        self._nl_id = self.tokenizer.encode("\n", add_special_tokens=False)[0]
+        self._pad_id = self.tokenizer.encode(" ", add_special_tokens=False)[0]
 
         self._eos_ids: set[int] = set()
         if self.tokenizer.eos_token_id is not None:
@@ -310,7 +310,7 @@ class ContinuousGeometricCoupler:
         c_ids = self.tokenizer.encode(" " + label.strip(), add_special_tokens=False)[: self.slot_len]
         n_real = max(1, len(c_ids))
         if len(c_ids) < self.slot_len:
-            c_ids = c_ids + [self._dot_id] + [self._nl_id] * (self.slot_len - len(c_ids) - 1)
+            c_ids = c_ids + [self._dot_id] + [self._pad_id] * (self.slot_len - len(c_ids) - 1)
         full_ids = torch.tensor(
             [self._prefix_ids + c_ids], dtype=torch.long, device=self.device
         )
