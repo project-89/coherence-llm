@@ -124,10 +124,12 @@ class FoldKVLayer(CacheLayerMixin):
         self.radar_box_max_pre: list[torch.Tensor] = []    # each [B, n_kv, 1, d_h] float32
         self.block_mean_pos: list[float] = []
 
-        # Cached IVF index (invalidated whenever a new block is archived)
+        # Cached IVF index & incremental radar concatenation buffers (invalidated on reset)
         self._ivf_index: SphericalIVFIndex | None = None
         self._ivf_built_blocks: int = 0
         self.last_ivf_scanned_nodes: float = 0.0
+        self._radar_cat_cache: dict[str, tuple[int, torch.Tensor]] = {}
+        self.last_unique_unfolded_tokens: float = 0.0
 
         # Active unfolded slice (optional, used by standard Cache.update() without query hooks)
         self._active_unfolded_k: torch.Tensor | None = None
@@ -344,6 +346,56 @@ class FoldKVLayer(CacheLayerMixin):
                 self.k_window_pre = self.k_window_pre[:, :, evict_toks:, :].contiguous().clone()
                 self.window_positions = self.window_positions[evict_toks:].contiguous().clone()
 
+    def _cat_radar_list(self, key: str, items: list[torch.Tensor], device: torch.device) -> torch.Tensor:
+        """Amortized O(1) incremental concatenation of per-block radar tensors along dim=2."""
+        n = len(items)
+        cached = self._radar_cat_cache.get(key)
+        if cached is not None:
+            n_prev, t_prev = cached
+            if n_prev == n and t_prev.device == device:
+                return t_prev
+            if n_prev < n and t_prev.device == device:
+                tail = torch.cat(items[n_prev:], dim=2).to(device=device)
+                t_new = torch.cat([t_prev, tail], dim=2)
+                self._radar_cat_cache[key] = (n, t_new)
+                return t_new
+        t_full = torch.cat(items, dim=2).to(device=device)
+        self._radar_cat_cache[key] = (n, t_full)
+        return t_full
+
+    @staticmethod
+    def _unpack_unique_blocks(
+        source_list: list[PackedKIVIBlock],
+        uniq_ids: list[int],
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Vectorized batched dequantization of unique cold blocks -> [B, n_kv, U_uniq, B_blk, d_h]."""
+        first = source_list[uniq_ids[0]]
+        if first.n_bits is None or first.n_bits >= 16:
+            ks = [source_list[bid].k_exact for bid in uniq_ids]
+            vs = [source_list[bid].v_exact for bid in uniq_ids]
+            k_stack = torch.stack(ks, dim=2).to(device=device, dtype=dtype)  # type: ignore[arg-type]
+            v_stack = torch.stack(vs, dim=2).to(device=device, dtype=dtype)  # type: ignore[arg-type]
+            return k_stack, v_stack
+
+        # Single vectorized KIVI dequantization across all U_uniq blocks (avoids U_uniq kernel launches!)
+        blks = [source_list[bid] for bid in uniq_ids]
+        kc = torch.stack([b.k_codes for b in blks], dim=2).to(device=device, dtype=torch.float32)  # type: ignore[arg-type]
+        kmin = torch.stack([b.k_min for b in blks], dim=2).to(device=device, dtype=torch.float32)  # type: ignore[arg-type]
+        ksc = torch.stack([b.k_scale for b in blks], dim=2).to(device=device, dtype=torch.float32)  # type: ignore[arg-type]
+        B_b, n_kv, U_u, n_g, g_eff, d_h = kc.shape
+        k_rec = (kc * ksc + kmin).reshape(B_b, n_kv, U_u, n_g * g_eff, d_h)
+        if first.k_pad > 0:
+            k_rec = k_rec[:, :, :, : first.n_tokens, :]
+
+        vc = torch.stack([b.v_codes for b in blks], dim=2).to(device=device, dtype=torch.float32)  # type: ignore[arg-type]
+        vmin = torch.stack([b.v_min for b in blks], dim=2).to(device=device, dtype=torch.float32)  # type: ignore[arg-type]
+        vsc = torch.stack([b.v_scale for b in blks], dim=2).to(device=device, dtype=torch.float32)  # type: ignore[arg-type]
+        v_rec = vc * vsc + vmin
+        return k_rec.to(dtype=dtype), v_rec.to(dtype=dtype)
+
     def _ensure_ivf(self, device: torch.device) -> SphericalIVFIndex | None:
         if self.config.index_mode != "ivf":
             return None
@@ -415,12 +467,12 @@ class FoldKVLayer(CacheLayerMixin):
             blk_score = torch.stack(scores_list, dim=-1)  # [B, n_kv, L_q, N_b]
         elif self.use_ir_envelope and len(self.radar_box_min) == n_b:
             if self.config.rebase_positions and len(self.radar_box_min_pre) == n_b:
-                k_min = torch.cat(self.radar_box_min_pre, dim=2).to(device=dev)
-                k_max = torch.cat(self.radar_box_max_pre, dim=2).to(device=dev)
+                k_min = self._cat_radar_list("box_min_pre", self.radar_box_min_pre, dev)
+                k_max = self._cat_radar_list("box_max_pre", self.radar_box_max_pre, dev)
                 q_use = q_pre_g
             else:
-                k_min = torch.cat(self.radar_box_min, dim=2).to(device=dev)
-                k_max = torch.cat(self.radar_box_max, dim=2).to(device=dev)
+                k_min = self._cat_radar_list("box_min", self.radar_box_min, dev)
+                k_max = self._cat_radar_list("box_max", self.radar_box_max, dev)
                 q_use = q_lab_g
             qp = F.relu(q_use)
             qn = q_use - qp
@@ -429,8 +481,8 @@ class FoldKVLayer(CacheLayerMixin):
                 * scaling
             ).amax(dim=2)
         elif self.radar_mode == "content_ir_box" and len(self.radar_box_min) == n_b:
-            k_min = torch.cat(self.radar_box_min, dim=2).to(device=dev)  # [B, n_kv, N_b, d_h]
-            k_max = torch.cat(self.radar_box_max, dim=2).to(device=dev)
+            k_min = self._cat_radar_list("box_min", self.radar_box_min, dev)  # [B, n_kv, N_b, d_h]
+            k_max = self._cat_radar_list("box_max", self.radar_box_max, dev)
             qp = F.relu(q_pre_g)
             qn = q_pre_g - qp
             blk_score = (
@@ -440,10 +492,10 @@ class FoldKVLayer(CacheLayerMixin):
         else:
             # Audited default: clean 4-bit IR centroid radar (content-frame if rebasing, lab-frame otherwise)
             if self.config.rebase_positions:
-                rad = torch.cat(self.radar_centroids_pre, dim=2).to(device=dev)  # [B, n_kv, N_b, d_h]
+                rad = self._cat_radar_list("cent_pre", self.radar_centroids_pre, dev)  # [B, n_kv, N_b, d_h]
                 blk_score = (torch.einsum("bhgld,bhnd->bhgln", q_pre_g, rad) * scaling).amax(dim=2)
             else:
-                rad = torch.cat(self.radar_centroids_lab, dim=2).to(device=dev)
+                rad = self._cat_radar_list("cent_lab", self.radar_centroids_lab, dev)
                 blk_score = (torch.einsum("bhgld,bhnd->bhgln", q_lab_g, rad) * scaling).amax(dim=2)
 
         # Optional Gate 16A Part 3 Semantic IVF pre-filter (active during decode / short query probes;
@@ -483,17 +535,11 @@ class FoldKVLayer(CacheLayerMixin):
             return empty, empty
 
         source_list = self.cold_blocks_pre if (content_frame or not self.cold_blocks) else self.cold_blocks
-        # Dequantize only the union of unique block IDs referenced across heads/queries
+        # Dequantize only the union of unique block IDs referenced across heads/queries (vectorized!)
         uniq_t = torch.unique(top_blk)
         uniq_ids = uniq_t.tolist()
-        k_pool = []
-        v_pool = []
-        for bid in uniq_ids:
-            kb, vb = unpack_kivi_groupwise(source_list[bid], device=device, dtype=dtype)
-            k_pool.append(kb)  # [B, n_kv, B_blk, d_h]
-            v_pool.append(vb)
-        k_stack = torch.stack(k_pool, dim=2)  # [B, n_kv, U_uniq, B_blk, d_h]
-        v_stack = torch.stack(v_pool, dim=2)
+        k_stack, v_stack = self._unpack_unique_blocks(source_list, uniq_ids, device=device, dtype=dtype)
+        self.last_unique_unfolded_tokens = float(k_eff * B_blk)
 
         # Single O(1) GPU lookup-table remap instead of O(U_uniq) kernel launches
         lut = torch.empty(len(source_list), dtype=torch.long, device=device)
@@ -552,13 +598,8 @@ class FoldKVLayer(CacheLayerMixin):
         source_list = self.cold_blocks_pre if (content_frame or not self.cold_blocks) else self.cold_blocks
         uniq_t = torch.unique(blk_ids)
         uniq_ids = uniq_t.tolist()
-        k_pool, v_pool = [], []
-        for bid in uniq_ids:
-            kb, vb = unpack_kivi_groupwise(source_list[bid], device=device, dtype=dtype)
-            k_pool.append(kb)
-            v_pool.append(vb)
-        k_stack = torch.stack(k_pool, dim=2)  # [B, n_kv, U_blk, B_blk, d_h]
-        v_stack = torch.stack(v_pool, dim=2)
+        k_stack, v_stack = self._unpack_unique_blocks(source_list, uniq_ids, device=device, dtype=dtype)
+        self.last_unique_unfolded_tokens = float(keep.float().sum(dim=-1).mean().item())
 
         lut = torch.empty(len(source_list), dtype=torch.long, device=device)
         lut[uniq_t] = torch.arange(len(uniq_ids), dtype=torch.long, device=device)
@@ -674,12 +715,14 @@ class FoldKVLayer(CacheLayerMixin):
             t = getattr(self, attr)
             if t is not None:
                 setattr(self, attr, t.repeat_interleave(repeats, dim=0))
+        self._radar_cat_cache.clear()
 
     def batch_select_indices(self, indices: torch.Tensor) -> None:
         for attr in ("k_sink", "v_sink", "k_sink_pre", "k_window", "v_window", "k_window_pre"):
             t = getattr(self, attr)
             if t is not None:
                 setattr(self, attr, t.index_select(0, indices.to(t.device)))
+        self._radar_cat_cache.clear()
 
     def extract_ir_centroids(self, *, content_frame: bool = True) -> torch.Tensor | None:
         """Export stacked IR centroids ``[B, n_kv, N_b, d_h]`` for Gate 18 PortableVault."""
