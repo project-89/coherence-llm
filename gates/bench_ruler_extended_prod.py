@@ -801,6 +801,20 @@ def run_arm_trial(
             envelope_layer_frac=1.0 / 3.0, envelope_bits=4, seam_halo=8,
             rebase_positions=True, offload_cold_to_cpu=offload_cpu,
         )
+    elif arm_name == "foldkv_prod_v05_dense2_lab_k16":
+        fcfg = FoldKVConfig(
+            block_size=block_size, sink_tokens=sink_tokens, window_size=window_size,
+            k_unfold=16, cold_bits=3, radar_mode="depth_adaptive_ir",
+            envelope_layer_frac=1.0 / 3.0, envelope_bits=4, seam_halo=8,
+            dense_first_layers=2, rebase_positions=False, offload_cold_to_cpu=offload_cpu,
+        )
+    elif arm_name == "foldkv_prod_v05_dense2_rebased_k16":
+        fcfg = FoldKVConfig(
+            block_size=block_size, sink_tokens=sink_tokens, window_size=window_size,
+            k_unfold=16, cold_bits=3, radar_mode="depth_adaptive_ir",
+            envelope_layer_frac=1.0 / 3.0, envelope_bits=4, seam_halo=8,
+            dense_first_layers=2, rebase_positions=True, offload_cold_to_cpu=offload_cpu,
+        )
     elif arm_name == "foldkv_prod_v04_rebased_ivf_k16":
         fcfg = FoldKVConfig(
             block_size=block_size, sink_tokens=sink_tokens, window_size=window_size,
@@ -815,7 +829,11 @@ def run_arm_trial(
     def _get_res_and_cleanup():
         with attach_fold_memory(model, config=fcfg) as cache:
             def _mean_uniq() -> float:
-                vals = [float(cache.get_layer(li).last_unique_unfolded_tokens) for li in range(len(cache.layers))]
+                vals = [
+                    float(cache.get_layer(li).last_unique_unfolded_tokens)
+                    for li in range(len(cache.layers))
+                    if not cache.get_layer(li).is_dense_override
+                ]
                 return sum(vals) / max(1, len(vals))
 
             res = _stream_and_decode(cache, True, _mean_uniq, cache.memory_stats)

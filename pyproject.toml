@@ -57,7 +57,7 @@ where = ["."]
 include = ["coherence_llm*"]
 
 [tool.setuptools.package-data]
-coherence_llm = ["living/_native/*.cpp"]
+coherence_llm = ["living/_native/*.cpp", "memory/_native/*.cpp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

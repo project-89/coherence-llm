@@ -16,13 +16,17 @@ from coherence_llm.memory.monoid_fold import (
     attach_monoid_fold,
 )
 from coherence_llm.memory.quant import (
+    PackedKIVIArena,
     PackedKIVIBlock,
+    bitpack_last_dim,
+    bitunpack_last_dim,
     pack_kivi_groupwise,
     quantize_4bit_clean,
     quantize_nbit_clean,
     unpack_kivi_groupwise,
 )
 from coherence_llm.memory.rope import apply_rope, invert_rope, rope_cos_sin, rotate_half
+from coherence_llm.memory.triton_fold_attn import HAS_TRITON, triton_unfolded_kivi3_attention
 
 __all__ = [
     "FoldKVConfig",
@@ -42,7 +46,10 @@ __all__ = [
     "LIVING_CACHE_SCHEMA",
     "SphericalIVFIndex",
     "spherical_kmeans_per_head",
+    "PackedKIVIArena",
     "PackedKIVIBlock",
+    "bitpack_last_dim",
+    "bitunpack_last_dim",
     "pack_kivi_groupwise",
     "unpack_kivi_groupwise",
     "quantize_4bit_clean",
@@ -51,4 +58,6 @@ __all__ = [
     "apply_rope",
     "invert_rope",
     "rope_cos_sin",
+    "HAS_TRITON",
+    "triton_unfolded_kivi3_attention",
 ]

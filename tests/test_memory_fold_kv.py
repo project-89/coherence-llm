@@ -313,3 +313,105 @@ def test_rebased_all_blocks_lossless_halo_identity_and_negative_crop_and_storage
     # 2. Default envelope_layer_frac (1/3) matches ceil(28/3) == 10 on 28-layer models
     c28 = FoldKVCache(num_layers=28, head_dim=128, config=FoldKVConfig(radar_mode="depth_adaptive_ir"))
     assert sum(1 for i in range(28) if c28.get_layer(i).use_ir_envelope) == 10
+
+
+def test_v05_bitpack_arena_cpp_native_and_dense_first_layers() -> None:
+    """Verify exact bit-packing, resident==packed floor, C++17 native 3-bit unpack, micro-tiling, and dense_first_layers."""
+    import tempfile
+    from coherence_llm.memory import (
+        LivingCache,
+        PackedKIVIArena,
+        bitpack_last_dim,
+        bitunpack_last_dim,
+        pack_kivi_groupwise,
+        unpack_kivi_groupwise,
+    )
+    from coherence_llm.memory.native_kivi import load_native_kivi_lib, unpack_kivi3_arena_cpu_native
+
+    # 1. Exact bit-packing round-trip across n_bits in (1, 2, 3, 4, 8) and arbitrary d_h
+    torch.manual_seed(11)
+    for nb in (1, 2, 3, 4, 8):
+        qmax = (1 << nb) - 1
+        for dh in (16, 20, 64, 128):
+            codes = torch.randint(0, qmax + 1, (2, 4, 32, dh), dtype=torch.uint8)
+            packed = bitpack_last_dim(codes, nb)
+            unpacked = bitunpack_last_dim(packed, nb, dh)
+            assert torch.equal(codes, unpacked), f"Bitpack round-trip failed for nb={nb}, dh={dh}"
+
+    # 2. Resident cold bytes match theoretical packed bytes (exact 3.0 bits/elem for dh=128!)
+    k = torch.randn(1, 8, 32, 128)
+    v = torch.randn(1, 8, 32, 128)
+    blk = pack_kivi_groupwise(k, v, n_bits=3, group_size=64, offload_to_cpu=True, bit_pack=True)
+    assert blk.bit_packed is True
+    assert blk.resident_tensor_bytes == blk.theoretical_packed_bytes
+    k_rec, v_rec = unpack_kivi_groupwise(blk, device="cpu", dtype=torch.float32)
+    assert k_rec.shape == k.shape and v_rec.shape == v.shape
+
+    # 3. Contiguous PackedKIVIArena + C++17 native 3-bit unpack exact parity against PyTorch
+    arena = PackedKIVIArena()
+    for _ in range(10):
+        arena.append(pack_kivi_groupwise(torch.randn(1, 4, 32, 128), torch.randn(1, 4, 32, 128), n_bits=3, group_size=32, offload_to_cpu=True, bit_pack=True))
+    assert len(arena) == 10
+    assert arena.resident_tensor_bytes() == arena.theoretical_packed_bytes()
+    uniq = torch.tensor([1, 4, 7, 9], dtype=torch.long)
+    native_lib = load_native_kivi_lib()
+    if native_lib is not None:
+        nk, nv = unpack_kivi3_arena_cpu_native(
+            arena.k_codes, arena.k_min, arena.k_scale,  # type: ignore[arg-type]
+            arena.v_codes, arena.v_min, arena.v_scale,  # type: ignore[arg-type]
+            uniq, n_tok=32, d_h=128,
+        ) or (None, None)
+        assert nk is not None and nv is not None
+        for ui, bid in enumerate(uniq.tolist()):
+            rk, rv = unpack_kivi_groupwise(arena[bid], device="cpu", dtype=torch.float32)
+            assert float((nk[:, :, ui] - rk).abs().max().item()) < 1e-6
+            assert float((nv[:, :, ui] - rv).abs().max().item()) < 1e-6
+
+    # 4. dense_first_layers=2 exactness + micro-tiled prefill (L_c > 32) + LivingCache round-trip
+    torch.manual_seed(99)
+    cfg_m = Qwen3Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    hist = torch.randint(0, 128, (1, 140))  # Triggers L_c=40+ micro-tiling & block eviction
+    q = torch.randint(0, 128, (1, 6))
+
+    # All-dense dense_first_layers=4 must match stock HF DynamicCache exactly!
+    with torch.inference_mode():
+        ref_out = model(input_ids=torch.cat([hist, q], dim=1), use_cache=False).logits[:, -6:, :]
+    cfg_all_dense = FoldKVConfig(block_size=8, sink_tokens=4, window_size=24, k_unfold=4, cold_bits=3, dense_first_layers=4)
+    with attach_fold_memory(model, cfg_all_dense) as c_dense:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=c_dense, use_cache=True)
+            got_dense = model(input_ids=q, past_key_values=c_dense, use_cache=True).logits
+        assert all(c_dense.get_layer(i).num_archived_blocks == 0 for i in range(4))
+    assert float((ref_out - got_dense).abs().max().item()) < 1e-4
+
+    # Hybrid dense_first_layers=2 + bit-packed layers 2..3 + LivingCache exact resume
+    cfg_hyb = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=24, k_unfold=4, cold_bits=3,
+        radar_mode="depth_adaptive_ir", seam_halo=4, dense_first_layers=2, rebase_positions=True,
+    )
+    with attach_fold_memory(model, cfg_hyb) as c_hyb:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=c_hyb, use_cache=True)
+        assert c_hyb.get_layer(0).is_dense_override and c_hyb.get_layer(0).num_archived_blocks == 0
+        assert c_hyb.get_layer(1).is_dense_override and c_hyb.get_layer(1).num_archived_blocks == 0
+        assert (not c_hyb.get_layer(2).is_dense_override) and c_hyb.get_layer(2).num_archived_blocks >= 8
+        with tempfile.TemporaryDirectory() as td:
+            p, _ = LivingCache.save(c_hyb, f"{td}/hyb.lcache")
+            c_reloaded = LivingCache.load(p, device="cpu", verify=True)
+        with torch.inference_mode():
+            logits_live = model(input_ids=q, past_key_values=c_hyb, use_cache=True).logits
+    with attach_fold_memory(model, c_reloaded):
+        with torch.inference_mode():
+            logits_rel = model(input_ids=q, past_key_values=c_reloaded, use_cache=True).logits
+    assert float((logits_live - logits_rel).abs().max().item()) < 1e-5
+

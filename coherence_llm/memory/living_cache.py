@@ -1,9 +1,9 @@
 """LivingCache: Session-persistent, fail-closed SHA-256 verified FoldKVCache save/load.
 
-Persists the COMPLETE ``FoldKVCache`` state (hot sinks, sliding window, ALL 3-bit KIVI
-cold archive blocks, 4-bit clean IR centroids, block positions, config, and RoPE inv_freq)
-to disk and reloads it across sessions with zero re-prefill and fail-closed SHA-256
-integrity verification.
+Persists the COMPLETE ``FoldKVCache`` state (hot sinks, sliding window, ALL bit-packed
+3-bit KIVI cold archive blocks, 4-bit clean IR radar slabs, dense-early overrides, block
+positions, config, and RoPE inv_freq) to disk and reloads it across sessions with zero
+re-prefill and fail-closed SHA-256 integrity verification.
 """
 
 from __future__ import annotations
@@ -28,36 +28,45 @@ def _pack_kivi_to_dict(blk: PackedKIVIBlock) -> dict[str, Any]:
         "group_size": blk.group_size,
         "n_tokens": blk.n_tokens,
         "k_pad": blk.k_pad,
-        "k_exact": blk.k_exact.cpu() if blk.k_exact is not None else None,
-        "v_exact": blk.v_exact.cpu() if blk.v_exact is not None else None,
-        "k_codes": blk.k_codes.cpu() if blk.k_codes is not None else None,
-        "k_min": blk.k_min.cpu() if blk.k_min is not None else None,
-        "k_scale": blk.k_scale.cpu() if blk.k_scale is not None else None,
-        "v_codes": blk.v_codes.cpu() if blk.v_codes is not None else None,
-        "v_min": blk.v_min.cpu() if blk.v_min is not None else None,
-        "v_scale": blk.v_scale.cpu() if blk.v_scale is not None else None,
+        "bit_packed": blk.bit_packed,
+        "head_dim": blk.resolved_head_dim(),
+        "k_exact": blk.k_exact.detach().cpu().clone() if blk.k_exact is not None else None,
+        "v_exact": blk.v_exact.detach().cpu().clone() if blk.v_exact is not None else None,
+        "k_codes": blk.k_codes.detach().cpu().clone() if blk.k_codes is not None else None,
+        "k_min": blk.k_min.detach().cpu().clone() if blk.k_min is not None else None,
+        "k_scale": blk.k_scale.detach().cpu().clone() if blk.k_scale is not None else None,
+        "v_codes": blk.v_codes.detach().cpu().clone() if blk.v_codes is not None else None,
+        "v_min": blk.v_min.detach().cpu().clone() if blk.v_min is not None else None,
+        "v_scale": blk.v_scale.detach().cpu().clone() if blk.v_scale is not None else None,
     }
 
 
-def _dict_to_pack_kivi(d: dict[str, Any]) -> PackedKIVIBlock:
+def _dict_to_pack_kivi(d: dict[str, Any], *, target_device: torch.device | None = None) -> PackedKIVIBlock:
+    def _mv(t: torch.Tensor | None) -> torch.Tensor | None:
+        if t is None:
+            return None
+        return t.to(device=target_device) if target_device is not None else t
+
     return PackedKIVIBlock(
         n_bits=d["n_bits"],
         group_size=int(d["group_size"]),
         n_tokens=int(d["n_tokens"]),
         k_pad=int(d["k_pad"]),
-        k_exact=d["k_exact"],
-        v_exact=d["v_exact"],
-        k_codes=d["k_codes"],
-        k_min=d["k_min"],
-        k_scale=d["k_scale"],
-        v_codes=d["v_codes"],
-        v_min=d["v_min"],
-        v_scale=d["v_scale"],
+        bit_packed=bool(d.get("bit_packed", False)),
+        head_dim=int(d.get("head_dim", 0)),
+        k_exact=_mv(d["k_exact"]),
+        v_exact=_mv(d["v_exact"]),
+        k_codes=_mv(d["k_codes"]),
+        k_min=_mv(d["k_min"]),
+        k_scale=_mv(d["k_scale"]),
+        v_codes=_mv(d["v_codes"]),
+        v_min=_mv(d["v_min"]),
+        v_scale=_mv(d["v_scale"]),
     )
 
 
 def _tensor_cpu(t: torch.Tensor | None) -> torch.Tensor | None:
-    return t.detach().cpu() if t is not None else None
+    return t.detach().cpu().clone() if t is not None else None
 
 
 def _to_device(t: torch.Tensor | None, dev: torch.device) -> torch.Tensor | None:
@@ -74,10 +83,7 @@ class LivingCache:
         *,
         metadata: dict[str, Any] | None = None,
     ) -> tuple[Path, str]:
-        """Serialize ``FoldKVCache`` to disk with a fail-closed SHA-256 content digest.
-
-        Returns ``(saved_path, sha256_hex)``.
-        """
+        """Serialize ``FoldKVCache`` to disk with a fail-closed SHA-256 content digest."""
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
 
@@ -88,6 +94,7 @@ class LivingCache:
                 {
                     "layer_idx": layer.layer_idx,
                     "is_global": layer.is_global,
+                    "is_dense_override": layer.is_dense_override,
                     "radar_mode": layer.radar_mode,
                     "use_ir_envelope": layer.use_ir_envelope,
                     "envelope_bits": layer.envelope_bits,
@@ -102,12 +109,12 @@ class LivingCache:
                     "window_positions": _tensor_cpu(layer.window_positions),
                     "cold_blocks": [_pack_kivi_to_dict(b) for b in layer.cold_blocks],
                     "cold_blocks_pre": [_pack_kivi_to_dict(b) for b in layer.cold_blocks_pre],
-                    "radar_centroids_pre": [t.detach().cpu() for t in layer.radar_centroids_pre],
-                    "radar_centroids_lab": [t.detach().cpu() for t in layer.radar_centroids_lab],
-                    "radar_box_min": [t.detach().cpu() for t in layer.radar_box_min],
-                    "radar_box_max": [t.detach().cpu() for t in layer.radar_box_max],
-                    "radar_box_min_pre": [t.detach().cpu() for t in layer.radar_box_min_pre],
-                    "radar_box_max_pre": [t.detach().cpu() for t in layer.radar_box_max_pre],
+                    "radar_centroids_pre": layer.radar_centroids_pre.to_cpu_list(),
+                    "radar_centroids_lab": layer.radar_centroids_lab.to_cpu_list(),
+                    "radar_box_min": layer.radar_box_min.to_cpu_list(),
+                    "radar_box_max": layer.radar_box_max.to_cpu_list(),
+                    "radar_box_min_pre": layer.radar_box_min_pre.to_cpu_list(),
+                    "radar_box_max_pre": layer.radar_box_max_pre.to_cpu_list(),
                     "block_mean_pos": list(layer.block_mean_pos),
                 }
             )
@@ -177,6 +184,7 @@ class LivingCache:
 
         dev = torch.device(device)
         cfg = FoldKVConfig(**payload["fold_config"])
+        cold_dev = torch.device("cpu") if cfg.offload_cold_to_cpu else dev
         glob_idx = tuple(int(ls["layer_idx"]) for ls in payload["layers"] if ls["is_global"])
         cache = FoldKVCache(
             num_layers=int(payload["num_layers"]),
@@ -190,6 +198,7 @@ class LivingCache:
 
         for ls in payload["layers"]:
             layer = cache.get_layer(int(ls["layer_idx"]))
+            layer.is_dense_override = bool(ls.get("is_dense_override", layer.is_dense_override))
             layer.radar_mode = str(ls["radar_mode"])
             layer.use_ir_envelope = bool(ls.get("use_ir_envelope", layer.use_ir_envelope))
             layer.envelope_bits = int(ls.get("envelope_bits", layer.envelope_bits))
@@ -202,14 +211,20 @@ class LivingCache:
             layer.v_window = _to_device(ls["v_window"], dev)
             layer.k_window_pre = _to_device(ls["k_window_pre"], dev)
             layer.window_positions = _to_device(ls["window_positions"], dev)
-            layer.cold_blocks = [_dict_to_pack_kivi(b) for b in ls["cold_blocks"]]
-            layer.cold_blocks_pre = [_dict_to_pack_kivi(b) for b in ls["cold_blocks_pre"]]
-            layer.radar_centroids_pre = [t.to(device=dev) for t in ls["radar_centroids_pre"]]
-            layer.radar_centroids_lab = [t.to(device=dev) for t in ls["radar_centroids_lab"]]
-            layer.radar_box_min = [t.to(device=dev) for t in ls["radar_box_min"]]
-            layer.radar_box_max = [t.to(device=dev) for t in ls["radar_box_max"]]
-            layer.radar_box_min_pre = [t.to(device=dev) for t in ls.get("radar_box_min_pre", [])]
-            layer.radar_box_max_pre = [t.to(device=dev) for t in ls.get("radar_box_max_pre", [])]
+
+            layer.cold_blocks.clear()
+            for b in ls["cold_blocks"]:
+                layer.cold_blocks.append(_dict_to_pack_kivi(b, target_device=cold_dev))
+            layer.cold_blocks_pre.clear()
+            for b in ls["cold_blocks_pre"]:
+                layer.cold_blocks_pre.append(_dict_to_pack_kivi(b, target_device=cold_dev))
+
+            layer.radar_centroids_pre.load_from_list(ls["radar_centroids_pre"], target_device=dev)
+            layer.radar_centroids_lab.load_from_list(ls["radar_centroids_lab"], target_device=dev)
+            layer.radar_box_min.load_from_list(ls["radar_box_min"], target_device=dev)
+            layer.radar_box_max.load_from_list(ls["radar_box_max"], target_device=dev)
+            layer.radar_box_min_pre.load_from_list(ls.get("radar_box_min_pre", []), target_device=dev)
+            layer.radar_box_max_pre.load_from_list(ls.get("radar_box_max_pre", []), target_device=dev)
             layer.block_mean_pos = list(ls["block_mean_pos"])
 
         return cache
