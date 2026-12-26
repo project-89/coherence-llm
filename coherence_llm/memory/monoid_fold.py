@@ -712,7 +712,8 @@ class MonoidFoldLayer(CacheLayerMixin):
         dev, dt = q_lab.device, q_lab.dtype
 
         if self.config.auto_unfold_k > 0 and self.n_retained > 0:
-            self._auto_unfold_for_query(q_pre, float(pos_new[-1].item()))
+            # All queries in the chunk share the rows selected by the first query.
+            self._auto_unfold_for_query(q_pre[:, :, :1, :], float(pos_new[0].item()))
 
         # 1. Assemble exact entries: [sinks | exact_window | unfolded | new_chunk]
         ex_k_parts: list[torch.Tensor] = []
