@@ -109,10 +109,9 @@ def _make_fold_attention_forward(
         q_pre = self.q_proj(hidden_states).view(B_batch, L_q, -1, d_h)
         k_pre = self.k_proj(hidden_states).view(B_batch, L_q, -1, d_h)
         v_raw = self.v_proj(hidden_states).view(B_batch, L_q, -1, d_h)
-        q_pre, k_pre = _apply_optional_qk_norm(self, q_pre, k_pre)
-
         q_pre = q_pre.transpose(1, 2)  # [B, n_q, L_q, d_h]
         k_pre = k_pre.transpose(1, 2)  # [B, n_kv, L_q, d_h]
+        q_pre, k_pre = _apply_optional_qk_norm(self, q_pre, k_pre)
         v_raw = v_raw.transpose(1, 2)  # [B, n_kv, L_q, d_h]
         n_q = int(q_pre.shape[1])
         n_kv = int(k_pre.shape[1])
