@@ -349,10 +349,12 @@ def _step_chunk_attention(
             )
             U_actual = int(k_unf_pre.shape[3])
             # Exact gap-free chronological positions per (b, h, q): only unique valid tokens advance position!
-            pos_u = S_len + (keep_m.long().cumsum(dim=-1) - 1).clamp_min(0).to(torch.float32)  # [B, n_kv, L_c, U_actual]
+            pos_u_i = S_len + (keep_m.long().cumsum(dim=-1) - 1).clamp_min(0)  # [B, n_kv, L_c, U_actual] long
             n_unique = keep_m.sum(dim=-1).to(torch.float32)  # [B, n_kv, L_c]
-            cs_u, sn_u = rope_cos_sin(inv_f, pos_u)  # [B, n_kv, L_c, U_actual, rot_d]
-            k_unf_re = apply_rope(k_unf_pre, cs_u, sn_u)
+            # Tiny (S_len + U_actual + 1)-row RoPE lookup table avoids B*n_kv*L_c*U_actual trig calls!
+            pos_tbl = torch.arange(S_len + U_actual + 1, device=dev, dtype=torch.float32)
+            cs_tbl, sn_tbl = rope_cos_sin(inv_f, pos_tbl)  # [S_len + U_actual + 1, rot_d]
+            k_unf_re = apply_rope(k_unf_pre, cs_tbl[pos_u_i], sn_tbl[pos_u_i])
 
             # Query position per (b, h, q_i) = S_len + n_unique[b, h, q_i] + W_prev + q_i
             q_idx = torch.arange(L_c, device=dev, dtype=torch.float32).view(1, 1, L_c)

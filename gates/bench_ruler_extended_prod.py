@@ -928,7 +928,9 @@ def main() -> int:
 
     device = _pick_device("auto")
     if device.type == "cuda":
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        # Require Ampere+ (sm_80+) for hardware BF16; Turing (sm_75, e.g. T4) runs 5-8x faster in hardware FP16!
+        cc_major = torch.cuda.get_device_capability(device)[0]
+        dtype = torch.bfloat16 if (cc_major >= 8 and torch.cuda.is_bf16_supported()) else torch.float16
     elif device.type == "mps":
         dtype = torch.bfloat16
     else:
@@ -1014,12 +1016,39 @@ def main() -> int:
             print(f"  [Task: {tname} @ L={L_hist:,}]", flush=True)
             for arm in arm_names:
                 trial_rows = []
+                oom_hit = False
                 for item in items:
-                    row = run_arm_trial(
-                        model, tok, item, arm_name=arm, device=device,
-                        window_size=args.window_size, block_size=args.block_size,
-                        sink_tokens=args.sink_tokens, prefill_chunk=args.prefill_chunk,
-                    )
+                    try:
+                        row = run_arm_trial(
+                            model, tok, item, arm_name=arm, device=device,
+                            window_size=args.window_size, block_size=args.block_size,
+                            sink_tokens=args.sink_tokens, prefill_chunk=args.prefill_chunk,
+                        )
+                    except torch.cuda.OutOfMemoryError as exc:
+                        oom_hit = True
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                        row = {
+                            "trial_idx": item["idx"],
+                            "target_slot": item.get("target_slot", -1),
+                            "hist_len": L_hist,
+                            "q_len": len(item["q_ids"]),
+                            "targets": item["targets"],
+                            "generated_text": "",
+                            "generated_ids": [],
+                            "recall": 0.0,
+                            "exact_match": False,
+                            "oom": True,
+                            "error": str(exc)[:180],
+                            "mean_unique_unfolded_tokens": 0.0,
+                            "prefill_sec": 0.0,
+                            "ttft_ms": 0.0,
+                            "decode_tok_s": 0.0,
+                            "peak_vram_mib": _peak_mem_mib(device),
+                            "memory_stats": {},
+                        }
+                        trial_rows.append(row)
+                        break
                     trial_rows.append(row)
                 mean_r = sum(r["recall"] for r in trial_rows) / max(1, len(trial_rows))
                 exact_n = sum(1 for r in trial_rows if r["exact_match"])
@@ -1032,6 +1061,7 @@ def main() -> int:
                     "mean_recall": round(mean_r, 4),
                     "exact_trials": exact_n,
                     "n_trials": len(trial_rows),
+                    "oom": oom_hit,
                     "mean_unique_unfolded_tokens": round(mean_uniq, 1),
                     "mean_prefill_sec": round(mean_pref, 2),
                     "mean_ttft_ms": round(mean_ttft, 1),
@@ -1040,8 +1070,9 @@ def main() -> int:
                     "last_memory_stats": trial_rows[-1]["memory_stats"],
                     "trials": trial_rows,
                 }
+                oom_tag = " [OOM]" if oom_hit else ""
                 print(
-                    f"    {arm:32s}: recall={mean_r*100:5.1f}% (exact {exact_n}/{len(trial_rows)}) "
+                    f"    {arm:32s}: recall={mean_r*100:5.1f}% (exact {exact_n}/{len(trial_rows)}){oom_tag} "
                     f"| uniq_unf={mean_uniq:6.1f} | prefill={mean_pref:5.2f}s | ttft={mean_ttft:6.1f}ms "
                     f"| dec={mean_dec:5.1f} t/s | vram={max_vram:7.1f} MiB",
                     flush=True,
