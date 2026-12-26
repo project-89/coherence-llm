@@ -22,6 +22,8 @@ RECEIPT_SEAM_PATH = REPO_ROOT / "results" / "diag_multikey_seam_qwen25_7b.json"
 RECEIPT_ADAPTIVE_PATH = REPO_ROOT / "results" / "diag_adaptive_envelope_apple_silicon.json"
 RECEIPT_RULER_PATH = REPO_ROOT / "results" / "honest_ruler_qwen25_7b_v04_before_after_apple_silicon.json"
 RECEIPT_WAVEFRONT_VT_PATH = REPO_ROOT / "results" / "ruler_vt_wavefront_qwen25_7b_apple_silicon.json"
+RECEIPT_EXT_16K_PATH = REPO_ROOT / "results" / "ruler_extended_prod_qwen3_1p7b_base_16k_t4.json"
+RECEIPT_BEYOND_64K_PATH = REPO_ROOT / "results" / "ruler_beyond_native_niah_32k_64k_qwen3_1p7b_t4.json"
 RECEIPT_7B_PATH = REPO_ROOT / "results" / "full_stack_7b_apple_silicon.json"
 
 
@@ -127,6 +129,42 @@ def test_llamacpp_1m_and_full_stack_7b_receipts_integrity() -> None:
     assert wf_arms["wavefront_clean_desk_b32"]["mean_recall"] > wf_arms["foldkv_v04_adaptive_k16"]["mean_recall"]
     assert wf_arms["wavefront_clean_desk_b32"]["mean_clean_desk_compression"] > 10.0
     assert len(dwf["band_discovery"]["q2_layers"]) >= 2
+
+    assert RECEIPT_EXT_16K_PATH.exists(), f"Missing 16K extended prod receipt: {RECEIPT_EXT_16K_PATH}"
+    d16 = json.loads(RECEIPT_EXT_16K_PATH.read_text())
+    assert d16["corpus_source"] == "real_file" and len(d16["corpus_sha256"]) == 64
+    assert d16["max_position_embeddings"] == 32768
+    l16 = d16["by_length"]["16384"]
+    assert l16["hist_len"] == 16384
+    for tname, arms in l16["tasks"].items():
+        assert arms["window_only_k0"]["mean_recall"] == 0.0, f"Leakage in 16K {tname}"
+        for arm_res in arms.values():
+            for tr in arm_res["trials"]:
+                assert tr["hist_len"] == 16384
+    ms16 = l16["macro_summary"]
+    assert ms16["foldkv_prod_v04_lab_k16"]["macro_all_tasks"] > ms16["quest_fp16_matched_k24"]["macro_all_tasks"]
+    assert ms16["foldkv_prod_v04_lab_k16"]["peak_vram_mib"] < ms16["quest_fp16_matched_k24"]["peak_vram_mib"]
+
+    assert RECEIPT_BEYOND_64K_PATH.exists(), f"Missing 32K-65K beyond-native receipt: {RECEIPT_BEYOND_64K_PATH}"
+    d64 = json.loads(RECEIPT_BEYOND_64K_PATH.read_text())
+    assert d64["corpus_source"] == "real_file" and d64["corpus_sha256"] == d16["corpus_sha256"]
+    assert set(d64["by_length"].keys()) == {"32768", "49152", "65536"}
+    for L_str in ("32768", "49152", "65536"):
+        ent = d64["by_length"][L_str]
+        niah = ent["tasks"]["niah_single"]
+        assert niah["window_only_k0"]["mean_recall"] == 0.0
+        for arm_res in niah.values():
+            for tr in arm_res["trials"]:
+                assert tr["hist_len"] == int(L_str)
+    for L_str in ("49152", "65536"):
+        niah = d64["by_length"][L_str]["tasks"]["niah_single"]
+        assert niah["quest_fp16_published_k16"]["oom"] is True
+        assert niah["quest_fp16_matched_k24"]["oom"] is True
+        assert niah["foldkv_prod_v04_lab_k16"]["oom"] is False
+        assert niah["foldkv_prod_v04_rebased_k16"]["oom"] is False
+    reb65 = d64["by_length"]["65536"]["tasks"]["niah_single"]["foldkv_prod_v04_rebased_k16"]
+    assert reb65["mean_recall"] == 1.0 and reb65["exact_trials"] == 2
+    assert reb65["last_memory_stats"]["whole_cache_compression_ratio"] > 4.0
 
 
 def test_qk_norm_supports_per_head_and_full_width_olmo2() -> None:

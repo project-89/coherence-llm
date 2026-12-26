@@ -112,6 +112,36 @@ Single-pass top-$k$ retrieval stalls on 4-hop variable chains (`VAR X1 = N; VAR 
   3. **Wavefront compute/memory & recall caveats:** Wavefront requires a full-document KV prefill plus 6 relay probes and 1 compact re-prefill (`8` forwards before token 1); covering all `4/4` hop positions (`4/8` trials) is distinct from generating all 4 answers (`0/8` exact `4/4` vs `1/8` for full KV, with base `Qwen2.5-7B` writing verbose equations that hit the `28`-token cap mid-word on sampled trials as an observed contributor), and blind cuts still dropped chains to `1/4` hops on `2/8` trials.
   4. **Other open frontiers:** `OLMo-2-7B` 32-head MHA 8-key multi-key (`0/8` vs Quest `3/8`) remains open; and `cwe_aggregation` holds at `4K` under high coverage, whereas a fixed `1,056`-token historical budget covers only `~3.2%` at `32K` and `<2%` at `64K–128K`, where global frequency counting is expected to degrade for all top-$k$ sparse caches.
 
+### 2C. Extended-Context & Beyond-Native Matched-Budget Direct Production Suite (`16K → 65K`, `Tesla T4`)
+
+To eliminate both the `4K` full-prefill simulation gap and the unmatched active-token/KIVI-3 Quest caveat above, we ran [`gates/bench_ruler_extended_prod.py`](gates/bench_ruler_extended_prod.py) calling **production `attach_fold_memory(...)` end-to-end** against **uncompressed published FP16 Quest** (layers `0–1` dense per Quest §§3.4/4.1, uncompressed FP16 cold KV, **zero** KIVI-3 handicap, plus matched `k=24 = 768` slots exceeding FoldKV's `707–757` mean unique unfolded tokens) on real PG-19 validation books (`Qwen/Qwen3-1.7B-Base`, `max_position_embeddings=32,768`, `float16`, `NVIDIA Tesla T4 15 GiB`, `S=4, W=256, B=32, cold_bits=3`, `n=2/task`; receipts: [`ruler_extended_prod_qwen3_1p7b_base_16k_t4.json`](results/ruler_extended_prod_qwen3_1p7b_base_16k_t4.json) & [`ruler_beyond_native_niah_32k_64k_qwen3_1p7b_t4.json`](results/ruler_beyond_native_niah_32k_64k_qwen3_1p7b_t4.json)):
+
+#### Part A — Matched-Budget 4-Task Suite at `L = 16,384` (`0.5×` Native, `chunk=128`)
+
+| Arm | `niah_single` | `niah_multikey` | `qa_multidoc` | `cwe_aggregation` | Macro All-4 | Mean Uniq Unfolded | Packed Whole-Cache Comp. | Peak T4 VRAM | Mean Prefill |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `exact_full_kv` *(Uncompressed Ceiling)* | `100.0%` | `100.0%` | `75.0%` | `25.0%` | `75.0%` | `16,124.0` | `1.00×` | `5,219.7 MiB` | `13.1 s` |
+| `window_only_k0` *(Zero-Leakage Floor)* | `0.0%` | `0.0%` | `0.0%` | `0.0%` | `0.0%` | `0.0` | `4.13×` | `4,415.6 MiB` | `28.0 s` |
+| `quest_fp16_published_k16` *(Dense L0–1, FP16)* | `100.0%` | `0.0%` | `25.0%` | `30.0%` | `38.8%` | `512.0` | `0.97×` *(> full)* | `7,204.9 MiB` | `34.9 s` |
+| `quest_fp16_matched_k24` *(Dense L0–1, FP16)* | `50.0%` | `0.0%` | **`75.0%`** | `30.0%` | `38.8%` | `768.0` | `0.97×` *(> full)* | `7,337.5 MiB` | `47.5 s` |
+| **`foldkv_prod_v04_lab_k16`** *(All 28L, 3-bit)* | **`100.0%`** | **`50.0%`** | `0.0%` | `25.0%` | **`43.8%`** | `707.2` | **`4.11×`** | **`5,077.1 MiB`** | `108.8 s` |
+| **`foldkv_prod_v04_rebased_k16`** *(Re-based, 3-bit)* | **`100.0%`** | `0.0%` | `25.0%` | `25.0%` | `37.5%` | `737.5` | **`4.11×`** | `5,922.1 MiB` | `161.2 s` |
+
+#### Part B — Scaling Across & Beyond the `32,768` Native Limit (`niah_single`, `chunk=256` @ `32K–65K`)
+
+| Arm | `16,384 (0.5×)` Recall / VRAM | `32,768 (1.0×)` Recall / VRAM | `49,152 (1.5× Beyond Native)` Recall / VRAM | `65,536 (2.0× Beyond Native)` Recall / VRAM | Active Sparsity @ `65K` |
+|---|---:|---:|---:|---:|---:|
+| `exact_full_kv` | `100.0%` / `5.10 GiB` | `100.0%` / `6.99 GiB` | `100.0%` / `8.88 GiB` | `100.0%` / `10.77 GiB` *(40+ alloc retries)* | `1.0×` (`65,276` tok) |
+| `window_only_k0` | `0.0%` / `4.31 GiB` | `0.0%` / `5.38 GiB` | `0.0%` / `6.44 GiB` | `0.0%` / `7.49 GiB` | `0` unfolded |
+| `quest_fp16_published_k16` | `100.0%` / `7.04 GiB` | `50.0%` / `10.89 GiB` | **`[OOM]`** (`12.74 GiB`) | **`[OOM]`** (`12.74 GiB`) | Crashed OOM |
+| `quest_fp16_matched_k24` | `50.0%` / `7.17 GiB` | `100.0%` / `11.15 GiB` | **`[OOM]`** (`12.44 GiB`) | **`[OOM]`** (`12.44 GiB`) | Crashed OOM |
+| `foldkv_prod_v04_lab_k16` *(No Re-Basing)* | `100.0%` / **`4.96 GiB`** | `0.0%` / **`6.68 GiB`** | `0.0%` / **`7.93 GiB`** | `0.0%` / **`9.32 GiB`** *(Zero OOM)* | `91.1×` (`717` tok) |
+| **`foldkv_prod_v04_rebased_k16`** *(Re-Based)* | **`100.0%`** / `5.78 GiB` | `50.0%` / `8.32 GiB` | **`50.0%`** / `9.52 GiB` *(Zero OOM)* | **`100.0% (2/2)`** / **`10.74 GiB`** *(Zero OOM)* | **`86.6×`** (`756.6` tok, `4.27×` packed cold) |
+
+- **Honest takeaways & disclosures:**
+  1. **Memory & beyond-native win:** Published FP16 Quest uses *more* total cache memory than native KV (`0.97×` whole-cache ratio) and crashes **`[OOM]`** on a `15 GiB` GPU at `49K` and `65K`. Both production FoldKV arms stay under `11 GiB` at `65K` (`4.27×` packed compression, `1,618 MiB` packed cold vs `7,172 MiB` native FP16), and **content-frame position re-basing (`rebase_positions=True`) is the only sparse method to survive and retrieve exact passkeys past the `32K` native limit** (`50%` at `49K` with `5/7` digits on the miss; **`100% (2/2 exact)` at `65,536 = 2.0×` native** while un-rebased `lab_k16` dropped to `0%`).
+  2. **Honest trade-offs:** (a) Sample size is exploratory (`n=2` per task/length on `Qwen3-1.7B-Base`); (b) at `16K`, matched uncompressed FP16 Quest (`k=24`, dense `L0–1`) won `qa_multidoc` (`75%` vs `0%` `lab` / `25%` `rebased`), showing that keeping early layers dense + FP16 cold values preserves multi-entity QA precision at the cost of `+2.26 GiB` VRAM and OOM at `49K`; (c) in pure Python, FoldKV prefill/decode is markedly slower than full attention (`108.8 s` vs `13.1 s` at `16K`; `745 s` / `2.4 t/s` vs `120 s` / `5.0 t/s` at `65K`), and PyTorch resident cold storage (`4,659 MiB` at `65K`) is `2.88×` above the bit-packed `1,618 MiB` floor — motivating compiled CUDA/Triton/C++ kernels; (d) `exact_full_kv` still scored `100%` at `65K` because `Qwen3-1.7B-Base` uses `rope_theta = 1,000,000` (testing `128K–256K` on larger VRAM cards is next).
+
 ### 3. Companion Compiled C++/Metal/CUDA Runtime ([`project-89/llama.cpp-fold`](https://github.com/project-89/llama.cpp-fold)) — Verified Live to `1,048,576` (`1M`) Tokens
 
 Measured live on an **Apple M1 Max (`64 GB` Unified RAM, Metal)** running official `ggml-org/gemma-4-26B-A4B-it-GGUF` (`Q4_0`, `13.61 GiB`, `n_ctx_train=262,144`, `5/30` global + `25/30` native SWA layers, `W=256, -b 2048`; receipts: [`llamacpp_fold_1m_apple_silicon.json`](results/llamacpp_fold_1m_apple_silicon.json) & [`llamacpp_fold_pg19_ppl_1m_apple_silicon.json`](results/llamacpp_fold_pg19_ppl_1m_apple_silicon.json)):
