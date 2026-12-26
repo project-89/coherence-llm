@@ -251,10 +251,11 @@ class PublishedQuestLayer:
             k_eff = min(self.k_unfold, n_b)
             k_cold_cat, v_cold_cat, q_min_cat, q_max_cat = self._sync_cats(dev)
             q_g = q_lab.float().reshape(B_b, n_kv, n_groups, L_c, d_h)
-            qp = F.relu(q_g)
-            qn = q_g - qp
+            qp = F.relu(q_g).reshape(B_b, n_kv, n_groups * L_c, d_h)
+            qn = q_g.reshape(B_b, n_kv, n_groups * L_c, d_h) - qp
             sc_blk = (
-                (torch.einsum("bhgld,bhnd->bhgln", qp, q_max_cat) + torch.einsum("bhgld,bhnd->bhgln", qn, q_min_cat))
+                (torch.matmul(qp, q_max_cat.transpose(-2, -1)) + torch.matmul(qn, q_min_cat.transpose(-2, -1)))
+                .reshape(B_b, n_kv, n_groups, L_c, n_b)
                 * scaling
             ).amax(dim=2)
             top_blk = torch.topk(sc_blk, k=k_eff, dim=-1).indices  # [B, n_kv, L_c, k_eff]
@@ -263,14 +264,11 @@ class PublishedQuestLayer:
             U_len = k_eff * self.block_size
             k_u = k_cold_cat[b_idx, h_idx, top_blk].reshape(B_b, n_kv, L_c, U_len, d_h).float()
             v_u = v_cold_cat[b_idx, h_idx, top_blk].reshape(B_b, n_kv, L_c, U_len, d_h).float()
-            sc_u = (torch.einsum("bhgld,bhlud->bhglu", q_g, k_u) * scaling).reshape(B_b, n_q, L_c, U_len)
+            sc_u = (torch.matmul(q_g.transpose(2, 3), k_u.transpose(-2, -1)).transpose(2, 3) * scaling).reshape(B_b, n_q, L_c, U_len)
             probs = F.softmax(torch.cat([sc_sw, sc_u], dim=-1), dim=-1)
             out_sw = torch.matmul(probs[:, :, :, :L_sw], v_sw_e.float())
-            out_u = torch.einsum(
-                "bhglu,bhlud->bhgld",
-                probs[:, :, :, L_sw:].reshape(B_b, n_kv, n_groups, L_c, U_len),
-                v_u,
-            ).reshape(B_b, n_q, L_c, d_h)
+            probs_u = probs[:, :, :, L_sw:].reshape(B_b, n_kv, n_groups, L_c, U_len)
+            out_u = torch.matmul(probs_u.transpose(2, 3), v_u).transpose(2, 3).reshape(B_b, n_q, L_c, d_h)
             out = (out_sw + out_u).to(dtype=dt)
             self.last_unique_unfolded_tokens = float(U_len)
 
@@ -402,6 +400,10 @@ class PublishedQuestHandle:
         for attn, orig in self._originals:
             attn.forward = orig
         self._originals.clear()
+        self.q_layers.clear()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def mean_sparse_unique_unfolded(self) -> float:
         vals = [ql.last_unique_unfolded_tokens for ql in self.q_layers if not ql.is_dense]
@@ -760,6 +762,9 @@ def run_arm_trial(
             lambda: {"seq_len": dc.get_seq_length(), "mode": "uncompressed_dynamic_cache"},
         )
         del dc
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         return res
 
     if arm_name in ("quest_fp16_published_k16", "quest_fp16_matched_k24"):
@@ -806,12 +811,19 @@ def run_arm_trial(
     else:
         raise ValueError(f"Unknown arm: {arm_name}")
 
-    with attach_fold_memory(model, config=fcfg) as cache:
-        def _mean_uniq() -> float:
-            vals = [float(cache.get_layer(li).last_unique_unfolded_tokens) for li in range(len(cache.layers))]
-            return sum(vals) / max(1, len(vals))
+    def _get_res_and_cleanup():
+        with attach_fold_memory(model, config=fcfg) as cache:
+            def _mean_uniq() -> float:
+                vals = [float(cache.get_layer(li).last_unique_unfolded_tokens) for li in range(len(cache.layers))]
+                return sum(vals) / max(1, len(vals))
 
-        return _stream_and_decode(cache, True, _mean_uniq, cache.memory_stats)
+            res = _stream_and_decode(cache, True, _mean_uniq, cache.memory_stats)
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        return res
+
+    return _get_res_and_cleanup()
 
 
 # ---------------------------------------------------------------------------
@@ -915,7 +927,12 @@ def main() -> int:
         return _run_dry_run_tiny()
 
     device = _pick_device("auto")
-    dtype = torch.bfloat16 if device.type in ("cuda", "mps") else torch.float32
+    if device.type == "cuda":
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    elif device.type == "mps":
+        dtype = torch.bfloat16
+    else:
+        dtype = torch.float32
     gpu_name = torch.cuda.get_device_name(device) if device.type == "cuda" else str(device)
 
     corpus_path = Path(args.corpus) if args.corpus else None

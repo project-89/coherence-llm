@@ -256,18 +256,16 @@ def _step_chunk_attention(
                 keep_m = None
             U_len = int(k_unf.shape[3])
             q_g = q_lab_c.float().reshape(B_batch, n_kv, n_groups, L_c, d_h)
-            sc_unf_g = torch.einsum("bhgld,bhlud->bhglu", q_g, k_unf) * scaling
+            # Pure batched GEMM: [B, n_kv, L_c, n_g, d_h] @ [B, n_kv, L_c, d_h, U_len] (avoids 6D einsum broadcast!)
+            sc_unf_g = torch.matmul(q_g.transpose(2, 3), k_unf.transpose(-2, -1)).transpose(2, 3) * scaling
             if keep_m is not None:
                 sc_unf_g = sc_unf_g.masked_fill(~keep_m.unsqueeze(2), float("-inf"))
             sc_unf = sc_unf_g.reshape(B_batch, n_q, L_c, U_len)
 
             probs = F.softmax(torch.cat([sc_sw, sc_unf], dim=-1), dim=-1)
             out_sw = torch.matmul(probs[:, :, :, :L_sw], v_sw_e.float())
-            out_unf = torch.einsum(
-                "bhglu,bhlud->bhgld",
-                probs[:, :, :, L_sw:].reshape(B_batch, n_kv, n_groups, L_c, U_len),
-                v_unf,
-            ).reshape(B_batch, n_q, L_c, d_h)
+            probs_u = probs[:, :, :, L_sw:].reshape(B_batch, n_kv, n_groups, L_c, U_len)
+            out_unf = torch.matmul(probs_u.transpose(2, 3), v_unf).transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
             out = (out_sw + out_unf).to(dtype=dt)
 
         layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
@@ -368,11 +366,14 @@ def _step_chunk_attention(
             # Sinks (fixed at 0..S_len-1) use the exact per-(b, h, q_i) rotated query q_re_g.
             sc_loc_parts: list[torch.Tensor] = []
             if S_len > 0:
-                sc_sink_g = torch.einsum("bhgld,bhsd->bhgls", q_re_g, k_loc_parts[0]) * scaling
+                sc_sink_g = torch.matmul(
+                    q_re_g.reshape(B_batch, n_kv, n_groups * L_c, d_h),
+                    k_loc_parts[0].transpose(-2, -1),
+                ).reshape(B_batch, n_kv, n_groups, L_c, S_len) * scaling
                 sc_loc_parts.append(sc_sink_g.reshape(B_batch, n_q, L_c, S_len))
             sc_loc_parts.append(sc_loc[:, :, :, S_len:])
             sc_loc = torch.cat(sc_loc_parts, dim=-1) if len(sc_loc_parts) > 1 else sc_loc_parts[0]
-            sc_unf_g = torch.einsum("bhgld,bhlud->bhglu", q_re_g, k_unf_re) * scaling
+            sc_unf_g = torch.matmul(q_re_g.transpose(2, 3), k_unf_re.transpose(-2, -1)).transpose(2, 3) * scaling
             sc_unf_g = sc_unf_g.masked_fill(~keep_m.unsqueeze(2), float("-inf"))
         else:
             k_unf_pre, v_unf = layer_cache.unfold_blocks(top_blk, device=dev, dtype=torch.float32, content_frame=True)
@@ -385,16 +386,13 @@ def _step_chunk_attention(
                 sn_u.view(1, 1, 1, U_actual, rot_d),
             )
             q_re_g = q_re.reshape(B_batch, n_kv, n_groups, L_c, d_h)
-            sc_unf_g = torch.einsum("bhgld,bhlud->bhglu", q_re_g, k_unf_re) * scaling
+            sc_unf_g = torch.matmul(q_re_g.transpose(2, 3), k_unf_re.transpose(-2, -1)).transpose(2, 3) * scaling
         sc_unf = sc_unf_g.reshape(B_batch, n_q, L_c, U_actual)
 
         probs = F.softmax(torch.cat([sc_loc, sc_unf], dim=-1), dim=-1)
         out_loc = torch.matmul(probs[:, :, :, :L_loc], v_loc_e)
-        out_unf = torch.einsum(
-            "bhglu,bhlud->bhgld",
-            probs[:, :, :, L_loc:].reshape(B_batch, n_kv, n_groups, L_c, U_actual),
-            v_unf,
-        ).reshape(B_batch, n_q, L_c, d_h)
+        probs_u = probs[:, :, :, L_loc:].reshape(B_batch, n_kv, n_groups, L_c, U_actual)
+        out_unf = torch.matmul(probs_u.transpose(2, 3), v_unf).transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
         out = (out_loc + out_unf).to(dtype=dt)
 
     layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)

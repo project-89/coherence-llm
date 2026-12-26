@@ -169,6 +169,8 @@ class FoldKVLayer(CacheLayerMixin):
         v_blk: torch.Tensor,
         k_pre_blk: torch.Tensor,
         pos_blk: torch.Tensor,
+        *,
+        mean_pos_override: float | None = None,
     ) -> None:
         """Archive one completed B-token block into cold 3-bit KIVI + clean 4-bit IR radar."""
         B_blk = k_lab_blk.shape[2]
@@ -207,7 +209,7 @@ class FoldKVLayer(CacheLayerMixin):
         c_pre_q = quantize_4bit_clean(c_pre, mask=ir_m, mode="nearest").float()
         self.radar_centroids_pre.append(c_pre_q)
 
-        mean_pos = float(pos_blk.float().mean().item())
+        mean_pos = float(pos_blk.float().mean().item()) if mean_pos_override is None else float(mean_pos_override)
         self.block_mean_pos.append(mean_pos)
         if self.inv_freq is not None:
             cos_b, sin_b = rope_cos_sin(
@@ -332,6 +334,10 @@ class FoldKVLayer(CacheLayerMixin):
                 n_evict_blocks = (w_len - W) // B_blk
                 evict_toks = n_evict_blocks * B_blk
                 assert self.v_window is not None and self.k_window_pre is not None and self.window_positions is not None
+                # Single batched GPU->CPU mean_pos transfer for all evicted blocks (zero per-block syncs!)
+                mean_pos_list = (
+                    self.window_positions[:evict_toks].float().reshape(n_evict_blocks, B_blk).mean(dim=1).tolist()
+                )
                 for b_i in range(n_evict_blocks):
                     s0 = b_i * B_blk
                     s1 = s0 + B_blk
@@ -340,6 +346,7 @@ class FoldKVLayer(CacheLayerMixin):
                         self.v_window[:, :, s0:s1, :],
                         self.k_window_pre[:, :, s0:s1, :],
                         self.window_positions[s0:s1],
+                        mean_pos_override=mean_pos_list[b_i],
                     )
                 self.k_window = self.k_window[:, :, evict_toks:, :].contiguous().clone()
                 self.v_window = self.v_window[:, :, evict_toks:, :].contiguous().clone()
@@ -474,29 +481,37 @@ class FoldKVLayer(CacheLayerMixin):
                 k_min = self._cat_radar_list("box_min", self.radar_box_min, dev)
                 k_max = self._cat_radar_list("box_max", self.radar_box_max, dev)
                 q_use = q_lab_g
-            qp = F.relu(q_use)
-            qn = q_use - qp
+            qp = F.relu(q_use).reshape(B_batch, n_kv, n_groups * L_q, d_h)
+            qn = q_use.reshape(B_batch, n_kv, n_groups * L_q, d_h) - qp
             blk_score = (
-                (torch.einsum("bhgld,bhnd->bhgln", qp, k_max) + torch.einsum("bhgld,bhnd->bhgln", qn, k_min))
+                (torch.matmul(qp, k_max.transpose(-2, -1)) + torch.matmul(qn, k_min.transpose(-2, -1)))
+                .reshape(B_batch, n_kv, n_groups, L_q, n_b)
                 * scaling
             ).amax(dim=2)
         elif self.radar_mode == "content_ir_box" and len(self.radar_box_min) == n_b:
             k_min = self._cat_radar_list("box_min", self.radar_box_min, dev)  # [B, n_kv, N_b, d_h]
             k_max = self._cat_radar_list("box_max", self.radar_box_max, dev)
-            qp = F.relu(q_pre_g)
-            qn = q_pre_g - qp
+            qp = F.relu(q_pre_g).reshape(B_batch, n_kv, n_groups * L_q, d_h)
+            qn = q_pre_g.reshape(B_batch, n_kv, n_groups * L_q, d_h) - qp
             blk_score = (
-                (torch.einsum("bhgld,bhnd->bhgln", qp, k_max) + torch.einsum("bhgld,bhnd->bhgln", qn, k_min))
+                (torch.matmul(qp, k_max.transpose(-2, -1)) + torch.matmul(qn, k_min.transpose(-2, -1)))
+                .reshape(B_batch, n_kv, n_groups, L_q, n_b)
                 * scaling
             ).amax(dim=2)
         else:
             # Audited default: clean 4-bit IR centroid radar (content-frame if rebasing, lab-frame otherwise)
             if self.config.rebase_positions:
                 rad = self._cat_radar_list("cent_pre", self.radar_centroids_pre, dev)  # [B, n_kv, N_b, d_h]
-                blk_score = (torch.einsum("bhgld,bhnd->bhgln", q_pre_g, rad) * scaling).amax(dim=2)
+                q_flat = q_pre_g.reshape(B_batch, n_kv, n_groups * L_q, d_h)
+                blk_score = (
+                    torch.matmul(q_flat, rad.transpose(-2, -1)).reshape(B_batch, n_kv, n_groups, L_q, n_b) * scaling
+                ).amax(dim=2)
             else:
                 rad = self._cat_radar_list("cent_lab", self.radar_centroids_lab, dev)
-                blk_score = (torch.einsum("bhgld,bhnd->bhgln", q_lab_g, rad) * scaling).amax(dim=2)
+                q_flat = q_lab_g.reshape(B_batch, n_kv, n_groups * L_q, d_h)
+                blk_score = (
+                    torch.matmul(q_flat, rad.transpose(-2, -1)).reshape(B_batch, n_kv, n_groups, L_q, n_b) * scaling
+                ).amax(dim=2)
 
         # Optional Gate 16A Part 3 Semantic IVF pre-filter (active during decode / short query probes;
         # avoids redundant k-means rebuilds on every streaming prefill chunk)
