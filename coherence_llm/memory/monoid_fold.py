@@ -590,40 +590,53 @@ class MonoidFoldLayer(CacheLayerMixin):
             return 0
         return self.refold_indices(list(range(int(self.unf_pos.shape[0]))))
 
-    def _auto_unfold_for_query(self, q_pre: torch.Tensor, q_pos: float) -> None:
-        """Query-triggered clean IR content-frame selection over retained evicted rows."""
+    def _select_retained_for_single_query(self, q_pre_one: torch.Tensor, *, batch_idx: int = 0) -> list[int]:
+        """Select retained indices strictly from ONE query token and ONE batch item (no lookahead, no cross-batch bleed)."""
         k_req = int(self.config.auto_unfold_k)
         if k_req <= 0 or not self.config.retain_evicted or self._strict_journal is not None:
-            return
+            return []
         ret = self.retained_rows()
         if ret is None:
-            return
+            return []
         rk, _, rpos = ret
         n_ret = int(rpos.shape[0])
         if n_ret == 0:
-            return
+            return []
 
         # Clean IR content-frame score (immune to UV rotary phase noise)
         ir_m = self.ir_mask.to(device="cpu", dtype=torch.bool)
-        # q_pre: [B, n_q, L_q, d_h] -> use last query in batch 0, group-max across GQA heads
-        n_q = int(q_pre.shape[1])
+        n_q = int(q_pre_one.shape[1])
         n_kv = int(rk.shape[1])
         n_g = max(1, n_q // n_kv)
-        q_ir = q_pre[0, :, -1, :].detach().float().cpu()[:, ir_m]  # [n_q, d_ir]
+        q_ir = q_pre_one[batch_idx, :, 0, :].detach().float().cpu()[:, ir_m]  # [n_q, d_ir]
         q_ir = F.normalize(q_ir, dim=-1, eps=1e-6).view(n_kv, n_g, -1)
-        if self._ret_ir_norm is None or int(self._ret_ir_norm.shape[1]) != n_ret:
-            self._ret_ir_norm = F.normalize(rk[0, :, :, ir_m].float(), dim=-1, eps=1e-6)  # [n_kv, n_ret, d_ir]
-        scores = torch.einsum("hgd,hnd->hgn", q_ir, self._ret_ir_norm).amax(dim=(0, 1))  # [n_ret]
+        if (
+            self._ret_ir_norm is None
+            or self._ret_ir_norm.ndim != 4
+            or int(self._ret_ir_norm.shape[0]) != int(rk.shape[0])
+            or int(self._ret_ir_norm.shape[2]) != n_ret
+        ):
+            self._ret_ir_norm = F.normalize(rk[:, :, :, ir_m].float(), dim=-1, eps=1e-6)  # [B, n_kv, n_ret, d_ir]
+        scores = torch.einsum("hgd,hnd->hgn", q_ir, self._ret_ir_norm[batch_idx]).amax(dim=(0, 1))  # [n_ret]
 
         top_centers = torch.topk(scores, k=min(k_req, n_ret)).indices.tolist()
         span = int(self.config.unfold_span)
         chosen: list[int] = []
+        seen_c: set[int] = set()
         for c in top_centers:
             lo = max(0, c - span)
             hi = min(n_ret, c + span + 1)
-            chosen.extend(range(lo, hi))
+            for idx in range(lo, hi):
+                if idx not in seen_c:
+                    seen_c.add(idx)
+                    chosen.append(idx)
+        return chosen[: self.config.unfold_cap]
+
+    def _auto_unfold_for_query(self, q_pre: torch.Tensor, q_pos: float, *, batch_idx: int = 0) -> None:
+        """Query-triggered clean IR content-frame selection over retained evicted rows (single-query, causal)."""
+        chosen = self._select_retained_for_single_query(q_pre[:, :, -1:, :], batch_idx=batch_idx)
         if chosen:
-            self.unfold_retained_indices(chosen[: self.config.unfold_cap], q_pos=q_pos, strict=False)
+            self.unfold_retained_indices(chosen, q_pos=q_pos, strict=False)
 
     # ---- exact SHA-256 receipt of mutable folded state --------------------
     @staticmethod
@@ -692,44 +705,46 @@ class MonoidFoldLayer(CacheLayerMixin):
             lap = (lap - mean_lap) * keep
         return lap
 
-    def attend_chunk(
+    def _attend_assembled(
         self,
-        q_lab: torch.Tensor,   # [B, n_q, L_q, d_h]
-        q_pre: torch.Tensor,   # [B, n_q, L_q, d_h]
-        k_new_pre: torch.Tensor,  # [B, n_kv, L_q, d_h]
-        v_new: torch.Tensor,   # [B, n_kv, L_q, d_h]
-        pos_new: torch.Tensor, # [L_q] float32
+        q_lab: torch.Tensor,      # [B_sub, n_q, L_q_sub, d_h]
+        k_new_pre: torch.Tensor,  # [B_sub, n_kv, L_k_new, d_h]
+        v_new: torch.Tensor,      # [B_sub, n_kv, L_k_new, d_h]
+        pos_new: torch.Tensor,    # [L_k_new] float32
         *,
         scaling: float,
+        batch_slice: slice | None = None,
+        extra_unf: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        bins_override: list[MonoidBin] | None = None,
     ) -> torch.Tensor:
-        """Causal attention over ``[prior_exact | unfolded | new_chunk | live_O(log T)_bins]``.
-
-        All prior exact rows, unfolded rows, and summary bins strictly precede ``pos_new``.
-        """
+        """Assemble exact + summary bins and execute causal attention (supports full chunk or single-query/batch slices)."""
         B_batch, n_q, L_q, d_h = q_lab.shape
         n_kv = int(k_new_pre.shape[1])
         n_g = max(1, n_q // n_kv)
         dev, dt = q_lab.device, q_lab.dtype
+        bs = slice(None) if batch_slice is None else batch_slice
 
-        if self.config.auto_unfold_k > 0 and self.n_retained > 0:
-            self._auto_unfold_for_query(q_pre, float(pos_new[-1].item()))
-
-        # 1. Assemble exact entries: [sinks | exact_window | unfolded | new_chunk]
+        # 1. Assemble exact entries: [sinks | exact_window | unfolded | extra_unf | new_chunk]
         ex_k_parts: list[torch.Tensor] = []
         ex_v_parts: list[torch.Tensor] = []
         ex_p_parts: list[torch.Tensor] = []
         if self.k_sink_pre is not None and self.v_sink is not None and self.pos_sink is not None:
-            ex_k_parts.append(self.k_sink_pre)
-            ex_v_parts.append(self.v_sink)
+            ex_k_parts.append(self.k_sink_pre[bs])
+            ex_v_parts.append(self.v_sink[bs])
             ex_p_parts.append(self.pos_sink)
         if self.k_win_pre is not None and self.v_win is not None and self.pos_win is not None:
-            ex_k_parts.append(self.k_win_pre)
-            ex_v_parts.append(self.v_win)
+            ex_k_parts.append(self.k_win_pre[bs])
+            ex_v_parts.append(self.v_win[bs])
             ex_p_parts.append(self.pos_win)
         if self.unf_k_pre is not None and self.unf_v is not None and self.unf_pos is not None:
-            ex_k_parts.append(self.unf_k_pre)
-            ex_v_parts.append(self.unf_v)
+            ex_k_parts.append(self.unf_k_pre[bs])
+            ex_v_parts.append(self.unf_v[bs])
             ex_p_parts.append(self.unf_pos)
+        if extra_unf is not None:
+            ek, ev, ep = extra_unf
+            ex_k_parts.append(ek)
+            ex_v_parts.append(ev)
+            ex_p_parts.append(ep)
         n_prior_exact = sum(int(p.shape[0]) for p in ex_p_parts)
 
         ex_k_parts.append(k_new_pre)
@@ -742,12 +757,14 @@ class MonoidFoldLayer(CacheLayerMixin):
         n_exact_total = int(p_ex.shape[0])
 
         # 2. Assemble live binary-counter summary bins (mass > 0)
-        live_bins = [b for b in self.bins if b.mass > 0]
+        src_bins = self.bins if bins_override is None else bins_override
+        bs_bins = slice(None) if bins_override is not None else bs
+        live_bins = [b for b in src_bins if b.mass > 0]
         n_bins = len(live_bins)
         if n_bins > 0:
             mass_t = torch.tensor([float(b.mass) for b in live_bins], device=dev, dtype=torch.float32)
-            mean_k_b = torch.stack([b.sum_k.to(dev) for b in live_bins], dim=2) / mass_t.view(1, 1, n_bins, 1)
-            mean_v_b = torch.stack([b.sum_v.to(dev) for b in live_bins], dim=2) / mass_t.view(1, 1, n_bins, 1)
+            mean_k_b = torch.stack([b.sum_k[bs_bins].to(dev) for b in live_bins], dim=2) / mass_t.view(1, 1, n_bins, 1)
+            mean_v_b = torch.stack([b.sum_v[bs_bins].to(dev) for b in live_bins], dim=2) / mass_t.view(1, 1, n_bins, 1)
             rep_pos_b = torch.tensor([b.sum_pos / b.mass for b in live_bins], device=dev, dtype=torch.float32)
             log_mass_b = torch.log(mass_t)
 
@@ -807,14 +824,14 @@ class MonoidFoldLayer(CacheLayerMixin):
                     q_t = q_lab.float().unsqueeze(3).expand(B_batch, n_q, L_q, n_bins, d_h)
 
                 if self.config.rung == "c3l-full":
-                    m2 = torch.stack([b.sum_kkT.to(dev) for b in live_bins if b.sum_kkT is not None], dim=2) / mass_t.view(1, 1, n_bins, 1, 1)
+                    m2 = torch.stack([b.sum_kkT[bs_bins].to(dev) for b in live_bins if b.sum_kkT is not None], dim=2) / mass_t.view(1, 1, n_bins, 1, 1)
                     sigma = m2 - torch.einsum("bhnd,bhne->bhnde", mean_k_b, mean_k_b)
                     sigma = 0.5 * (sigma + sigma.transpose(-1, -2))
                     if n_g > 1:
                         sigma = sigma.repeat_interleave(n_g, dim=1)
                     quad = torch.einsum("bhlnd,bhnde,bhlne->bhln", q_t, sigma, q_t)
                 else:
-                    m2 = torch.stack([b.sum_k2.to(dev) for b in live_bins if b.sum_k2 is not None], dim=2) / mass_t.view(1, 1, n_bins, 1)
+                    m2 = torch.stack([b.sum_k2[bs_bins].to(dev) for b in live_bins if b.sum_k2 is not None], dim=2) / mass_t.view(1, 1, n_bins, 1)
                     sigma = (m2 - mean_k_b * mean_k_b).clamp_min(0.0)
                     if n_g > 1:
                         sigma = sigma.repeat_interleave(n_g, dim=1)
@@ -825,7 +842,7 @@ class MonoidFoldLayer(CacheLayerMixin):
                 logits[:, :, :, n_exact_total:] = logits[:, :, :, n_exact_total:] + lap
 
                 if self.config.value_corr:
-                    sum_kv = torch.stack([b.sum_kv.to(dev) for b in live_bins if b.sum_kv is not None], dim=2)
+                    sum_kv = torch.stack([b.sum_kv[bs_bins].to(dev) for b in live_bins if b.sum_kv is not None], dim=2)
                     c_kv = sum_kv / mass_t.view(1, 1, n_bins, 1) - mean_k_b * mean_v_b
                     if n_g > 1:
                         c_kv = c_kv.repeat_interleave(n_g, dim=1)
@@ -837,6 +854,137 @@ class MonoidFoldLayer(CacheLayerMixin):
         probs = F.softmax(logits, dim=-1)
         out = torch.matmul(probs, v_all)
         return out.to(dtype=dt)
+
+    def _attend_batch_readonly_unfold(
+        self,
+        q_lab: torch.Tensor,
+        q_pre: torch.Tensor,
+        k_new_pre: torch.Tensor,
+        v_new: torch.Tensor,
+        pos_new: torch.Tensor,
+        *,
+        scaling: float,
+    ) -> torch.Tensor:
+        """Batch-independent & causally prefix-independent automatic unfolding for B > 1 without cross-batch mutation."""
+        B_batch, _, L_q, _ = q_lab.shape
+        dev, dt = q_lab.device, q_lab.dtype
+        ret = self.retained_rows()
+        assert ret is not None
+        rk, rv, rpos = ret
+
+        batch_outs: list[torch.Tensor] = []
+        for b in range(B_batch):
+            bs = slice(b, b + 1)
+            tok_outs: list[torch.Tensor] = []
+            for t in range(L_q):
+                chosen = self._select_retained_for_single_query(q_pre[:, :, t : t + 1, :], batch_idx=b)
+                # Filter out positions already present in self.unf_pos to avoid double subtraction
+                fresh_idx: list[int] = []
+                for idx in chosen:
+                    p_val = float(rpos[idx].item())
+                    if self.unf_pos is not None and bool(((self.unf_pos - p_val).abs() < 0.25).any()):
+                        continue
+                    fresh_idx.append(idx)
+
+                extra_unf = None
+                bins_copy: list[MonoidBin] | None = None
+                if fresh_idx:
+                    bins_copy = [
+                        MonoidBin(
+                            level=mb.level,
+                            mass=mb.mass,
+                            sum_k=mb.sum_k[bs].clone(),
+                            sum_v=mb.sum_v[bs].clone(),
+                            sum_pos=mb.sum_pos,
+                            pos_lo=mb.pos_lo,
+                            pos_hi=mb.pos_hi,
+                            sum_k2=mb.sum_k2[bs].clone() if mb.sum_k2 is not None else None,
+                            sum_kv=mb.sum_kv[bs].clone() if mb.sum_kv is not None else None,
+                            sum_kkT=mb.sum_kkT[bs].clone() if mb.sum_kkT is not None else None,
+                            topology_revision=mb.topology_revision,
+                        )
+                        for mb in self.bins
+                    ]
+                    valid_idx: list[int] = []
+                    for idx in fresh_idx:
+                        p_val = float(rpos[idx].item())
+                        owner = None
+                        for mb in bins_copy:
+                            if (mb.pos_lo - 0.25) <= p_val <= (mb.pos_hi + 0.25) and mb.mass > 0:
+                                owner = mb
+                                break
+                        if owner is not None:
+                            k_row = rk[bs, :, idx, :].to(device=dev, dtype=dt)
+                            v_row = rv[bs, :, idx, :].to(device=dev, dtype=dt)
+                            self._apply_row_surgery(owner, k_row, v_row, p_val, sign=-1.0)
+                            valid_idx.append(idx)
+                    if valid_idx:
+                        idx_t = torch.tensor(valid_idx, dtype=torch.long)
+                        extra_unf = (
+                            rk[bs, :, idx_t, :].to(device=dev, dtype=dt),
+                            rv[bs, :, idx_t, :].to(device=dev, dtype=dt),
+                            rpos[idx_t].to(device=dev, dtype=torch.float32),
+                        )
+                out_bt = self._attend_assembled(
+                    q_lab[bs, :, t : t + 1, :],
+                    k_new_pre[bs, :, : t + 1, :],
+                    v_new[bs, :, : t + 1, :],
+                    pos_new[: t + 1],
+                    scaling=scaling,
+                    batch_slice=bs,
+                    extra_unf=extra_unf,
+                    bins_override=bins_copy,
+                )
+                tok_outs.append(out_bt)
+            batch_outs.append(torch.cat(tok_outs, dim=2) if len(tok_outs) > 1 else tok_outs[0])
+        return torch.cat(batch_outs, dim=0)
+
+    def attend_chunk(
+        self,
+        q_lab: torch.Tensor,   # [B, n_q, L_q, d_h]
+        q_pre: torch.Tensor,   # [B, n_q, L_q, d_h]
+        k_new_pre: torch.Tensor,  # [B, n_kv, L_q, d_h]
+        v_new: torch.Tensor,   # [B, n_kv, L_q, d_h]
+        pos_new: torch.Tensor, # [L_q] float32
+        *,
+        scaling: float,
+    ) -> torch.Tensor:
+        """Causal attention over ``[prior_exact | unfolded | new_chunk | live_O(log T)_bins]``.
+
+        All prior exact rows, unfolded rows, and summary bins strictly precede ``pos_new``.
+        When automatic unfolding is active over retained evicted rows, selection is performed
+        strictly per query position (zero suffix lookahead) and independently per batch item.
+        """
+        B_batch, _, L_q, _ = q_lab.shape
+        auto_active = (
+            self.config.auto_unfold_k > 0
+            and self.config.retain_evicted
+            and self._strict_journal is None
+            and self.n_retained > 0
+        )
+        if not auto_active:
+            return self._attend_assembled(q_lab, k_new_pre, v_new, pos_new, scaling=scaling)
+
+        if B_batch > 1:
+            return self._attend_batch_readonly_unfold(q_lab, q_pre, k_new_pre, v_new, pos_new, scaling=scaling)
+
+        if L_q == 1:
+            self._auto_unfold_for_query(q_pre, float(pos_new[0].item()), batch_idx=0)
+            return self._attend_assembled(q_lab, k_new_pre, v_new, pos_new, scaling=scaling)
+
+        # Strictly causal per-position automatic unfolding for L_q > 1 (zero suffix lookahead!)
+        out_parts: list[torch.Tensor] = []
+        for t in range(L_q):
+            self._auto_unfold_for_query(q_pre[:, :, t : t + 1, :], float(pos_new[t].item()), batch_idx=0)
+            out_t = self._attend_assembled(
+                q_lab[:, :, t : t + 1, :],
+                k_new_pre[:, :, : t + 1, :],
+                v_new[:, :, : t + 1, :],
+                pos_new[: t + 1],
+                scaling=scaling,
+            )
+            out_parts.append(out_t)
+        return torch.cat(out_parts, dim=2)
 
     def update(
         self,
@@ -1060,11 +1208,27 @@ def _make_monoid_attention_forward(
         else:
             q_lab = q_pre
 
-        # Stream in chunks <= exact_window so peak KV width stays bounded by S + 2*W + U + O(log T)
+        # Stream in chunks <= exact_window so peak KV width stays bounded by S + 2*W + U + O(log T).
+        # When automatic unfolding is enabled and evicted rows exist, step 1 token at a time so
+        # chunked forward is bit-identical to token-by-token streaming (zero suffix lookahead).
         chunk_w = layer_cache.config.exact_window
+        auto_unfold_enabled = (
+            layer_cache.config.auto_unfold_k > 0
+            and layer_cache.config.retain_evicted
+            and layer_cache._strict_journal is None
+        )
         out_parts: list[torch.Tensor] = []
-        for c0 in range(0, L_q, chunk_w):
-            c1 = min(L_q, c0 + chunk_w)
+        c0 = 0
+        while c0 < L_q:
+            if auto_unfold_enabled:
+                if layer_cache.n_retained > 0:
+                    step = 1
+                else:
+                    cap_before_evict = layer_cache.config.sink_tokens + layer_cache.config.exact_window - layer_cache.total_tokens
+                    step = min(chunk_w, cap_before_evict, L_q - c0) if cap_before_evict > 0 else 1
+            else:
+                step = min(chunk_w, L_q - c0)
+            c1 = c0 + step
             out_c = layer_cache.attend_chunk(
                 q_lab[:, :, c0:c1, :],
                 q_pre[:, :, c0:c1, :],
@@ -1079,6 +1243,7 @@ def _make_monoid_attention_forward(
                 positions=pos_all[c0:c1],
             )
             out_parts.append(out_c)
+            c0 = c1
 
         attn_out = torch.cat(out_parts, dim=2) if len(out_parts) > 1 else out_parts[0]
         attn_out = attn_out.transpose(1, 2).contiguous().reshape(B_batch, L_q, n_q * d_h)

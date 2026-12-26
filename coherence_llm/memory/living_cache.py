@@ -89,6 +89,8 @@ class LivingCache:
                     "layer_idx": layer.layer_idx,
                     "is_global": layer.is_global,
                     "radar_mode": layer.radar_mode,
+                    "use_ir_envelope": layer.use_ir_envelope,
+                    "envelope_bits": layer.envelope_bits,
                     "total_tokens": layer.total_tokens,
                     "archived_tokens": layer.archived_tokens,
                     "k_sink": _tensor_cpu(layer.k_sink),
@@ -104,6 +106,8 @@ class LivingCache:
                     "radar_centroids_lab": [t.detach().cpu() for t in layer.radar_centroids_lab],
                     "radar_box_min": [t.detach().cpu() for t in layer.radar_box_min],
                     "radar_box_max": [t.detach().cpu() for t in layer.radar_box_max],
+                    "radar_box_min_pre": [t.detach().cpu() for t in layer.radar_box_min_pre],
+                    "radar_box_max_pre": [t.detach().cpu() for t in layer.radar_box_max_pre],
                     "block_mean_pos": list(layer.block_mean_pos),
                 }
             )
@@ -187,6 +191,8 @@ class LivingCache:
         for ls in payload["layers"]:
             layer = cache.get_layer(int(ls["layer_idx"]))
             layer.radar_mode = str(ls["radar_mode"])
+            layer.use_ir_envelope = bool(ls.get("use_ir_envelope", layer.use_ir_envelope))
+            layer.envelope_bits = int(ls.get("envelope_bits", layer.envelope_bits))
             layer.total_tokens = int(ls["total_tokens"])
             layer.archived_tokens = int(ls["archived_tokens"])
             layer.k_sink = _to_device(ls["k_sink"], dev)
@@ -202,6 +208,8 @@ class LivingCache:
             layer.radar_centroids_lab = [t.to(device=dev) for t in ls["radar_centroids_lab"]]
             layer.radar_box_min = [t.to(device=dev) for t in ls["radar_box_min"]]
             layer.radar_box_max = [t.to(device=dev) for t in ls["radar_box_max"]]
+            layer.radar_box_min_pre = [t.to(device=dev) for t in ls.get("radar_box_min_pre", [])]
+            layer.radar_box_max_pre = [t.to(device=dev) for t in ls.get("radar_box_max_pre", [])]
             layer.block_mean_pos = list(ls["block_mean_pos"])
 
         return cache

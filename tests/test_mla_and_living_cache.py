@@ -166,3 +166,55 @@ def test_living_cache_exact_resume_and_tamper_rejection(tmp_path: Path) -> None:
     saved_path.write_bytes(bytes(raw))
     with pytest.raises(ValueError, match="SHA-256"):
         LivingCache.load(saved_path, verify=True)
+
+
+def test_living_cache_rebased_depth_adaptive_roundtrip_parity(tmp_path: Path) -> None:
+    """P1.6a regression: LivingCache persists pre-RoPE IR envelopes for bit-exact rebased routing after reload."""
+    torch.manual_seed(29)
+    cfg = Qwen3Config(
+        vocab_size=96,
+        hidden_size=48,
+        intermediate_size=96,
+        num_hidden_layers=6,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=12,
+        max_position_embeddings=256,
+    )
+    model = Qwen3ForCausalLM(cfg).eval()
+    prompt = torch.randint(0, 96, (1, 80))
+    next_tok = torch.randint(0, 96, (1, 3))
+
+    fcfg = FoldKVConfig(
+        block_size=4,
+        sink_tokens=2,
+        window_size=12,
+        k_unfold=3,
+        cold_bits=3,
+        radar_mode="depth_adaptive_ir",
+        seam_halo=2,
+        rebase_positions=True,
+    )
+    with attach_fold_memory(model, config=fcfg) as cache:
+        with torch.inference_mode():
+            model(input_ids=prompt, past_key_values=cache, use_cache=True)
+        l0_before = cache.get_layer(0)
+        assert l0_before.use_ir_envelope is True
+        n_env_saved = len(l0_before.radar_box_min_pre)
+        assert n_env_saved == l0_before.num_archived_blocks > 0
+        saved_path, _ = LivingCache.save(cache, tmp_path / "rebased_adaptive.lcache")
+        with torch.inference_mode():
+            logits_sess1 = model(input_ids=next_tok, past_key_values=cache, use_cache=True).logits
+
+    reloaded = LivingCache.load(saved_path)
+    l0_after = reloaded.get_layer(0)
+    assert l0_after.use_ir_envelope is True
+    assert len(l0_after.radar_box_min_pre) == n_env_saved
+    assert len(l0_after.radar_box_max_pre) == n_env_saved
+
+    with attach_fold_memory(model, cache=reloaded):
+        with torch.inference_mode():
+            logits_sess2 = model(input_ids=next_tok, past_key_values=reloaded, use_cache=True).logits
+
+    diff = float((logits_sess1 - logits_sess2).abs().max().item())
+    assert diff < 1e-5, f"Rebased depth_adaptive_ir LivingCache resume differed by {diff}"

@@ -36,33 +36,14 @@ from gates.diag_multikey_seam import (
     build_multikey_trials_exact_rng,
 )
 from coherence_llm.memory.hooks import _apply_norm_tensor
-from coherence_llm.memory.quant import pack_kivi_groupwise, quantize_4bit_clean, unpack_kivi_groupwise
+from coherence_llm.memory.quant import (
+    pack_kivi_groupwise,
+    quantize_4bit_clean,
+    quantize_nbit_clean,
+    unpack_kivi_groupwise,
+)
 from coherence_llm.memory.rope import apply_rope, invert_rope, rope_cos_sin
 from coherence_llm.model_adapter import compute_rope_ir_mask, extract_inv_freq, get_attention_module, get_transformer_layers
-
-
-def quantize_nbit_clean(
-    x: torch.Tensor,
-    mask: torch.Tensor,
-    *,
-    n_bits: int = 8,
-    mode: str = "nearest",
-) -> torch.Tensor:
-    """Clean per-vector n-bit quantization over `mask` dims with exact zeroing outside `mask`."""
-    xf = torch.where(mask.view(*([1] * (x.ndim - 1)), -1), x.float(), torch.zeros_like(x.float()))
-    levels = float((1 << n_bits) - 1)
-    lo = xf.amin(dim=-1, keepdim=True)
-    hi = xf.amax(dim=-1, keepdim=True)
-    scale = (hi - lo).clamp_min(1e-6) / levels
-    scaled = (xf - lo) / scale
-    if mode == "floor":
-        q = torch.floor(scaled).clamp(0.0, levels)
-    elif mode == "ceil":
-        q = torch.ceil(scaled).clamp(0.0, levels)
-    else:
-        q = torch.round(scaled).clamp(0.0, levels)
-    deq = lo + q * scale
-    return torch.where(mask.view(*([1] * (x.ndim - 1)), -1), deq, torch.zeros_like(deq))
 
 
 def _dedup_halo_gather(

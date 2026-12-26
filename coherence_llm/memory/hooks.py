@@ -350,32 +350,42 @@ def _step_chunk_attention(
                 top_blk, halo=halo, device=dev, dtype=torch.float32, content_frame=True
             )
             U_actual = int(k_unf_pre.shape[3])
-            pos_u = torch.arange(S_len, S_len + U_actual, device=dev, dtype=torch.float32)
-            # Re-base local window & query cleanly past U_actual when halo expands U
-            pos_w_h = torch.arange(S_len + U_actual, S_len + U_actual + W_total, device=dev, dtype=torch.float32)
-            cs_wh, sn_wh = rope_cos_sin(inv_f, pos_w_h)
-            k_w_h = apply_rope(k_w_all_pre.float(), cs_wh.view(1, 1, W_total, rot_d), sn_wh.view(1, 1, W_total, rot_d))
-            k_loc_h = torch.cat([k_loc_parts[0], k_w_h], dim=2) if S_len > 0 else k_w_h
-            q_re = apply_rope(q_pre_c.float(), cs_wh[-L_c:].view(1, 1, L_c, rot_d), sn_wh[-L_c:].view(1, 1, L_c, rot_d))
-            sc_loc = torch.matmul(q_re, k_loc_h.repeat_interleave(n_groups, dim=1).transpose(-2, -1)) * scaling
-            if L_c > 1:
-                tail_start = L_loc - L_c
-                sc_loc[:, :, :, tail_start:] = sc_loc[:, :, :, tail_start:] + causal_triu
+            # Exact gap-free chronological positions per (b, h, q): only unique valid tokens advance position!
+            pos_u = S_len + (keep_m.long().cumsum(dim=-1) - 1).clamp_min(0).to(torch.float32)  # [B, n_kv, L_c, U_actual]
+            n_unique = keep_m.sum(dim=-1).to(torch.float32)  # [B, n_kv, L_c]
+            cs_u, sn_u = rope_cos_sin(inv_f, pos_u)  # [B, n_kv, L_c, U_actual, rot_d]
+            k_unf_re = apply_rope(k_unf_pre, cs_u, sn_u)
+
+            # Query position per (b, h, q_i) = S_len + n_unique[b, h, q_i] + W_prev + q_i
+            q_idx = torch.arange(L_c, device=dev, dtype=torch.float32).view(1, 1, L_c)
+            pos_q = S_len + n_unique + float(W_prev) + q_idx  # [B, n_kv, L_c]
+            cs_q, sn_q = rope_cos_sin(inv_f, pos_q)  # [B, n_kv, L_c, rot_d]
+            q_pre_g = q_pre_c.float().reshape(B_batch, n_kv, n_groups, L_c, d_h)
+            q_re_g = apply_rope(q_pre_g, cs_q.unsqueeze(2), sn_q.unsqueeze(2))  # [B, n_kv, n_groups, L_c, d_h]
+
+            # Local window + new chunk scores depend ONLY on relative offset (W_prev + q_i - j),
+            # invariant to per-(b, h, q_i) shift S_len + n_unique by RoPE orthogonality.
+            # Sinks (fixed at 0..S_len-1) use the exact per-(b, h, q_i) rotated query q_re_g.
+            sc_loc_parts: list[torch.Tensor] = []
+            if S_len > 0:
+                sc_sink_g = torch.einsum("bhgld,bhsd->bhgls", q_re_g, k_loc_parts[0]) * scaling
+                sc_loc_parts.append(sc_sink_g.reshape(B_batch, n_q, L_c, S_len))
+            sc_loc_parts.append(sc_loc[:, :, :, S_len:])
+            sc_loc = torch.cat(sc_loc_parts, dim=-1) if len(sc_loc_parts) > 1 else sc_loc_parts[0]
+            sc_unf_g = torch.einsum("bhgld,bhlud->bhglu", q_re_g, k_unf_re) * scaling
+            sc_unf_g = sc_unf_g.masked_fill(~keep_m.unsqueeze(2), float("-inf"))
         else:
             k_unf_pre, v_unf = layer_cache.unfold_blocks(top_blk, device=dev, dtype=torch.float32, content_frame=True)
-            keep_m = None
             U_actual = U_len
             pos_u = torch.arange(S_len, S_len + U_actual, device=dev, dtype=torch.float32)
-        cs_u, sn_u = rope_cos_sin(inv_f, pos_u)
-        k_unf_re = apply_rope(
-            k_unf_pre,
-            cs_u.view(1, 1, 1, U_actual, rot_d),
-            sn_u.view(1, 1, 1, U_actual, rot_d),
-        )
-        q_re_g = q_re.reshape(B_batch, n_kv, n_groups, L_c, d_h)
-        sc_unf_g = torch.einsum("bhgld,bhlud->bhglu", q_re_g, k_unf_re) * scaling
-        if keep_m is not None:
-            sc_unf_g = sc_unf_g.masked_fill(~keep_m.unsqueeze(2), float("-inf"))
+            cs_u, sn_u = rope_cos_sin(inv_f, pos_u)
+            k_unf_re = apply_rope(
+                k_unf_pre,
+                cs_u.view(1, 1, 1, U_actual, rot_d),
+                sn_u.view(1, 1, 1, U_actual, rot_d),
+            )
+            q_re_g = q_re.reshape(B_batch, n_kv, n_groups, L_c, d_h)
+            sc_unf_g = torch.einsum("bhgld,bhlud->bhglu", q_re_g, k_unf_re) * scaling
         sc_unf = sc_unf_g.reshape(B_batch, n_q, L_c, U_actual)
 
         probs = F.softmax(torch.cat([sc_loc, sc_unf], dim=-1), dim=-1)

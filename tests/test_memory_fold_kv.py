@@ -255,3 +255,61 @@ def test_depth_adaptive_ir_envelope_and_seam_halo_end_to_end() -> None:
             adj = torch.tensor([[[[1, 2]], [[1, 2]]]], dtype=torch.long)  # [1, 2, 1, 2]
             _, _, keep = l0.unfold_blocks_with_halo(adj, halo=3, device=torch.device("cpu"), dtype=torch.float32)
             assert int(keep[0, 0, 0].sum().item()) == 22
+
+
+def test_rebased_all_blocks_lossless_halo_identity_and_negative_crop_and_storage() -> None:
+    """P0.2 + P1.3 + P1.6b regression: gap-free rebased halo identity, negative crop, sink storage, zero duplicate cold."""
+    torch.manual_seed(2027)
+    cfg_m = Qwen3Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    hist = torch.randint(0, 128, (1, 100))
+
+    # 1. Lossless all-blocks-selected halo invariance under rebase_positions=True for L_q=1 and L_q=10!
+    for q_len in (1, 10):
+        q = torch.randint(0, 128, (1, q_len))
+        outs = {}
+        for halo in (0, 4):
+            cfg = FoldKVConfig(
+                block_size=8,
+                sink_tokens=4,
+                window_size=24,
+                k_unfold=99,        # Select ALL archived blocks -> halo adds ONLY duplicates & boundary clips
+                cold_bits=None,     # Lossless cold storage
+                radar_mode="depth_adaptive_ir",
+                seam_halo=halo,
+                rebase_positions=True,
+            )
+            with attach_fold_memory(model, cfg) as cache:
+                with torch.inference_mode():
+                    model(input_ids=hist, past_key_values=cache, use_cache=True)
+                    outs[halo] = model(input_ids=q, past_key_values=cache, use_cache=True).logits
+                if halo == 4 and q_len == 1:
+                    l0 = cache.get_layer(0)
+                    # Zero duplicate cold archive under rebase_positions=True
+                    assert len(l0.cold_blocks) == 0 and len(l0.cold_blocks_pre) >= 8
+                    # Sink slice must NOT retain oversized prefill backing storage
+                    assert l0.k_sink is not None
+                    assert l0.k_sink.untyped_storage().nbytes() == l0.k_sink.numel() * l0.k_sink.element_size()
+                    # Honest memory stats expose both packed and resident metadata
+                    ms = cache.memory_stats()
+                    assert ms["radar_resident_mib"] > 0.0
+                    assert ms["total_resident_mib"] >= ms["cold_resident_mib"]
+                    # Negative crop(-1) removes 1 token from the tail instead of resetting to 0
+                    seq_before = cache.get_seq_length()
+                    cache.crop(-1)
+                    assert cache.get_seq_length() == seq_before - 1
+        diff = float((outs[0] - outs[4]).abs().max().item())
+        assert diff < 1e-5, f"Rebased all-blocks halo invariance broken (L_q={q_len}): max diff={diff}"
+
+    # 2. Default envelope_layer_frac (1/3) matches ceil(28/3) == 10 on 28-layer models
+    c28 = FoldKVCache(num_layers=28, head_dim=128, config=FoldKVConfig(radar_mode="depth_adaptive_ir"))
+    assert sum(1 for i in range(28) if c28.get_layer(i).use_ir_envelope) == 10

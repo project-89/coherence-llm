@@ -264,25 +264,39 @@ def build_ruler_tasks(
         for w in uncommon_words:
             bag.extend([w] * rng.choice([1, 2]))
         rng.shuffle(bag)
-        # Repeat/trim numbered word list to hit exact hist_len
-        cwe_pieces = ["Below is a numbered list of words. In these words, some appear more often than others. Memorize the ones that appear most often.\n"]
-        idx_num = 1
-        while len(cwe_pieces) < 1200:
-            for w in bag:
-                cwe_pieces.append(f"{idx_num}. {w} ")
-                idx_num += 1
-                if idx_num > 1200:
-                    break
-        cwe_ids = tok.encode("".join(cwe_pieces), add_special_tokens=False)
+        # Dynamically extend numbered word list until exact hist_len tokens are reached (scales cleanly to 16K–128K+)
         bos = [tok.bos_token_id] if tok.bos_token_id is not None else []
-        hist_cwe = (bos + cwe_ids)[:hist_len]
+        header_ids = tok.encode(
+            "Below is a numbered list of words. In these words, some appear more often than others. Memorize the ones that appear most often.\n",
+            add_special_tokens=False,
+        )
+        cwe_ids: list[int] = list(bos) + list(header_ids)
+        realized_counts: dict[str, int] = {}
+        idx_num = 1
+        while len(cwe_ids) < hist_len:
+            for w in bag:
+                piece_ids = tok.encode(f"{idx_num}. {w} ", add_special_tokens=False)
+                if len(cwe_ids) + len(piece_ids) > hist_len:
+                    rem = hist_len - len(cwe_ids)
+                    cwe_ids.extend(piece_ids[:rem])
+                    break
+                cwe_ids.extend(piece_ids)
+                realized_counts[w] = realized_counts.get(w, 0) + 1
+                idx_num += 1
+                if len(cwe_ids) >= hist_len:
+                    break
+        hist_cwe = cwe_ids[:hist_len]
+        assert len(hist_cwe) == hist_len, f"CWE hist_len mismatch: {len(hist_cwe)} != {hist_len}"
+        # Recompute true top-10 frequency targets directly from the realized truncated word list
+        ranked_words = sorted(realized_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        top10_realized = [w for w, _ in ranked_words[:10]]
         q_cwe = (
             "\nQuestion: List the 10 most common words that appear most frequently in the numbered list above, separated by commas.\n"
             "Answer: The 10 most common words are: "
         )
         tasks["cwe_aggregation"].append({
             "idx": i, "hist_ids": hist_cwe, "q_ids": tok.encode(q_cwe, add_special_tokens=False),
-            "targets": common_words, "max_new_tokens": 36,
+            "targets": top10_realized, "max_new_tokens": 36,
         })
 
         # 4. Multi-Doc QA (8 factual mini-documents embedded in haystack, natural language question)

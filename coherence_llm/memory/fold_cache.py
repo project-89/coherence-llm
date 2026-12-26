@@ -52,7 +52,7 @@ class FoldKVConfig:
     cold_bits: int | None = 3           # 3 = audited KIVI-3 cold shadow; None/16 = exact lossless
     kivi_group_size: int = 64
     radar_mode: str = "auto"            # "auto" | "ir_centroid_clean" | "content_ir_box" | "depth_adaptive_ir" | "exact_oracle"
-    envelope_layer_frac: float = 0.36   # Fraction of early lexical layers using Clean Pre-RoPE IR Envelope in depth_adaptive_ir mode
+    envelope_layer_frac: float = 1.0 / 3.0  # Early lexical fraction (ceil(L/3)) using Clean Pre-RoPE IR Envelope in depth_adaptive_ir mode
     envelope_bits: int = 4              # Clean floor/ceil quantization bits for Pre-RoPE IR Envelope (4 or 8)
     seam_halo: int = 0                  # Optional +-token boundary overlap halo unfolded around selected blocks (0 extra index bytes)
     index_mode: str = "flat"            # "flat" | "ivf"
@@ -137,7 +137,7 @@ class FoldKVLayer(CacheLayerMixin):
 
     @property
     def num_archived_blocks(self) -> int:
-        return len(self.cold_blocks)
+        return max(len(self.cold_blocks), len(self.cold_blocks_pre))
 
     def get_seq_length(self) -> int:
         return self.total_tokens
@@ -174,20 +174,22 @@ class FoldKVLayer(CacheLayerMixin):
         dev = k_lab_blk.device
         ir_m = self.ir_mask.to(device=dev)
 
-        # 1. Pack cold shadow (3-bit KIVI by default; lossless if cold_bits=None/16)
-        self.cold_blocks.append(
-            pack_kivi_groupwise(
-                k_lab_blk,
-                v_blk,
-                n_bits=self.config.cold_bits,
-                group_size=self.config.kivi_group_size,
-                offload_to_cpu=self.config.offload_cold_to_cpu,
-            )
-        )
+        # 1. Pack cold shadow (3-bit KIVI by default; lossless if cold_bits=None/16).
+        # Store ONLY content-frame blocks when rebase_positions=True to avoid duplicating cold K/V.
         if self.config.rebase_positions:
             self.cold_blocks_pre.append(
                 pack_kivi_groupwise(
                     k_pre_blk,
+                    v_blk,
+                    n_bits=self.config.cold_bits,
+                    group_size=self.config.kivi_group_size,
+                    offload_to_cpu=self.config.offload_cold_to_cpu,
+                )
+            )
+        else:
+            self.cold_blocks.append(
+                pack_kivi_groupwise(
+                    k_lab_blk,
                     v_blk,
                     n_bits=self.config.cold_bits,
                     group_size=self.config.kivi_group_size,
@@ -287,7 +289,10 @@ class FoldKVLayer(CacheLayerMixin):
         rem_start = 0
         if cur_s < S:
             take = min(S - cur_s, L_new)
-            ks_new, vs_new, ksp_new = k_lab[:, :, :take, :], v_raw[:, :, :take, :], k_pre[:, :, :take, :]
+            # Clone small persistent sink slices so they never pin oversized prefill backing storage
+            ks_new = k_lab[:, :, :take, :].contiguous().clone()
+            vs_new = v_raw[:, :, :take, :].contiguous().clone()
+            ksp_new = k_pre[:, :, :take, :].contiguous().clone()
             if self.k_sink is None:
                 self.k_sink, self.v_sink, self.k_sink_pre = ks_new, vs_new, ksp_new
             else:
@@ -303,8 +308,10 @@ class FoldKVLayer(CacheLayerMixin):
             kwp_n = k_pre[:, :, rem_start:, :]
             pw_n = pos[rem_start:]
             if self.k_window is None:
-                self.k_window, self.v_window, self.k_window_pre = kw_n, vw_n, kwp_n
-                self.window_positions = pw_n
+                self.k_window = kw_n.contiguous().clone()
+                self.v_window = vw_n.contiguous().clone()
+                self.k_window_pre = kwp_n.contiguous().clone()
+                self.window_positions = pw_n.contiguous().clone()
             else:
                 self.k_window = torch.cat([self.k_window, kw_n], dim=2)
                 self.v_window = torch.cat([self.v_window, vw_n], dim=2)
@@ -332,10 +339,10 @@ class FoldKVLayer(CacheLayerMixin):
                         self.k_window_pre[:, :, s0:s1, :],
                         self.window_positions[s0:s1],
                     )
-                self.k_window = self.k_window[:, :, evict_toks:, :].contiguous()
-                self.v_window = self.v_window[:, :, evict_toks:, :].contiguous()
-                self.k_window_pre = self.k_window_pre[:, :, evict_toks:, :].contiguous()
-                self.window_positions = self.window_positions[evict_toks:].contiguous()
+                self.k_window = self.k_window[:, :, evict_toks:, :].contiguous().clone()
+                self.v_window = self.v_window[:, :, evict_toks:, :].contiguous().clone()
+                self.k_window_pre = self.k_window_pre[:, :, evict_toks:, :].contiguous().clone()
+                self.window_positions = self.window_positions[evict_toks:].contiguous().clone()
 
     def _ensure_ivf(self, device: torch.device) -> SphericalIVFIndex | None:
         if self.config.index_mode != "ivf":
@@ -475,7 +482,7 @@ class FoldKVLayer(CacheLayerMixin):
             empty = torch.empty((B_batch, n_kv, L_q, 0, self.head_dim), device=device, dtype=dtype)
             return empty, empty
 
-        source_list = self.cold_blocks_pre if content_frame else self.cold_blocks
+        source_list = self.cold_blocks_pre if (content_frame or not self.cold_blocks) else self.cold_blocks
         # Dequantize only the union of unique block IDs referenced across heads/queries
         uniq_t = torch.unique(top_blk)
         uniq_ids = uniq_t.tolist()
@@ -542,7 +549,7 @@ class FoldKVLayer(CacheLayerMixin):
         blk_ids = safe_pos // B_blk
         in_blk = safe_pos % B_blk
 
-        source_list = self.cold_blocks_pre if content_frame else self.cold_blocks
+        source_list = self.cold_blocks_pre if (content_frame or not self.cold_blocks) else self.cold_blocks
         uniq_t = torch.unique(blk_ids)
         uniq_ids = uniq_t.tolist()
         k_pool, v_pool = [], []
@@ -635,6 +642,8 @@ class FoldKVLayer(CacheLayerMixin):
         return k_out, v_out
 
     def crop(self, maximum_length: int) -> None:
+        if maximum_length < 0:
+            maximum_length = max(0, self.total_tokens + maximum_length)
         if maximum_length >= self.total_tokens:
             return
         if maximum_length <= self.archived_tokens:
@@ -645,17 +654,17 @@ class FoldKVLayer(CacheLayerMixin):
         s_len = 0 if self.k_sink is None else int(self.k_sink.shape[2])
         if keep_hot <= s_len:
             if self.k_sink is not None:
-                self.k_sink = self.k_sink[:, :, :keep_hot, :]
-                self.v_sink = self.v_sink[:, :, :keep_hot, :]  # type: ignore[index]
-                self.k_sink_pre = self.k_sink_pre[:, :, :keep_hot, :]  # type: ignore[index]
+                self.k_sink = self.k_sink[:, :, :keep_hot, :].contiguous().clone()
+                self.v_sink = self.v_sink[:, :, :keep_hot, :].contiguous().clone()  # type: ignore[index]
+                self.k_sink_pre = self.k_sink_pre[:, :, :keep_hot, :].contiguous().clone()  # type: ignore[index]
             self.k_window = self.v_window = self.k_window_pre = self.window_positions = None
         else:
             w_keep = keep_hot - s_len
             if self.k_window is not None:
-                self.k_window = self.k_window[:, :, :w_keep, :]
-                self.v_window = self.v_window[:, :, :w_keep, :]  # type: ignore[index]
-                self.k_window_pre = self.k_window_pre[:, :, :w_keep, :]  # type: ignore[index]
-                self.window_positions = self.window_positions[:w_keep]  # type: ignore[index]
+                self.k_window = self.k_window[:, :, :w_keep, :].contiguous().clone()
+                self.v_window = self.v_window[:, :, :w_keep, :].contiguous().clone()  # type: ignore[index]
+                self.k_window_pre = self.k_window_pre[:, :, :w_keep, :].contiguous().clone()  # type: ignore[index]
+                self.window_positions = self.window_positions[:w_keep].contiguous().clone()  # type: ignore[index]
         self.total_tokens = maximum_length
 
     def batch_repeat_interleave(self, repeats: int) -> None:
@@ -680,13 +689,17 @@ class FoldKVLayer(CacheLayerMixin):
         return torch.cat(src, dim=2).detach().cpu()
 
     def memory_bytes(self) -> dict[str, int]:
-        """Honest per-layer whole-cache byte accounting."""
+        """Honest per-layer byte accounting separating theoretical packed vs. actual resident storage."""
         hot_kv = 0
         for t in (self.k_sink, self.v_sink, self.k_window, self.v_window):
             if t is not None:
                 hot_kv += int(t.numel() * t.element_size())
+        hot_pre_resident = 0
+        for t in (self.k_sink_pre, self.k_window_pre, self.window_positions):
+            if t is not None:
+                hot_pre_resident += int(t.numel() * t.element_size())
 
-        # Theoretical 4-bit packed IR radar bytes (4 bits * active IR dims + 4B FP16 scale/min per block/head)
+        # Theoretical packed routing-index bytes (n_bits * active IR dims + 4B FP16 scale/min per block/head)
         n_b = self.num_archived_blocks
         n_kv = int(self.k_sink.shape[1]) if self.k_sink is not None else 0
         b_sz = int(self.k_sink.shape[0]) if self.k_sink is not None else 1
@@ -699,13 +712,29 @@ class FoldKVLayer(CacheLayerMixin):
                 radar_bytes_per_blk *= 2
         radar_bytes = b_sz * n_kv * n_b * radar_bytes_per_blk
 
-        cold_packed = sum(blk.theoretical_packed_bytes for blk in self.cold_blocks)
-        cold_resident = sum(blk.resident_tensor_bytes for blk in self.cold_blocks)
+        # Actual resident PyTorch metadata tensors (FP32 prototype buffers)
+        radar_resident = 0
+        for lst in (
+            self.radar_centroids_pre,
+            self.radar_centroids_lab,
+            self.radar_box_min,
+            self.radar_box_max,
+            self.radar_box_min_pre,
+            self.radar_box_max_pre,
+        ):
+            for t in lst:
+                radar_resident += int(t.numel() * t.element_size())
+
+        all_cold = self.cold_blocks + self.cold_blocks_pre
+        cold_packed = sum(blk.theoretical_packed_bytes for blk in all_cold)
+        cold_resident = sum(blk.resident_tensor_bytes for blk in all_cold)
         native_bf16 = b_sz * n_kv * self.total_tokens * self.head_dim * 2 * 2  # K+V in BF16 (2B)
 
         return {
             "hot_kv_bytes": hot_kv,
+            "hot_pre_resident_bytes": hot_pre_resident,
             "radar_bytes": radar_bytes,
+            "radar_resident_bytes": radar_resident,
             "cold_packed_bytes": cold_packed,
             "cold_resident_bytes": cold_resident,
             "native_bf16_bytes": native_bf16,
@@ -744,7 +773,7 @@ class FoldKVCache(Cache):
 
         glob_set = set(global_layer_indices) if global_layer_indices is not None else set(range(num_layers))
         env_cut = (
-            int(math.ceil(num_layers * max(0.0, min(1.0, float(self.fold_config.envelope_layer_frac)))))
+            int(math.ceil(num_layers * max(0.0, min(1.0, float(self.fold_config.envelope_layer_frac))) - 1e-9))
             if resolved_radar == "depth_adaptive_ir"
             else 0
         )
@@ -801,7 +830,9 @@ class FoldKVCache(Cache):
         """Aggregate honest whole-cache byte accounting across all layers."""
         agg = {
             "hot_kv_bytes": 0,
+            "hot_pre_resident_bytes": 0,
             "radar_bytes": 0,
+            "radar_resident_bytes": 0,
             "cold_packed_bytes": 0,
             "cold_resident_bytes": 0,
             "native_bf16_bytes": 0,
@@ -816,6 +847,12 @@ class FoldKVCache(Cache):
 
         hot_total = agg["hot_kv_bytes"] + agg["radar_bytes"]
         whole_packed = hot_total + agg["cold_packed_bytes"]
+        total_resident = (
+            agg["hot_kv_bytes"]
+            + agg["hot_pre_resident_bytes"]
+            + agg["radar_resident_bytes"]
+            + agg["cold_resident_bytes"]
+        )
         native = max(agg["native_bf16_bytes"], 1)
         return {
             "seq_len": self.get_seq_length(),
@@ -825,9 +862,12 @@ class FoldKVCache(Cache):
             "rebase_positions": self.fold_config.rebase_positions,
             "native_bf16_mib": agg["native_bf16_bytes"] / (1024.0**2),
             "hot_total_mib": hot_total / (1024.0**2),
+            "hot_pre_resident_mib": agg["hot_pre_resident_bytes"] / (1024.0**2),
             "radar_index_mib": agg["radar_bytes"] / (1024.0**2),
+            "radar_resident_mib": agg["radar_resident_bytes"] / (1024.0**2),
             "cold_packed_mib": agg["cold_packed_bytes"] / (1024.0**2),
             "cold_resident_mib": agg["cold_resident_bytes"] / (1024.0**2),
+            "total_resident_mib": total_resident / (1024.0**2),
             "hot_compression_ratio": float(native) / max(float(hot_total), 1.0),
             "whole_cache_compression_ratio": float(native) / max(float(whole_packed), 1.0),
         }

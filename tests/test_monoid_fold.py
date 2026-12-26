@@ -280,3 +280,77 @@ def test_monoid_strict_unfold_refold_bit_exact_hash_and_auto_unfold_needle() -> 
     assert float(out_hybrid[0].item()) > 5.0 * float(out_flat[0].item())
     cos_hybrid = float(F.cosine_similarity(out_hybrid.unsqueeze(0), needle_v.unsqueeze(0)).item())
     assert cos_hybrid > 0.95
+
+
+def test_monoid_auto_unfold_causal_prefix_chunk_and_batch_invariance() -> None:
+    """P0.1 regression: auto-unfold must preserve exact causal prefix, chunk-vs-token, and batch independence."""
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+
+    torch.manual_seed(2026)
+    cfg_m = Qwen2Config(
+        vocab_size=96,
+        hidden_size=48,
+        intermediate_size=96,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=256,
+    )
+    model = Qwen2ForCausalLM(cfg_m).eval()
+    hist = torch.randint(0, 96, (1, 48))
+    q_a = torch.randint(0, 96, (1, 10))
+    q_b = q_a.clone()
+    q_b[0, -1] = (q_b[0, -1] + 17) % 96  # Perturb ONLY the final token of the suffix
+
+    mcfg = MonoidFoldConfig(
+        sink_tokens=4, exact_window=16, rung="floor",
+        retain_evicted=True, auto_unfold_k=4, unfold_span=2, unfold_cap=32,
+    )
+
+    # 1. Causal prefix independence: changing token 9 must produce 0.0 change on logits 0..8!
+    with attach_monoid_fold(model, config=mcfg) as ca:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=ca, use_cache=True)
+            assert ca.get_layer(0).n_retained > 0
+            logits_a = model(input_ids=q_a, past_key_values=ca, use_cache=True).logits
+
+    with attach_monoid_fold(model, config=mcfg) as cb:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=cb, use_cache=True)
+            logits_b = model(input_ids=q_b, past_key_values=cb, use_cache=True).logits
+
+    prefix_diff = float((logits_a[:, :-1, :] - logits_b[:, :-1, :]).abs().max().item())
+    assert prefix_diff == 0.0, f"Causal prefix violation under auto-unfold: max diff={prefix_diff}"
+
+    # 2. Chunk-vs-token exact parity once retained rows exist
+    with attach_monoid_fold(model, config=mcfg) as ctok:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=ctok, use_cache=True)
+            tok_logits = [
+                model(input_ids=q_a[:, t : t + 1], past_key_values=ctok, use_cache=True).logits
+                for t in range(q_a.shape[1])
+            ]
+            logits_tok = torch.cat(tok_logits, dim=1)
+
+    chunk_vs_tok = float((logits_a - logits_tok).abs().max().item())
+    assert chunk_vs_tok < 1e-5, f"Chunk vs token-by-token mismatch: {chunk_vs_tok}"
+
+    # 3. Batch independence (B=2): perturbing batch item 1 must produce 0.0 change on batch item 0!
+    hist_b1 = torch.cat([hist, torch.randint(0, 96, (1, 48))], dim=0)
+    hist_b2 = hist_b1.clone()
+    hist_b2[1] = torch.randint(0, 96, (48,))
+    q_batch1 = torch.cat([q_a, torch.randint(0, 96, (1, 6))[:, :6]], dim=0) if False else torch.cat([q_a[:, :6], torch.randint(0, 96, (1, 6))], dim=0)
+    q_batch2 = q_batch1.clone()
+    q_batch2[1] = (q_batch2[1] + 23) % 96
+
+    with attach_monoid_fold(model, config=mcfg) as cb1:
+        with torch.inference_mode():
+            model(input_ids=hist_b1, past_key_values=cb1, use_cache=True)
+            out_b1 = model(input_ids=q_batch1, past_key_values=cb1, use_cache=True).logits
+    with attach_monoid_fold(model, config=mcfg) as cb2:
+        with torch.inference_mode():
+            model(input_ids=hist_b2, past_key_values=cb2, use_cache=True)
+            out_b2 = model(input_ids=q_batch2, past_key_values=cb2, use_cache=True).logits
+
+    batch_diff = float((out_b1[0] - out_b2[0]).abs().max().item())
+    assert batch_diff == 0.0, f"Cross-batch leakage under auto-unfold: {batch_diff}"

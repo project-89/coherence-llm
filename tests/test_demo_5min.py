@@ -143,3 +143,31 @@ def test_qk_norm_supports_per_head_and_full_width_olmo2() -> None:
     for fn in (hooks_apply_norm_tensor, monoid_apply_norm_tensor):
         assert torch.allclose(fn(per_head_norm, x), ref_per_head, atol=1e-6)
         assert torch.allclose(fn(full_width_norm, x), ref_full_width, atol=1e-6)
+
+
+def test_ruler_cwe_scales_to_16k_exact_length() -> None:
+    """P1.5 regression: CWE generator must reach exact requested hist_len at 16K+ with 10 realized targets."""
+    import sys
+
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from gates.bench_ruler_honest import _fallback_filler_text, build_ruler_tasks
+
+    class _DummyTok:
+        bos_token_id = 1
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [2 + (abs(hash(w)) % 5000) for w in text.split()]
+
+    tasks = build_ruler_tasks(
+        _DummyTok(),
+        _fallback_filler_text(),
+        hist_len=16384,
+        window_size=256,
+        sink_tokens=4,
+        n_per_task=1,
+        seed=2026,
+    )
+    for tname, items in tasks.items():
+        assert len(items[0]["hist_ids"]) == 16384, f"Task {tname} returned {len(items[0]['hist_ids'])} != 16384"
+    assert len(tasks["cwe_aggregation"][0]["targets"]) == 10
