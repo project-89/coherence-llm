@@ -245,27 +245,28 @@ def _step_chunk_attention(
             probs = F.softmax(sc_sw, dim=-1)
             out = torch.matmul(probs, v_sw_e.float()).to(dtype=dt)
         else:
+            work_dt = dt if dev.type == "cuda" else torch.float32
             top_blk = layer_cache.select_blocks(q_lab_c, q_pre=q_pre_c, scaling=scaling)
             halo = int(getattr(layer_cache.config, "seam_halo", 0))
             if halo > 0:
                 k_unf, v_unf, keep_m = layer_cache.unfold_blocks_with_halo(
-                    top_blk, halo=halo, device=dev, dtype=torch.float32, content_frame=False
+                    top_blk, halo=halo, device=dev, dtype=work_dt, content_frame=False
                 )
             else:
-                k_unf, v_unf = layer_cache.unfold_blocks(top_blk, device=dev, dtype=torch.float32, content_frame=False)
+                k_unf, v_unf = layer_cache.unfold_blocks(top_blk, device=dev, dtype=work_dt, content_frame=False)
                 keep_m = None
             U_len = int(k_unf.shape[3])
-            q_g = q_lab_c.float().reshape(B_batch, n_kv, n_groups, L_c, d_h)
-            # Pure batched GEMM: [B, n_kv, L_c, n_g, d_h] @ [B, n_kv, L_c, d_h, U_len] (avoids 6D einsum broadcast!)
-            sc_unf_g = torch.matmul(q_g.transpose(2, 3), k_unf.transpose(-2, -1)).transpose(2, 3) * scaling
+            q_g = q_lab_c.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h)
+            # Pure batched GEMM: [B, n_kv, L_c, n_g, d_h] @ [B, n_kv, L_c, d_h, U_len] -> FP32 logits
+            sc_unf_g = torch.matmul(q_g.transpose(2, 3), k_unf.transpose(-2, -1)).float().transpose(2, 3) * scaling
             if keep_m is not None:
                 sc_unf_g = sc_unf_g.masked_fill(~keep_m.unsqueeze(2), float("-inf"))
             sc_unf = sc_unf_g.reshape(B_batch, n_q, L_c, U_len)
 
             probs = F.softmax(torch.cat([sc_sw, sc_unf], dim=-1), dim=-1)
-            out_sw = torch.matmul(probs[:, :, :, :L_sw], v_sw_e.float())
-            probs_u = probs[:, :, :, L_sw:].reshape(B_batch, n_kv, n_groups, L_c, U_len)
-            out_unf = torch.matmul(probs_u.transpose(2, 3), v_unf).transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
+            out_sw = torch.matmul(probs[:, :, :, :L_sw].to(dtype=work_dt), v_sw_e.to(dtype=work_dt)).float()
+            probs_u = probs[:, :, :, L_sw:].to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, U_len)
+            out_unf = torch.matmul(probs_u.transpose(2, 3), v_unf).float().transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
             out = (out_sw + out_unf).to(dtype=dt)
 
         layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
@@ -342,10 +343,11 @@ def _step_chunk_attention(
         out = torch.matmul(probs, v_loc_e).to(dtype=dt)
     else:
         top_blk = layer_cache.select_blocks(q_re, q_pre=q_pre_c, scaling=scaling)
+        work_dt = dt if dev.type == "cuda" else torch.float32
         halo = int(getattr(layer_cache.config, "seam_halo", 0))
         if halo > 0:
             k_unf_pre, v_unf, keep_m = layer_cache.unfold_blocks_with_halo(
-                top_blk, halo=halo, device=dev, dtype=torch.float32, content_frame=True
+                top_blk, halo=halo, device=dev, dtype=work_dt, content_frame=True
             )
             U_actual = int(k_unf_pre.shape[3])
             # Exact gap-free chronological positions per (b, h, q): only unique valid tokens advance position!
@@ -354,6 +356,8 @@ def _step_chunk_attention(
             # Tiny (S_len + U_actual + 1)-row RoPE lookup table avoids B*n_kv*L_c*U_actual trig calls!
             pos_tbl = torch.arange(S_len + U_actual + 1, device=dev, dtype=torch.float32)
             cs_tbl, sn_tbl = rope_cos_sin(inv_f, pos_tbl)  # [S_len + U_actual + 1, rot_d]
+            cs_tbl = cs_tbl.to(dtype=work_dt)
+            sn_tbl = sn_tbl.to(dtype=work_dt)
             k_unf_re = apply_rope(k_unf_pre, cs_tbl[pos_u_i], sn_tbl[pos_u_i])
 
             # Query position per (b, h, q_i) = S_len + n_unique[b, h, q_i] + W_prev + q_i
@@ -375,26 +379,26 @@ def _step_chunk_attention(
                 sc_loc_parts.append(sc_sink_g.reshape(B_batch, n_q, L_c, S_len))
             sc_loc_parts.append(sc_loc[:, :, :, S_len:])
             sc_loc = torch.cat(sc_loc_parts, dim=-1) if len(sc_loc_parts) > 1 else sc_loc_parts[0]
-            sc_unf_g = torch.matmul(q_re_g.transpose(2, 3), k_unf_re.transpose(-2, -1)).transpose(2, 3) * scaling
+            sc_unf_g = torch.matmul(q_re_g.to(dtype=work_dt).transpose(2, 3), k_unf_re.transpose(-2, -1)).float().transpose(2, 3) * scaling
             sc_unf_g = sc_unf_g.masked_fill(~keep_m.unsqueeze(2), float("-inf"))
         else:
-            k_unf_pre, v_unf = layer_cache.unfold_blocks(top_blk, device=dev, dtype=torch.float32, content_frame=True)
+            k_unf_pre, v_unf = layer_cache.unfold_blocks(top_blk, device=dev, dtype=work_dt, content_frame=True)
             U_actual = U_len
             pos_u = torch.arange(S_len, S_len + U_actual, device=dev, dtype=torch.float32)
             cs_u, sn_u = rope_cos_sin(inv_f, pos_u)
             k_unf_re = apply_rope(
                 k_unf_pre,
-                cs_u.view(1, 1, 1, U_actual, rot_d),
-                sn_u.view(1, 1, 1, U_actual, rot_d),
+                cs_u.to(dtype=work_dt).view(1, 1, 1, U_actual, rot_d),
+                sn_u.to(dtype=work_dt).view(1, 1, 1, U_actual, rot_d),
             )
-            q_re_g = q_re.reshape(B_batch, n_kv, n_groups, L_c, d_h)
-            sc_unf_g = torch.matmul(q_re_g.transpose(2, 3), k_unf_re.transpose(-2, -1)).transpose(2, 3) * scaling
+            q_re_g = q_re.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h)
+            sc_unf_g = torch.matmul(q_re_g.transpose(2, 3), k_unf_re.transpose(-2, -1)).float().transpose(2, 3) * scaling
         sc_unf = sc_unf_g.reshape(B_batch, n_q, L_c, U_actual)
 
         probs = F.softmax(torch.cat([sc_loc, sc_unf], dim=-1), dim=-1)
-        out_loc = torch.matmul(probs[:, :, :, :L_loc], v_loc_e)
-        probs_u = probs[:, :, :, L_loc:].reshape(B_batch, n_kv, n_groups, L_c, U_actual)
-        out_unf = torch.matmul(probs_u.transpose(2, 3), v_unf).transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
+        out_loc = torch.matmul(probs[:, :, :, :L_loc].to(dtype=work_dt), v_loc_e.to(dtype=work_dt)).float()
+        probs_u = probs[:, :, :, L_loc:].to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, U_actual)
+        out_unf = torch.matmul(probs_u.transpose(2, 3), v_unf).float().transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
         out = (out_loc + out_unf).to(dtype=dt)
 
     layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)

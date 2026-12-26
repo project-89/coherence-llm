@@ -248,6 +248,7 @@ class PublishedQuestLayer:
             probs = F.softmax(sc_sw, dim=-1)
             out = torch.matmul(probs, v_sw_e.float()).to(dtype=dt)
         else:
+            work_dt = dt if dev.type == "cuda" else torch.float32
             k_eff = min(self.k_unfold, n_b)
             k_cold_cat, v_cold_cat, q_min_cat, q_max_cat = self._sync_cats(dev)
             q_g = q_lab.float().reshape(B_b, n_kv, n_groups, L_c, d_h)
@@ -262,13 +263,13 @@ class PublishedQuestLayer:
             b_idx = torch.arange(B_b, device=dev).view(B_b, 1, 1, 1)
             h_idx = torch.arange(n_kv, device=dev).view(1, n_kv, 1, 1)
             U_len = k_eff * self.block_size
-            k_u = k_cold_cat[b_idx, h_idx, top_blk].reshape(B_b, n_kv, L_c, U_len, d_h).float()
-            v_u = v_cold_cat[b_idx, h_idx, top_blk].reshape(B_b, n_kv, L_c, U_len, d_h).float()
-            sc_u = (torch.matmul(q_g.transpose(2, 3), k_u.transpose(-2, -1)).transpose(2, 3) * scaling).reshape(B_b, n_q, L_c, U_len)
+            k_u = k_cold_cat[b_idx, h_idx, top_blk].reshape(B_b, n_kv, L_c, U_len, d_h).to(dtype=work_dt)
+            v_u = v_cold_cat[b_idx, h_idx, top_blk].reshape(B_b, n_kv, L_c, U_len, d_h).to(dtype=work_dt)
+            sc_u = (torch.matmul(q_g.to(dtype=work_dt).transpose(2, 3), k_u.transpose(-2, -1)).float().transpose(2, 3) * scaling).reshape(B_b, n_q, L_c, U_len)
             probs = F.softmax(torch.cat([sc_sw, sc_u], dim=-1), dim=-1)
-            out_sw = torch.matmul(probs[:, :, :, :L_sw], v_sw_e.float())
-            probs_u = probs[:, :, :, L_sw:].reshape(B_b, n_kv, n_groups, L_c, U_len)
-            out_u = torch.matmul(probs_u.transpose(2, 3), v_u).transpose(2, 3).reshape(B_b, n_q, L_c, d_h)
+            out_sw = torch.matmul(probs[:, :, :, :L_sw].to(dtype=work_dt), v_sw_e.to(dtype=work_dt)).float()
+            probs_u = probs[:, :, :, L_sw:].to(dtype=work_dt).reshape(B_b, n_kv, n_groups, L_c, U_len)
+            out_u = torch.matmul(probs_u.transpose(2, 3), v_u).float().transpose(2, 3).reshape(B_b, n_q, L_c, d_h)
             out = (out_sw + out_u).to(dtype=dt)
             self.last_unique_unfolded_tokens = float(U_len)
 
