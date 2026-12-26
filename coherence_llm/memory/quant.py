@@ -137,6 +137,7 @@ class PackedKIVIBlock:
     k_pad: int = 0
     bit_packed: bool = False
     head_dim: int = 0
+    v_head_dim: int = 0
 
     def resolved_head_dim(self) -> int:
         if self.head_dim > 0:
@@ -148,6 +149,15 @@ class PackedKIVIBlock:
         if self.v_codes is not None:
             return int(self.v_codes.shape[-1])
         return 0
+
+    def resolved_v_head_dim(self) -> int:
+        if self.v_head_dim > 0:
+            return self.v_head_dim
+        if self.v_exact is not None:
+            return int(self.v_exact.shape[-1])
+        if not self.bit_packed and self.v_codes is not None:
+            return int(self.v_codes.shape[-1])
+        return self.resolved_head_dim()
 
     @property
     def theoretical_packed_bytes(self) -> int:
@@ -162,8 +172,9 @@ class PackedKIVIBlock:
         assert self.k_min is not None and self.k_scale is not None
         assert self.v_min is not None and self.v_scale is not None
         b, n_kv = int(self.v_codes.shape[0]), int(self.v_codes.shape[1])
-        d_h = self.resolved_head_dim()
-        n_elems = b * n_kv * self.n_tokens * d_h * 2
+        d_k = self.resolved_head_dim()
+        d_v = self.resolved_v_head_dim()
+        n_elems = b * n_kv * self.n_tokens * (d_k + d_v)
         payload = math.ceil(n_elems * self.n_bits / 8.0)
         meta = (
             self.k_min.numel() * self.k_min.element_size()
@@ -222,6 +233,7 @@ def pack_kivi_groupwise(
             v_exact=v.detach().to(device=target_dev),
             bit_packed=False,
             head_dim=d_h,
+            v_head_dim=int(v.shape[-1]),
         )
 
     if not (1 <= n_bits <= 8):
@@ -264,6 +276,7 @@ def pack_kivi_groupwise(
         k_pad=pad,
         bit_packed=do_bp,
         head_dim=d_h,
+        v_head_dim=int(v.shape[-1]),
     )
 
 
@@ -284,12 +297,13 @@ def unpack_kivi_groupwise(
     assert packed.v_min is not None and packed.v_scale is not None
     dev = torch.device(device) if device is not None else packed.k_codes.device
     d_h = packed.resolved_head_dim()
+    d_v = packed.resolved_v_head_dim()
 
     kc_raw = packed.k_codes.to(device=dev)
     vc_raw = packed.v_codes.to(device=dev)
     if packed.bit_packed:
         kc_raw = bitunpack_last_dim(kc_raw, packed.n_bits, d_h)
-        vc_raw = bitunpack_last_dim(vc_raw, packed.n_bits, d_h)
+        vc_raw = bitunpack_last_dim(vc_raw, packed.n_bits, d_v)
 
     kc = kc_raw.to(dtype=torch.float32)
     kmin = packed.k_min.to(device=dev, dtype=torch.float32)
