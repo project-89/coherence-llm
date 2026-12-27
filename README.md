@@ -161,6 +161,24 @@ To directly close all three `v0.4` limits above — (1) resident RAM matching th
   2. **Survives & retrieves `100%` at `98,304 (3.0×)` after BOTH Quest and `exact_full_kv` OOM:** `foldkv_prod_v05_dense2_rebased_k16` held `100.0% (8/8)` verbatim passkey recall across `16K → 32K → 65K → 98K`, recovered `16K` `qa_multidoc` to `75.0%` (`4/4` semantic entities; `Tromsø` vs ASCII `Tromso`), and kept real `cold_resident == cold_packed` (`2,257 / 2,257 MiB` at `98K`).
   3. **Honest `131K (4.0×)` precision boundary & prefill note:** At `131,072` (`4,096` blocks, `k=16` = `0.58%` coverage), both arms survived comfortably (`7.34 GiB` / `9.01 GiB`, flat `300 ms` TTFT) while `exact_full_kv` crashed `[OOM]`, and both located the trial-0 needle block (`'258.'` of `'2588046'`), but exact recall dropped to `0/2` — marking the `k=16` single-pass precision frontier at `4×` native. Streaming prefill in `v0.5` (`343–363 s` at `65K`, `2.05×` faster than `v0.4`'s `745 s`) is still slower than `exact_full_kv` (`121 s`) up to `65K` before full KV OOMs at `98K`.
 
+#### `v0.5.1` Follow-Up: Strictly Causal Participation-Ratio Adaptive-K (`adaptive_k_max=48`) & Auto-Dense Bands (`dense_layers`)
+
+We wired two pure-geometry upgrades into `FoldKVCache` — (1) arbitrary non-contiguous `dense_layers` + automatic task-disjoint selection (`select_dense_layers_from_bands` via `discover_living_bands`), and (2) strictly causal Participation-Ratio adaptive page widening (`k_eff = clip(ceil(1.5 * PR(p)), k_unfold, adaptive_k_max)`, verified `16/16` Triton CUDA masked parity `max_out_err = 4.55e-5` and `< 1e-5` chunk-vs-token & batch invariance). Tested on the exact same `Tesla T4 (15 GiB)`, `Qwen/Qwen3-1.7B-Base` FP16, and PG-19 books (`chunk=256`, `n=2/task`; locked commit `76aaf0c`; receipts: [`ruler_v051_autodense_adapt48_16k_qwen3_1p7b.json`](results/ruler_v051_autodense_adapt48_16k_qwen3_1p7b.json) & [`ruler_v051_dense2_adapt48_131k_qwen3_1p7b.json`](results/ruler_v051_dense2_adapt48_131k_qwen3_1p7b.json)):
+
+| Arm (`16K` 4-Task Direct Production) | `dense_layers` | `niah_single` | `niah_multikey` | `qa_multidoc` | `cwe_agg` | **Macro All-4** | **Ret+QA** | Mean `k_eff` / Uniq Tok | Peak T4 VRAM |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `exact_full_kv` *(Ceiling)* | All `28` | `100.0%` | `100.0%` | `75.0%` | `25.0%` | `75.0%` | `91.7%` | `16,124` | `5.10 GiB` |
+| `quest_fp16_matched_k24` *(Prior T4)* | `[0, 1]` | `50.0%` | `0.0%` | `75.0%` | `30.0%` | `38.8%` | `41.7%` | `k=24` / `768` | `7.17 GiB` |
+| `v0.5` `dense2_rebased_k16` *(Fixed `k=16`)* | `[0, 1]` | `100.0%` | `0.0%` | **`75.0%`** | `25.0%` | `50.0%` | `58.3%` | `k=16` / `739` | **`3.98 GiB`** |
+| `v0.5.1` `autodense2_rebased_k16` *(Auto `[0,11]`)* | `[0, 11]` *(2.5s)* | `100.0%` | `0.0%` | `25.0%` | `30.0%` | `38.8%` | `41.7%` | `k=16` / `737` | `3.99 GiB` |
+| `v0.5.1` `autodense2_rebased_adapt48` | `[0, 11]` *(2.5s)* | `100.0%` | `50.0%` | `50.0%` | `20.0%` | `55.0%` | `66.7%` | `34.1` / `1,492` | `4.16 GiB` |
+| **`v0.5.1` `dense2_rebased_adapt48`** *(PR Adaptive-K)* | **`[0, 1]`** | **`100.0%`** | **`100.0% (2/2)`** | `25.0%` | `25.0%` | **`62.5%`** | **`75.0%`** | `34.5` / `1,505` | **`4.16 GiB`** |
+
+- **Honest `v0.5.1` takeaways:**
+  1. **PR Adaptive-K rescues `16K` multi-key retrieval (`0% → 100%`):** On `niah_multikey` (`8` keys / `7` distractors), `dense2_rebased_adapt48` detected peak radar dispersion (`PR = 26.9 → k_mean = 37.0`) and nailed **`100.0% (2/2 exact)`** (`'9817351.'`, `'9165627.'`) — lifting `16K` macro all-4 to **`62.5%`** (`75.0%` Ret+QA, **`+23.7 / +33.3 pp` over matched FP16 Quest at `-3.01 GiB` less VRAM**, and `+12.5 / +16.7 pp` over fixed `k=16`), with a real trade-off on `qa_multidoc` (`75% → 25%` from extra distractor blocks under `dense2`, vs `50%` under `autodense2`).
+  2. **Honest `[0, 1]` vs auto `[0, 11]` comparison:** `discover_living_bands` automatically selected `[0, 11]` (Layer 0 + mid-depth induction hub L11) in `2.54 s`, proving non-contiguous `dense_layers` works seamlessly, but earliest `[0, 1]` outperformed `[0, 11]` overall at matched 2-layer VRAM (`50.0%` vs `38.8%` at `k=16`; `62.5%` vs `55.0%` at `adapt48`) because protecting Layer `1` prevents early-layer 3-bit lexical distortion before deeper routing — keeping `dense_first_layers=2` as the recommended default.
+  3. **Honest `131K (4.0× native)` result for `dense2_rebased_adapt48`:** At `131,072` (`4,089` blocks, where `exact_full_kv` crashed `[OOM]`), `PR` rose cleanly to `28.12` (`k_mean = 37.3`, `1,791` unique tokens = `73.2×` sparsity, `9.02 GiB` peak VRAM = `+5 MiB` vs fixed `k=16`, `486.7 ms` TTFT, `5.0 t/s` decode, `cold_resident == cold_packed = 3,010.8 MiB`) and improved trial-0 prefix digits from `3/7` (`'258.'`) to `4/7` (`'2588112.'`), but **still scored `0/2` exact** (trial 1 `'15,000.'`) and increased streaming prefill (`1,172.7 s` on T4). Breaking `4.0×` native exact recall likely requires re-basing the dense early layers themselves (currently running uncompressed lab-frame RoPE at `pos = 131K`).
+
 ### 2E. Standalone Pure-LLM Adaptive Tools (`coherence_llm.living` — 5-Model Receipts, Zero External Core)
 
 All six modules under `coherence_llm.living` run purely on standard HuggingFace transformers with **zero external organism binary** and **zero weight updates**:
@@ -235,9 +253,9 @@ from coherence_llm import (
     LivingCache, PortableVault, optimize, heal,
 )
 
-# Track 1A: Paged Virtual-Memory KV (v0.5 bit-packed 3-bit arena + Triton/C++17 kernels + dense_first_layers + ±8 seam halo + IVF/re-basing)
+# Track 1A: Paged Virtual-Memory KV (v0.5 bit-packed 3-bit arena + Triton/C++17 kernels + dense_first_layers + PR adaptive_k_max + ±8 seam halo + IVF/re-basing)
 with attach_fold_memory(
-    model, block_size=32, k_unfold=16, cold_bits=3, dense_first_layers=2,
+    model, block_size=32, k_unfold=16, adaptive_k_max=48, cold_bits=3, dense_first_layers=2,
     radar_mode="depth_adaptive_ir", seam_halo=8, index_mode="ivf", rebase_positions=True,
 ) as cache:
     out = model.generate(**inputs, past_key_values=cache, max_new_tokens=64)

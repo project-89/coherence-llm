@@ -26,6 +26,8 @@ RECEIPT_EXT_16K_PATH = REPO_ROOT / "results" / "ruler_extended_prod_qwen3_1p7b_b
 RECEIPT_BEYOND_64K_PATH = REPO_ROOT / "results" / "ruler_beyond_native_niah_32k_64k_qwen3_1p7b_t4.json"
 RECEIPT_V05_16K_PATH = REPO_ROOT / "results" / "ruler_v05_triton_dense2_16k_qwen3_1p7b.json"
 RECEIPT_V05_131K_PATH = REPO_ROOT / "results" / "ruler_v05_triton_beyond_native_32k_131k_qwen3_1p7b.json"
+RECEIPT_V051_16K_PATH = REPO_ROOT / "results" / "ruler_v051_autodense_adapt48_16k_qwen3_1p7b.json"
+RECEIPT_V051_131K_PATH = REPO_ROOT / "results" / "ruler_v051_dense2_adapt48_131k_qwen3_1p7b.json"
 RECEIPT_7B_PATH = REPO_ROOT / "results" / "full_stack_7b_apple_silicon.json"
 
 
@@ -193,6 +195,26 @@ def test_llamacpp_1m_and_full_stack_7b_receipts_integrity() -> None:
         assert dv131["by_length"][L_str]["tasks"]["niah_single"]["exact_full_kv"]["oom"] is True
     r131 = dv131["by_length"]["131072"]["tasks"]["niah_single"]["foldkv_prod_v04_rebased_k16"]
     assert r131["oom"] is False and r131["peak_vram_mib"] < 8000.0 and r131["mean_ttft_ms"] < 350.0
+
+    assert RECEIPT_V051_16K_PATH.exists(), f"Missing v0.5.1 16K receipt: {RECEIPT_V051_16K_PATH}"
+    dv51_16 = json.loads(RECEIPT_V051_16K_PATH.read_text())
+    assert dv51_16["corpus_source"] == "real_file" and dv51_16["corpus_sha256"] == d16["corpus_sha256"]
+    assert dv51_16["band_discovery"]["selected_dense_layers_anchor0_top_q2"] == [0, 11]
+    e51 = dv51_16["by_length"]["16384"]
+    assert e51["tasks"]["niah_multikey"]["foldkv_prod_v05_dense2_rebased_adapt48"]["mean_recall"] == 1.0
+    assert e51["macro_summary"]["foldkv_prod_v05_dense2_rebased_adapt48"]["macro_all_tasks"] == 0.625
+    assert e51["macro_summary"]["foldkv_prod_v05_dense2_rebased_adapt48"]["macro_retrieval_qa"] == 0.75
+    mk_ms = e51["tasks"]["niah_multikey"]["foldkv_prod_v05_dense2_rebased_adapt48"]["last_memory_stats"]
+    assert abs(mk_ms["cold_resident_mib"] - mk_ms["cold_packed_mib"]) < 0.05
+    assert mk_ms["last_adaptive_k_mean"] > 16.0
+
+    assert RECEIPT_V051_131K_PATH.exists(), f"Missing v0.5.1 131K receipt: {RECEIPT_V051_131K_PATH}"
+    dv51_131 = json.loads(RECEIPT_V051_131K_PATH.read_text())
+    assert dv51_131["corpus_source"] == "real_file" and dv51_131["corpus_sha256"] == d16["corpus_sha256"]
+    a131 = dv51_131["by_length"]["131072"]["tasks"]["niah_single"]["foldkv_prod_v05_dense2_rebased_adapt48"]
+    assert a131["oom"] is False and a131["peak_vram_mib"] < 9500.0
+    assert abs(a131["last_memory_stats"]["cold_resident_mib"] - a131["last_memory_stats"]["cold_packed_mib"]) < 0.05
+    assert a131["last_memory_stats"]["last_radar_pr_mean"] > 25.0
 
 
 def test_qk_norm_supports_per_head_and_full_width_olmo2() -> None:
