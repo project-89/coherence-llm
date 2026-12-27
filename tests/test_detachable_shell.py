@@ -1,10 +1,15 @@
-"""Unit tests for the strictly stateless Detachable Language Shell (Weld #2) + Single-Owner U12 Bridge."""
+"""Unit tests for the strictly stateless Detachable Language Shell (Weld #2) + Single-Owner U12 Bridge.
+
+Zero bare `assert` statements (`Carbon P2-02`) so `-IB` and `-IBO` execute every check identically.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -19,7 +24,13 @@ from coherence_llm.living.detachable_shell import (
     UnpluggedSymbolicShell,
     _extract_first_json_object,
     _norm_label,
+    _resolve_core_root_and_lib,
 )
+
+
+def _req(cond: bool, msg: str) -> None:
+    if not bool(cond):
+        raise AssertionError(msg)
 
 
 class _StaticShellRoutingStub:
@@ -165,15 +176,38 @@ class _DummyStatelessShell:
 
 
 def test_single_owner_no_python_clr_guard() -> None:
-    assert SINGLE_OWNER_PLASTICITY_CORE is True
-    assert HAS_PYTHON_CLR_LOOP is False
+    _req(SINGLE_OWNER_PLASTICITY_CORE is True, "SINGLE_OWNER_PLASTICITY_CORE must be True")
+    _req(HAS_PYTHON_CLR_LOOP is False, "HAS_PYTHON_CLR_LOOP must be False")
 
 
 def test_json_extractor_handles_fences_and_noise() -> None:
     raw = '```json\n{"intent": "TEACH", "subject": "Quorix", "object": "Amber"}\n``` trailing'
     parsed = _extract_first_json_object(raw)
-    assert parsed == {"intent": "TEACH", "subject": "Quorix", "object": "Amber"}
-    assert _extract_first_json_object("no json here") is None
+    _req(parsed == {"intent": "TEACH", "subject": "Quorix", "object": "Amber"}, f"Unexpected parse: {parsed}")
+    _req(_extract_first_json_object("no json here") is None, "Non-JSON input must return None")
+
+
+def test_resolve_core_root_prefers_lib_parent_over_legacy_u9(tmp_path: Path, monkeypatch: Any) -> None:
+    """`Carbon P2-01`: when `COHERENCE_CORE_LIB` is set, infer `<core_root>` before legacy `U9` root."""
+    fake_u12 = tmp_path / "u12_root"
+    (fake_u12 / "python").mkdir(parents=True)
+    (fake_u12 / "python" / "coherence_u7.py").write_text("# u12", encoding="utf-8")
+    (fake_u12 / "target" / "release").mkdir(parents=True)
+    fake_lib = fake_u12 / "target" / "release" / "libcoherence_ffi.dylib"
+    fake_lib.write_bytes(b"fake")
+
+    fake_u9 = tmp_path / "u9_legacy"
+    (fake_u9 / "python").mkdir(parents=True)
+    (fake_u9 / "python" / "coherence_u7.py").write_text("# u9", encoding="utf-8")
+
+    for k in ("COHERENCE_CORE_ROOT", "COHERENCE_CORE_U12_ROOT", "COHERENCE_CORE_U10_ROOT"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("COHERENCE_CORE_LIB", str(fake_lib))
+    monkeypatch.setenv("COHERENCE_CORE_U9_ROOT", str(fake_u9))
+
+    chosen_root, chosen_lib = _resolve_core_root_and_lib(enable_u10=True)
+    _req(chosen_root.resolve() == fake_u12.resolve(), f"Expected lib parent {fake_u12}, got {chosen_root}")
+    _req(chosen_lib.resolve() == fake_lib.resolve(), f"Expected lib {fake_lib}, got {chosen_lib}")
 
 
 def test_shell_detach_hotswap_and_zero_bit_read_invariance() -> None:
@@ -184,51 +218,73 @@ def test_shell_detach_hotswap_and_zero_bit_read_invariance() -> None:
 
     for edge in ("A -> B", "B -> C", "C -> D"):
         r = sess.step(f"TEACH: {edge}")
-        assert r.verdict.act == "LEARNED"
+        _req(r.verdict.act == "LEARNED", f"Teach failed: {r}")
 
     dig_after_teach = core.state_digest()
 
     swap1 = sess.detach_shell()
-    assert swap1["zero_bit_invariant"] is True
-    assert swap1["state_digest"] == dig_after_teach
+    _req(swap1["zero_bit_invariant"] is True and swap1["state_digest"] == dig_after_teach, "Detach mutated core")
 
     r_unplugged = sess.step("PLAN: A -> D")
-    assert r_unplugged.verdict.act == "PATH"
-    assert r_unplugged.verdict.path == ("A", "B", "C", "D")
-    assert r_unplugged.digest_before == dig_after_teach == r_unplugged.digest_after
+    _req(
+        r_unplugged.verdict.act == "PATH"
+        and r_unplugged.verdict.path == ("A", "B", "C", "D")
+        and r_unplugged.digest_before == dig_after_teach == r_unplugged.digest_after,
+        f"Unplugged plan failed: {r_unplugged}",
+    )
 
     swap2 = sess.swap_shell(shell_b)
-    assert swap2["state_digest"] == dig_after_teach
+    _req(swap2["state_digest"] == dig_after_teach, "Swap mutated core")
 
     r_b = sess.step("ASK: A")
-    assert r_b.verdict.act == "ASSERT" and r_b.verdict.answer == "B"
-    assert "Shell-B" in r_b.response_text
-    assert r_b.digest_after == dig_after_teach
+    _req(
+        r_b.verdict.act == "ASSERT"
+        and r_b.verdict.answer == "B"
+        and "Shell-B" in r_b.response_text
+        and r_b.digest_after == dig_after_teach,
+        f"Shell-B ask failed: {r_b}",
+    )
 
     r_hold = sess.step("ASK: UntaughtMordek")
-    assert r_hold.verdict.act == "HOLD" and r_hold.verdict.held is True
-    assert "abstains" in r_hold.response_text
-    assert r_hold.digest_after == dig_after_teach
+    _req(
+        r_hold.verdict.act == "HOLD"
+        and r_hold.verdict.held is True
+        and "abstains" in r_hold.response_text
+        and r_hold.digest_after == dig_after_teach,
+        f"Untaught HOLD failed: {r_hold}",
+    )
 
     r_cut = sess.step("ASK: A", read_cut_mask=1)
-    assert r_cut.verdict.act == "HOLD" and r_cut.verdict.held is True
-    assert r_cut.digest_after == dig_after_teach
+    _req(
+        r_cut.verdict.act == "HOLD" and r_cut.verdict.held is True and r_cut.digest_after == dig_after_teach,
+        f"Cut HOLD failed: {r_cut}",
+    )
 
     r_multi = sess.step_prose("TEACH: D -> E; PLAN: A -> E")
-    assert len(r_multi.verdicts) == 2
-    assert r_multi.verdicts[0].act == "LEARNED"
-    assert r_multi.verdicts[1].act == "PATH" and r_multi.verdicts[1].path == ("A", "B", "C", "D", "E")
+    _req(
+        len(r_multi.verdicts) == 2
+        and r_multi.verdicts[0].act == "LEARNED"
+        and r_multi.verdicts[1].act == "PATH"
+        and r_multi.verdicts[1].path == ("A", "B", "C", "D", "E"),
+        f"Multi-event prose turn failed: {r_multi}",
+    )
     dig_after_e = core.state_digest()
 
     r_chat = sess.step_prose("Haha thanks, appreciate it!")
-    assert r_chat.intents == () and r_chat.verdicts == ()
-    assert r_chat.digest_before == dig_after_e == r_chat.digest_after
+    _req(
+        r_chat.intents == () and r_chat.verdicts == () and r_chat.digest_before == dig_after_e == r_chat.digest_after,
+        f"Small talk mutated core: {r_chat}",
+    )
 
     r_q_failclosed = sess.step_prose("Wait, what is the capital of Australia?")
-    assert len(r_q_failclosed.verdicts) == 1
-    assert r_q_failclosed.verdicts[0].act == "HOLD" and r_q_failclosed.verdicts[0].held is True
-    assert r_q_failclosed.verdicts[0].detail == "unparsed_question_fail_closed"
-    assert r_q_failclosed.digest_before == dig_after_e == r_q_failclosed.digest_after
+    _req(
+        len(r_q_failclosed.verdicts) == 1
+        and r_q_failclosed.verdicts[0].act == "HOLD"
+        and r_q_failclosed.verdicts[0].held is True
+        and r_q_failclosed.verdicts[0].detail == "unparsed_question_fail_closed"
+        and r_q_failclosed.digest_before == dig_after_e == r_q_failclosed.digest_after,
+        f"Fail-closed question guard failed: {r_q_failclosed}",
+    )
 
 
 def test_u12_compiled_core_bridge_with_archive_and_householder_if_available() -> None:
@@ -246,27 +302,87 @@ def test_u12_compiled_core_bridge_with_archive_and_householder_if_available() ->
         enable_u11=True,
     )
     try:
-        assert core.u11_enabled is True
-        assert core.archive_m == 8
+        _req(core.u11_enabled is True and core.archive_m == 8, "U12 archive_m config mismatch")
         sess = DetachableLivingMindSession(core, _DummyStatelessShell("Shell-A"))
         sess.step("TEACH: Quorix -> Amber")
         sess.step("TEACH: N1 -> N2")
         sess.step("TEACH: N2 -> N3")
 
         meta0, _, _, _ = core.inspect_archive_page(0)
-        assert int(meta0.hot) == 1 and int(meta0.retired) == 0
+        _req(int(meta0.hot) == 1 and int(meta0.retired) == 0, f"Unexpected page 0 metadata: {meta0}")
 
-        # Full det(Q) = -1 Householder reflection save/wake parity!
         dig_pre = core.state_digest()
         d_before, d_after, blob_len = core.reflect_checkpoint_roundtrip(reflect_mode=2, decode_mode=3)
-        assert d_before == dig_pre
-        assert blob_len > 0
+        _req(d_before == dig_pre and blob_len > 0 and bool(d_after), "Householder reflection roundtrip failed")
 
         sess.detach_shell()
         sess.swap_shell(_DummyStatelessShell("Shell-B"))
-        assert sess.step("ASK: Quorix", allow_writes=False).verdict.answer == "Amber"
-        assert sess.step("ASK: Quorix", read_cut_mask=core.cut_full_living, allow_writes=False).verdict.held is True
-        assert sess.step("ASK: NeverTaughtEntity", allow_writes=False).verdict.held is True
+        _req(sess.step("ASK: Quorix", allow_writes=False).verdict.answer == "Amber", "Post-wake ASK failed")
+        _req(
+            sess.step("ASK: Quorix", read_cut_mask=core.cut_full_living, allow_writes=False).verdict.held is True,
+            "Full living cut did not force HOLD",
+        )
+        _req(
+            sess.step("ASK: NeverTaughtEntity", allow_writes=False).verdict.held is True,
+            "Unknown entity did not force HOLD",
+        )
+    finally:
+        core.close()
+
+
+def test_u12_real_admitted_vectors_overcomplete_site_ge_dim_if_available() -> None:
+    """`Astra P1-04`: `PurePhysicsU12Bridge(dim=32, v_cap=48, archive_m=8)` handles `34` real non-one-hot
+    admitted vectors (`site >= dim`) across `teach_fact`, `ask_fact`, and `plan_path` with ZERO `IndexError`!"""
+    if not (os.environ.get("COHERENCE_CORE_LIB") or os.environ.get("COHERENCE_CORE_ROOT")):
+        pytest.skip("COHERENCE_CORE_LIB / COHERENCE_CORE_ROOT not set")
+
+    dim = 32
+    n_syms = 34  # Strictly exceeds dim=32 -> exercises site_idx=32 and site_idx=33!
+    # Deterministic non-one-hot unit vectors in R^32 (well-separated pseudo-random unit directions)
+    vecs: list[list[float]] = []
+    for i in range(n_syms):
+        raw = [math.sin((i + 1) * (j + 1) * 0.731 + 0.19 * (i + 3)) for j in range(dim)]
+        nrm = math.sqrt(sum(x * x for x in raw))
+        vecs.append([x / nrm for x in raw])
+
+    core = PurePhysicsU12Bridge(
+        dim=dim,
+        v_cap=48,
+        sink_cap=4,
+        cold_cap=40,
+        archive_m=8,
+        reserved_revision_slots=2,
+        hold_margin=0.02,
+        enable_u11=True,
+    )
+    try:
+        for i in range(n_syms):
+            s_idx = core.admit_symbol(f"sym_{i:02d}", vector=vecs[i])
+            _req(s_idx == i, f"Unexpected site_idx {s_idx} for sym_{i:02d}")
+            _req(
+                max(abs(a - b) for a, b in zip(core._site_vector(s_idx), vecs[i])) < 1e-12,
+                f"Stored admitted vector corrupted for sym_{i:02d}",
+            )
+
+        # Teach chain crossing `site >= dim` (`sym_30 -> sym_32 -> sym_33`) using real admitted vectors!
+        v_t1 = core.teach_fact("sym_30", "sym_32", repeats=4)
+        v_t2 = core.teach_fact("sym_32", "sym_33", repeats=4)
+        _req(v_t1.act == "LEARNED" and v_t2.act == "LEARNED", "teach_fact failed at site >= dim")
+
+        v_ctx = core.set_context("sym_33")
+        _req(v_ctx.act == "CONTEXT_SET", "set_context failed at site >= dim")
+
+        v_ask = core.ask_fact("sym_32")
+        _req(
+            v_ask.act == "ASSERT" and v_ask.answer == "sym_33",
+            f"ask_fact failed on real non-one-hot site>=dim (sym_32 -> sym_33): {v_ask}",
+        )
+
+        v_plan = core.plan_path("sym_30", "sym_33")
+        _req(
+            v_plan.act == "PATH" and v_plan.path == ("sym_30", "sym_32", "sym_33"),
+            f"plan_path failed on real non-one-hot site>=dim: {v_plan}",
+        )
     finally:
         core.close()
 
@@ -280,6 +396,6 @@ def test_u9_compiled_core_bridge_if_available() -> None:
     try:
         sess = DetachableLivingMindSession(core, _DummyStatelessShell("Shell-A"))
         sess.step("TEACH: Quorix -> Amber")
-        assert sess.step("ASK: Quorix", allow_writes=False).verdict.answer == "Amber"
+        _req(sess.step("ASK: Quorix", allow_writes=False).verdict.answer == "Amber", "U9 ASK failed")
     finally:
         core.close()

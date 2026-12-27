@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import re
 from typing import Any, Mapping, Sequence
 
 import torch
@@ -78,9 +79,11 @@ def _match_emitted_symbol(
     """Match an admitted vocabulary symbol strictly from the LLM's own generated answer line.
 
     Inspects ONLY the first generated line (ignoring any base-model follow-up `Question:`
-    continuation). When a model answers in a full sentence echoing the question subject
-    (e.g. `"compile_manifest routes to: sha256_digest."`), prefers emitted vocabulary symbols
-    other than `exclude_cue` before falling back to `exclude_cue`. NEVER reads
+    continuation) and requires strict identifier/token boundaries (`(?<![A-Za-z0-9_])...(?![A-Za-z0-9_])`)
+    so superstrings such as `metrics_exporter` NEVER falsely match `metrics_export`
+    (`Astra P2-01` + `Carbon P2-04`). When a model answers in a full sentence echoing the
+    question subject (e.g. `"compile_manifest routes to: sha256_digest."`), prefers emitted
+    vocabulary symbols other than `exclude_cue` before falling back to `exclude_cue`. NEVER reads
     `packet.candidate_symbols`.
     """
     first_line = generated_text.strip().splitlines()[0].strip() if generated_text.strip() else ""
@@ -91,7 +94,8 @@ def _match_emitted_symbol(
     ordered = sorted(sym_to_id.items(), key=lambda kv: (-len(kv[0]), kv[0]))
     cue_fallback: tuple[int, str] | None = None
     for tok, sid in ordered:
-        if tok in low:
+        pat = rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])"
+        if re.search(pat, low):
             if cue_low is not None and tok == cue_low:
                 if cue_fallback is None:
                     cue_fallback = (int(sid), str(tok))
@@ -122,6 +126,7 @@ class MouthBPlugin:
         field_norm_tol: float = 1e-10,
         zero_field_behavior: str = "hold",
         score_candidates: Sequence[str] | None = None,
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None = None,
     ) -> None:
         if steering_mode not in VALID_STEERING_MODES:
             raise ValueError(
@@ -141,6 +146,7 @@ class MouthBPlugin:
         self.field_norm_tol = float(field_norm_tol)
         self.zero_field_behavior = str(zero_field_behavior)
         self.score_candidates = tuple(str(c) for c in score_candidates) if score_candidates else None
+        self.admission_site_to_symbol = admission_site_to_symbol
         self._render_count: int = 0
         self._prompt_token_history: list[int] = []
 
@@ -177,6 +183,11 @@ class MouthBPlugin:
         context = getattr(packet, "context", None)
         question = _extract_prompt_question(context)
         cue_name = str(context.get("cue_name")) if isinstance(context, Mapping) and context.get("cue_name") else None
+        eff_adm_map = (
+            context.get("admission_site_to_symbol")
+            if isinstance(context, Mapping) and context.get("admission_site_to_symbol") is not None
+            else self.admission_site_to_symbol
+        )
 
         # 1. Strict silent HOLD gate (`Astra P1-06` Defect 1) — ZERO injection, ZERO generation!
         if held_pkt:
@@ -255,6 +266,7 @@ class MouthBPlugin:
             question,
             gated_field if has_vec else None,
             site_support=site_support if (not has_vec) else None,
+            admission_site_to_symbol=eff_adm_map if (not has_vec) else None,
             held=False,
             steering_mode=self.steering_mode,
             strict_silent_hold=True,

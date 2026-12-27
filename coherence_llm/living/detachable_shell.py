@@ -251,16 +251,19 @@ def _resolve_core_root_and_lib(
         "COHERENCE_CORE_ROOT",
         "COHERENCE_CORE_U12_ROOT",
         *(("COHERENCE_CORE_U10_ROOT",) if enable_u10 else ()),
-        "COHERENCE_CORE_U9_ROOT",
     ):
         val = os.environ.get(env_key)
         if val:
             root_candidates.append(Path(val))
+    # `Carbon P2-01`: when COHERENCE_CORE_LIB is set (especially with enable_u10=True),
+    # infer <core_root> from resolved_lib's parent BEFORE falling back to legacy U9 root!
     if resolved_lib is not None:
-        # Standard layout: <core_root>/target/release/libcoherence_ffi.{dylib,so}
         parent = resolved_lib.resolve().parent
         if parent.name == "release" and parent.parent.name == "target":
             root_candidates.append(parent.parent.parent)
+    u9_val = os.environ.get("COHERENCE_CORE_U9_ROOT")
+    if u9_val:
+        root_candidates.append(Path(u9_val))
     sibling = Path(__file__).resolve().parents[3] / "coherence-core"
     root_candidates.append(sibling)
 
@@ -546,15 +549,28 @@ class PurePhysicsU9Bridge:
         return float(self._org.free_capital())
 
     def _basis(self, site_idx: int) -> list[float]:
-        v = [0.0] * self._dim
-        v[site_idx] = 1.0
-        return v
+        if site_idx in self._site_vectors:
+            return list(self._site_vectors[site_idx])
+        if 0 <= site_idx < self._dim:
+            v = [0.0] * self._dim
+            v[site_idx] = 1.0
+            return v
+        raise KeyError(
+            f"No admitted site vector stored for site_idx={site_idx} (dim={self._dim}); "
+            "admit with explicit vector first."
+        )
+
+    def _site_vector(self, site_idx: int) -> list[float]:
+        """Return the real stored admitted vector for `site_idx` (supports `site_idx >= dim`, `P1-04`)."""
+        if site_idx in self._site_vectors:
+            return list(self._site_vectors[site_idx])
+        return self._basis(site_idx)
 
     def state_digest(self) -> str:
         return str(self._org.state_digest())
 
     def admit_symbol(self, label: str, *, vector: Sequence[float] | None = None) -> int:
-        """Admit a symbol into compiled core's site manifold if not already present."""
+        """Admit a symbol into compiled core's site manifold using its real vector (or orthogonal basis)."""
         key = _norm_label(label)
         if key in self._label_to_site:
             return self._label_to_site[key]
@@ -569,7 +585,8 @@ class PurePhysicsU9Bridge:
         else:
             if next_idx >= self._dim:
                 raise RuntimeError(f"Orthogonal basis exhausted ({self._dim}); supply explicit vector.")
-            vec = self._basis(next_idx)
+            vec = [0.0] * self._dim
+            vec[next_idx] = 1.0
         site_idx = self._org.admit_site(sym_id, vec)
         self._label_to_site[key] = site_idx
         self._site_to_display[site_idx] = label.strip()
@@ -599,18 +616,28 @@ class PurePhysicsU9Bridge:
             self._org.add_edge(edge_key[0], edge_key[1], self._initial_edge_k_grid)
             self._opened_edges.add(edge_key)
 
-    def teach_fact(self, subject: str, obj: str, *, repeats: int = 3) -> CoreVerdict:
-        """Teach a lived directional observation `(subject -> obj)` into compiled U9 physics."""
-        i = self.admit_symbol(subject)
-        j = self.admit_symbol(obj)
+    def teach_fact(
+        self,
+        subject: str,
+        obj: str,
+        *,
+        repeats: int = 3,
+        subject_vector: Sequence[float] | None = None,
+        obj_vector: Sequence[float] | None = None,
+    ) -> CoreVerdict:
+        """Teach a lived directional observation `(subject -> obj)` using real admitted site vectors (`P1-04`)."""
+        i = self.admit_symbol(subject, vector=subject_vector)
+        j = self.admit_symbol(obj, vector=obj_vector)
         self._ensure_edge(i, j)
+        vec_i = self._site_vector(i)
+        vec_j = self._site_vector(j)
         last_margin = 0.0
         for _ in range(max(1, int(repeats))):
             step_out, _ = self._org.step_observe(
                 lifetime=self._lifetime,
                 leaf_id=self._leaf_id,
-                key=self._basis(i),
-                val=self._basis(j),
+                key=vec_i,
+                val=vec_j,
             )
             self._leaf_id += 1
             last_margin = float(step_out.margin)
@@ -625,14 +652,15 @@ class PurePhysicsU9Bridge:
             detail=f"observed {self._site_to_display[i]} -> {self._site_to_display[j]} ({repeats}x)",
         )
 
-    def set_context(self, situation: str) -> CoreVerdict:
-        """Observe a situation marker in U9's episodic stream for context-dependent disambiguation."""
-        s = self.admit_symbol(situation)
+    def set_context(self, situation: str, *, vector: Sequence[float] | None = None) -> CoreVerdict:
+        """Observe a situation marker in compiled core's episodic stream using its real admitted vector."""
+        s = self.admit_symbol(situation, vector=vector)
+        vec_s = self._site_vector(s)
         step_out, _ = self._org.step_observe(
             lifetime=self._lifetime,
             leaf_id=self._leaf_id,
-            key=self._basis(s),
-            val=self._basis(s),
+            key=vec_s,
+            val=vec_s,
         )
         self._leaf_id += 1
         return CoreVerdict(
@@ -647,7 +675,7 @@ class PurePhysicsU9Bridge:
         )
 
     def ask_fact(self, subject: str, *, read_cut_mask: int = 0) -> CoreVerdict:
-        """Read-only 0-bit digest-invariant recall from compiled U9 (`step_predict_cut`)."""
+        """Read-only 0-bit digest-invariant recall from compiled core (`step_predict_cut`) using real admitted vectors."""
         dig = self.state_digest()
         site_idx = self._lookup_site(subject)
         if site_idx is None:
@@ -663,7 +691,7 @@ class PurePhysicsU9Bridge:
                 detail="unadmitted_subject",
             )
         held, action_sym, margin, _ = self._org.step_predict_cut(
-            self._basis(site_idx), read_cut_mask=int(read_cut_mask)
+            self._site_vector(site_idx), read_cut_mask=int(read_cut_mask)
         )
         if held or action_sym not in self._symbol_to_display:
             return CoreVerdict(
@@ -690,7 +718,7 @@ class PurePhysicsU9Bridge:
         )
 
     def plan_path(self, start: str, goal: str, *, read_cut_mask: int = 0) -> CoreVerdict:
-        """Read-only 0-bit digest-invariant multi-hop wave planning via compiled `cc_u7_look_ahead`."""
+        """Read-only 0-bit digest-invariant multi-hop wave planning (`cc_u7_look_ahead`) using real admitted vectors."""
         dig = self.state_digest()
         s_idx = self._lookup_site(start)
         g_idx = self._lookup_site(goal)
@@ -708,7 +736,7 @@ class PurePhysicsU9Bridge:
                 detail="unadmitted_endpoint",
             )
         ahead, way = self._org.look_ahead(
-            self._basis(s_idx), self._basis(g_idx), read_cut_mask=int(read_cut_mask)
+            self._site_vector(s_idx), self._site_vector(g_idx), read_cut_mask=int(read_cut_mask)
         )
         if not ahead.found or ahead.held or not ahead.there or not way:
             return CoreVerdict(

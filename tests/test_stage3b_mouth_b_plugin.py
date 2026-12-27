@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, Qwen2Config, Qwen2ForCau
 from coherence_llm.living.detachable_shell import (
     HAS_PYTHON_CLR_LOOP as SHELL_HAS_CLR,
     SINGLE_OWNER_PLASTICITY_CORE as SHELL_SINGLE_OWNER,
+    PurePhysicsU12Bridge,
     _householder_reflection_matrix,
 )
 from coherence_llm.living.geometric_coupler import (
@@ -253,7 +255,9 @@ def test_apache2_license_firewall_single_owner_no_clr_and_zero_path_leaks() -> N
     _req(classify_compiled_page_visibility(_Meta(hot=0, retired=1)) == VISIBILITY_RETIRED, "RETIRED classification failed")
     _req(classify_compiled_page_visibility(_Meta(hot=1, retired=1)) == VISIBILITY_RETIRED, "RETIRED precedence failed")
 
+    # Offline isolated metadata-only mode (unbound)
     fc = LivingReadWriteFoldCore(lineage="lin_alpha")
+    _req(not fc.is_native_bound, "Unbound mirror should report is_native_bound=False")
     p0 = fc.ingest_page("a -> b", session=1)
     p1 = fc.ingest_page("b -> c", session=1)
     p_sc = fc.write_consolidation("a -> c", session=1, source_pages=(p0, p1), certainty=0.9)
@@ -262,6 +266,83 @@ def test_apache2_license_firewall_single_owner_no_clr_and_zero_path_leaks() -> N
     _req(fc.pages[p0].key == ArchivePageKey("lin_alpha", p0), "ArchivePageKey mismatch")
     fc.cool_superseded_and_dependents({p1}, session=2, retire_roots=True)
     _req(fc.visibility_counts() == {VISIBILITY_HOT: 0, VISIBILITY_COLD_AUDIT: 2, VISIBILITY_RETIRED: 1}, f"Bad counts: {fc.visibility_counts()}")
+
+    # `Astra P1-03`: Live native-bound single-owner archive check (when compiled U12 is available):
+    # mirror counts MUST equal native U12 after consolidate + patch AND fail closed on local mutations!
+    if os.environ.get("COHERENCE_CORE_LIB") or os.environ.get("COHERENCE_CORE_ROOT"):
+        dim = 8
+        bridge = PurePhysicsU12Bridge(
+            dim=dim, v_cap=16, sink_cap=4, cold_cap=16, archive_m=8, reserved_revision_slots=2, enable_u11=True
+        )
+        try:
+            for nm in ("alpha", "beta", "gamma", "delta", "eps", "zeta"):
+                bridge.admit_symbol(nm)
+            bridge.teach_fact("alpha", "beta", repeats=1)
+            bridge.teach_fact("beta", "gamma", repeats=1)
+            bridge.teach_fact("delta", "eps", repeats=1)
+
+            native_mirror = LivingReadWriteFoldCore(lineage="u12_live", core_org=bridge)
+            _req(native_mirror.is_native_bound, "Native mirror must be bound")
+            c0 = native_mirror.sync_visibility_from_core(bridge)
+            _req(native_mirror.visibility_counts() == c0 and c0[VISIBILITY_HOT] == 3, f"Initial sync mismatch: {c0}")
+
+            # Transient glare window for consolidation (7 zeros + query)
+            v_a = bridge._site_vector(0)
+            zeros = [0.0] * dim
+            pulse = [zeros] * 7 + [v_a]
+            _, c1 = native_mirror.consolidate_via_core(pulse, [[0, 1], [2]], text="sc:alpha->gamma", session=1)
+            _req(
+                native_mirror.visibility_counts() == c1
+                and c1[VISIBILITY_COLD_AUDIT] > 0
+                and c1[VISIBILITY_HOT] > 0,
+                f"Post-consolidate native==mirror parity failed: {c1} vs {native_mirror.visibility_counts()}",
+            )
+
+            nxt_pid = int(bridge._org.fold_counts().total)
+            v_b = bridge._site_vector(1)
+            v_z = bridge._site_vector(5)
+            _, c2 = native_mirror.patch_via_core(
+                pulse,
+                [[0, nxt_pid], [nxt_pid]],
+                old_page=3,
+                bad_page=1,
+                key_vec=v_b,
+                val_vec=v_z,
+                revision_text="rev:beta->zeta",
+                shortcut_text="sc:alpha->zeta",
+                session=2,
+            )
+            _req(
+                native_mirror.visibility_counts() == c2
+                and c2[VISIBILITY_RETIRED] >= 1
+                and c2[VISIBILITY_COLD_AUDIT] >= 1
+                and c2[VISIBILITY_HOT] >= 1,
+                f"Post-patch native==mirror parity failed: {c2} vs {native_mirror.visibility_counts()}",
+            )
+
+            # Local Python tier mutations MUST fail closed (`RuntimeError`) so mirror NEVER diverges!
+            _expect_raises(RuntimeError, lambda: native_mirror.wake_pages([1]), "Native-bound wake_pages must fail closed")
+            _expect_raises(
+                RuntimeError,
+                lambda: native_mirror.cool_superseded_and_dependents({0}, session=3),
+                "Native-bound cool_superseded_and_dependents must fail closed",
+            )
+            _expect_raises(
+                RuntimeError,
+                lambda: native_mirror.write_consolidation("bad", session=3, source_pages=(0,), certainty=0.9),
+                "Native-bound write_consolidation must fail closed",
+            )
+            _expect_raises(
+                RuntimeError,
+                lambda: native_mirror.patch_consolidation(0, 1, "bad", session=3, certainty=0.9),
+                "Native-bound patch_consolidation must fail closed",
+            )
+            _req(
+                native_mirror.visibility_counts() == c2,
+                "Failed-closed calls must leave native==mirror counts 100% unchanged!",
+            )
+        finally:
+            bridge.close()
 
 
 def test_rank_checked_site_bridge_defect2_train_only_zero_field_and_det_minus_1_reflection() -> None:
@@ -372,6 +453,23 @@ def test_rank_checked_site_bridge_defect2_train_only_zero_field_and_det_minus_1_
     _req(float((br1.M_sense_pinv - (Q @ m_sense_before)).abs().max().item()) < 1e-12, "M_sense_pinv != Q M_sense_pinv")
     expected_m_early = torch.einsum("tdc,kc->tdk", m_early_before, Q)  # M_early @ Q^T
     _req(float((br1.M_early - expected_m_early).abs().max().item()) < 1e-12, "M_early != M_early @ Q^T")  # type: ignore[operator]
+
+    # `Astra P1-01` partial-split shuffled derangement: MUST be exact bijection of len(train_indices)
+    # with zero fixed points, and wrong-length permutations MUST fail closed (never modulo-fold)!
+    perm_tr = br1.train_shuffle_permutation(seed=3101)
+    _req(
+        len(perm_tr) == len(train_idx)
+        and len(set(perm_tr)) == len(train_idx)
+        and all(perm_tr[i] != i for i in range(len(train_idx))),
+        f"Invalid train-population derangement: {perm_tr}",
+    )
+    shuf_blk = br1.project_early_hidden(z_rot, block_permutation=perm_tr)
+    _req(shuf_blk is not None and shuf_blk.shape == (4, llm_dim), "Partial-split shuffled early projection failed")
+    _expect_raises(
+        ValueError,
+        lambda: br1.project_early_hidden(z_rot, block_permutation=list(range(n_sites))),
+        "Full-vocab permutation on partial split must fail closed instead of modulo-folding!",
+    )
 
 
 def test_architecture_agnostic_layer_discovery() -> None:
@@ -571,9 +669,16 @@ def test_defect1_defect3_padding_5way_ablation_and_tiny_llama_qwen_swap_determin
     w_q_post = c_qwen.projector.forward_site_weights(z_rot)  # type: ignore[union-attr]
     _req(float((w_q_pre - w_q_post).abs().max().item()) < 1e-12, "Qwen reflected swap weights drifted!")
 
-    # 5. Honest answer-line symbol extraction (excludes echoed cue subject when target symbol appears,
-    #    ignores second-line follow-up continuations, falls back to cue only if no other symbol emitted)
-    s2i = {"compile_manifest": 10, "sha256_digest": 11, "parse_request": 12, "ed25519_signer_v2": 13}
+    # 5. Honest answer-line symbol extraction (`Astra P2-01` + `Carbon P2-04`):
+    #    - Strict identifier boundaries (so `metrics_exporter` NEVER falsely matches `metrics_export`!)
+    #    - Excludes echoed cue subject when target symbol appears, ignores second-line follow-ups
+    s2i = {
+        "compile_manifest": 10,
+        "sha256_digest": 11,
+        "parse_request": 12,
+        "ed25519_signer_v2": 13,
+        "metrics_export": 14,
+    }
     sid1, tok1 = _match_emitted_symbol(
         "compile_manifest routes to the authoritative target: sha256_digest.\nQuestion: What does parse_request route to?",
         s2i,
@@ -586,3 +691,102 @@ def test_defect1_defect3_padding_5way_ablation_and_tiny_llama_qwen_swap_determin
         exclude_cue="compile_manifest",
     )
     _req(sid2 == 10 and tok2 == "compile_manifest", f"First-line isolation failed: {(sid2, tok2)}")
+    _req(
+        _match_emitted_symbol("metrics_exporter", s2i) == (None, None),
+        "Superstring 'metrics_exporter' falsely matched 'metrics_export' (`Astra P2-01` / `Carbon P2-04`)!",
+    )
+    _req(
+        _match_emitted_symbol("The target is metrics_export.", s2i) == (14, "metrics_export"),
+        "Punctuation-bounded exact match failed for 'metrics_export.'",
+    )
+
+    # 6. `Astra P1-01`: True disjoint split exclusion in ContinuousGeometricCoupler (KV bank + operators + shuffle!)
+    c_disjoint = ContinuousGeometricCoupler(
+        model=llama, tokenizer=tok, device="cpu", dtype=torch.float32, slot_len=6, slot_pad_token="\n", early_layer_idx=1
+    )
+    c_disjoint.align_to_core(
+        id_to_sym, core_dim=dim, site_basis_vectors=site_vecs, train_site_ids=[100, 101, 102, 103]
+    )
+    _req(
+        c_disjoint.kv_bank_size == 4
+        and len(c_disjoint.labels) == 4
+        and c_disjoint.excluded_site_ids == (104, 105)
+        and len(c_disjoint.shuffle_permutation) == 4
+        and len(set(c_disjoint.shuffle_permutation)) == 4
+        and all(c_disjoint.shuffle_permutation[i] != i for i in range(4)),
+        f"Disjoint split failed to exclude non-training entries from KV bank/shuffle: size={c_disjoint.kv_bank_size}, excl={c_disjoint.excluded_site_ids}, perm={c_disjoint.shuffle_permutation}",
+    )
+
+    # 7. `Astra P1-02`: Native admission-order `hops == 0` `site_support` WITH internal role sites filtered!
+    #    8 native sites = 2 high-scoring internal role sites (0, 1 -> None) + 6 reversed-order content sites (2..7)
+    adm_map = {0: None, 1: None, 2: 105, 3: 104, 4: 103, 5: 102, 6: 101, 7: 100}
+    sup_8 = (9.9, 8.8, 0.01, 0.02, 0.03, 0.04, 0.05, 0.92)  # Role sites highest, true content peak = sym 100!
+    pkt_adm_h0 = _DuckReadoutPacket(
+        gated_field=(),
+        wavefront_vector=(),
+        bell_norms=(0.0, 0.0, 0.0),
+        held=False,
+        mirror_winner=7,
+        mirror_margin=90,
+        site_support=sup_8,
+        context=ctx,
+    )
+    # Without admission_site_to_symbol, mismatched length (8 != 6) MUST fail closed
+    p_unmapped = MouthBPlugin(c_nl, id_to_sym, steering_mode="kv_only", max_new_tokens=4)
+    _expect_raises(ValueError, lambda: p_unmapped.render(pkt_adm_h0), "Unmapped 8-entry site_support must fail closed")
+
+    # With admission_site_to_symbol, role sites (0, 1) are filtered and sym 100 (`ed25519_signer_v2`) wins cleanly!
+    p_mapped = MouthBPlugin(c_nl, id_to_sym, steering_mode="kv_only", max_new_tokens=4, admission_site_to_symbol=adm_map)
+    u_adm = p_mapped.render(pkt_adm_h0)
+    _req(
+        (not u_adm.held)
+        and u_adm.readout_source == "hops_0_site_support"
+        and max(u_adm.active_weights, key=u_adm.active_weights.get) == "ed25519_signer_v2",  # type: ignore[arg-type]
+        f"Admission-mapped hops==0 failed to filter role sites / peak at ed25519_signer_v2: {u_adm}",
+    )
+    # Native held=True on hops==0 stays strictly silent
+    pkt_adm_hold = _DuckReadoutPacket(
+        gated_field=(),
+        wavefront_vector=(),
+        bell_norms=(0.0, 0.0, 0.0),
+        held=True,
+        mirror_winner=None,
+        mirror_margin=0,
+        site_support=sup_8,
+        context=ctx,
+    )
+    u_adm_h = p_mapped.render(pkt_adm_hold)
+    _req(
+        u_adm_h.held and u_adm_h.text == "" and (not u_adm_h.injected_kv) and u_adm_h.prompt_tokens == 0,
+        f"Native hops==0 held=True did not stay silent: {u_adm_h}",
+    )
+
+    # 8. `Astra P2-02`: Direct coupler strict_silent_hold=True enforces 0-token silence EVEN under steering_mode='neither'!
+    r_n_hold = c_nl.generate_from_living_field(
+        "What target does parse_request route to?",
+        z_target,
+        held=True,
+        steering_mode="neither",
+        strict_silent_hold=True,
+        max_new_tokens=4,
+    )
+    _req(
+        r_n_hold.held
+        and r_n_hold.response_text == ""
+        and r_n_hold.prompt_tokens == 0
+        and (not r_n_hold.injected_early)
+        and (not r_n_hold.injected_kv),
+        f"Direct coupler steering_mode='neither' violated silent HOLD (`Astra P2-02`): {r_n_hold}",
+    )
+    r_n_zero = c_nl.generate_from_living_field(
+        "What target does parse_request route to?",
+        [0.0] * dim,
+        held=False,
+        steering_mode="neither",
+        strict_silent_hold=True,
+        max_new_tokens=4,
+    )
+    _req(
+        r_n_zero.held and r_n_zero.response_text == "" and r_n_zero.prompt_tokens == 0,
+        f"Direct coupler steering_mode='neither' violated zero-field silence (`Astra P2-02`): {r_n_zero}",
+    )

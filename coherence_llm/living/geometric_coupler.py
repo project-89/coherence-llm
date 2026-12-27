@@ -355,6 +355,7 @@ class AnalyticalSubspaceProjector:
         self.h_early_mean: torch.Tensor | None = None  # (slot_len, d_llm)
         self.M_early: torch.Tensor | None = None  # (slot_len, d_llm, core_dim)
         self._early_blocks_train: torch.Tensor | None = None  # (n_train, slot_len, d_llm)
+        self._early_pinv_t: torch.Tensor | None = None  # (core_dim, n_train), cached (`Carbon P2-03`)
         self._early_ridge: float = 1e-3
 
         self._rebuild_operators()
@@ -395,9 +396,14 @@ class AnalyticalSubspaceProjector:
         h_ec = self._early_blocks_train - h_mean.unsqueeze(0)  # (n_train, slot_len, d_llm)
         # M_early[t, d_llm, core_dim] = sum_n h_ec[n, t, d_llm] * pinv_t[core_dim, n]
         m_early = torch.einsum("ntd,cn->tdc", h_ec, pinv_t)
+        self._early_pinv_t = pinv_t
         self.h_early_mean = h_mean
         self.M_early = m_early
         self.early_slot_len = int(h_mean.shape[0])
+
+    def train_shuffle_permutation(self, *, seed: int = 3101) -> tuple[int, ...]:
+        """Generate an exact derangement directly over the training anchor population `len(train_indices)` (`P1-01`)."""
+        return deterministic_derangement(len(self.train_indices), seed=seed)
 
     def fit_early_injection_operator(
         self,
@@ -491,17 +497,20 @@ class AnalyticalSubspaceProjector:
         z_eff = (z / nrm) if normalize_z else z
         if block_permutation is None:
             return self.h_early_mean + torch.einsum("tdc,c->td", self.M_early, z_eff)
-        # Fit matched derangement-permuted operator strictly over train blocks
+        # `P1-01` + `Carbon P2-03`: require exact bijection over training population `n_tr` (NEVER modulo-fold!)
         n_tr = int(self._early_blocks_train.shape[0])
-        perm_idx = [int(block_permutation[i]) % n_tr for i in range(n_tr)]
+        perm_idx = [int(x) for x in block_permutation]
+        if len(perm_idx) != n_tr or set(perm_idx) != set(range(n_tr)):
+            raise ValueError(
+                f"block_permutation must be a bijection of range({n_tr}), "
+                f"got len={len(perm_idx)} with {len(set(perm_idx))} distinct entries."
+            )
+        if self._early_pinv_t is None:
+            raise RuntimeError("Cached early pseudoinverse missing; refit early injection operator.")
         blocks_shuf = self._early_blocks_train[perm_idx]
-        tr = list(self.train_indices)
-        E_tr = self.E_unit[:, tr]
-        gram_d = E_tr @ E_tr.T + self._early_ridge * torch.eye(self.core_dim, dtype=torch.float64)
-        pinv_t = torch.linalg.solve(gram_d, E_tr)
         h_mean = blocks_shuf.mean(dim=0)
         h_ec = blocks_shuf - h_mean.unsqueeze(0)
-        m_shuf = torch.einsum("ntd,cn->tdc", h_ec, pinv_t)
+        m_shuf = torch.einsum("ntd,cn->tdc", h_ec, self._early_pinv_t)
         return h_mean + torch.einsum("tdc,c->td", m_shuf, z_eff)
 
     def sense_hidden_sequence(
@@ -824,12 +833,15 @@ class ContinuousGeometricCoupler:
 
         self._core_dim: int = 0
         self._site_indices: list[int] = []
+        self._site_id_to_pos: dict[int, int] = {}
         self._labels: list[str] = []
         self._slot_k_list: list[list[torch.Tensor]] = []
         self._slot_v_list: list[list[torch.Tensor]] = []
         self._early_blocks: list[torch.Tensor] = []
         self._projector: AnalyticalSubspaceProjector | None = None
         self._shuffle_perm: tuple[int, ...] = ()
+        self._admission_site_to_symbol: dict[int, int | None] | None = None
+        self._excluded_site_ids: tuple[int, ...] = ()
 
     @property
     def projector(self) -> AnalyticalSubspaceProjector | None:
@@ -850,6 +862,34 @@ class ContinuousGeometricCoupler:
     @property
     def shuffle_permutation(self) -> tuple[int, ...]:
         return self._shuffle_perm
+
+    @property
+    def kv_bank_size(self) -> int:
+        return len(self._slot_k_list)
+
+    @property
+    def excluded_site_ids(self) -> tuple[int, ...]:
+        return self._excluded_site_ids
+
+    def set_admission_site_map(
+        self,
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None,
+    ) -> None:
+        """Configure native admission-index -> symbol_id mapping for `hops == 0` `site_support` (`P1-02`).
+
+        Internal role sites map to `None` and are cleanly filtered out before alignment lookup.
+        """
+        if admission_site_to_symbol is None:
+            self._admission_site_to_symbol = None
+            return
+        if isinstance(admission_site_to_symbol, Mapping):
+            self._admission_site_to_symbol = {
+                int(k): (None if v is None else int(v)) for k, v in admission_site_to_symbol.items()
+            }
+        else:
+            self._admission_site_to_symbol = {
+                idx: (None if v is None else int(v)) for idx, v in enumerate(admission_site_to_symbol)
+            }
 
     def _encode_concept_slot_ids(self, label: str) -> tuple[list[int], int]:
         c_ids = list(self.tokenizer.encode(" " + label.strip(), add_special_tokens=False))[: self.slot_len]
@@ -910,6 +950,7 @@ class ContinuousGeometricCoupler:
         core_dim: int | None = None,
         site_basis_vectors: Mapping[int, Sequence[float]] | None = None,
         train_site_ids: Sequence[int] | None = None,
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None = None,
         ridge: float = 1e-2,
         ridge_early: float = 1e-3,
         shuffle_seed: int = 3101,
@@ -917,12 +958,24 @@ class ContinuousGeometricCoupler:
         """Measure natural frozen-LLM concept geometry once per admitted core site (ZERO training).
 
         Supports arbitrary `core_dim` (inferred directly from `site_basis_vectors` when omitted!),
-        arbitrary integer `site_indices` (including `site_id >= core_dim`), and strict train-only
-        subspace fitting via `train_site_ids`.
+        arbitrary integer `site_indices` (including `site_id >= core_dim`), explicit
+        `admission_site_to_symbol` for native `U12` `hops == 0` reads (`P1-02`), and true
+        disjoint split exclusion via `train_site_ids` (`P1-01` — non-training symbols are
+        strictly excluded from BOTH operators AND the KV bank / forward site weights!).
         """
-        ordered = sorted(site_to_label.items(), key=lambda kv: int(kv[0]))
-        if not ordered:
+        ordered_all = sorted(site_to_label.items(), key=lambda kv: int(kv[0]))
+        if not ordered_all:
             raise ValueError("site_to_label must be non-empty.")
+
+        if train_site_ids is not None:
+            train_set = {int(sid) for sid in train_site_ids}
+            ordered = [(int(s), str(lbl)) for s, lbl in ordered_all if int(s) in train_set]
+            excluded = tuple(int(s) for s, _ in ordered_all if int(s) not in train_set)
+            if not ordered:
+                raise ValueError("train_site_ids had zero overlap with admitted site_to_label keys.")
+        else:
+            ordered = [(int(s), str(lbl)) for s, lbl in ordered_all]
+            excluded = ()
 
         if site_basis_vectors is not None:
             first_sid = int(ordered[0][0])
@@ -941,16 +994,19 @@ class ContinuousGeometricCoupler:
 
         self._core_dim = eff_dim
         self._site_indices = []
+        self._site_id_to_pos = {}
         self._labels = []
         self._slot_k_list = []
         self._slot_v_list = []
         self._early_blocks = []
+        self._excluded_site_ids = excluded
         hidden_cols: list[torch.Tensor] = []
         basis_cols: list[torch.Tensor] = []
 
         for s_idx_raw, label in ordered:
             s_idx = int(s_idx_raw)
             ks, vs, h_sense, early_blk = self._capture_bare_concept_geometry(label)
+            self._site_id_to_pos[s_idx] = len(self._site_indices)
             self._site_indices.append(s_idx)
             self._labels.append(str(label))
             self._slot_k_list.append(ks)
@@ -972,24 +1028,19 @@ class ContinuousGeometricCoupler:
                 e[s_idx] = 1.0
                 basis_cols.append(e)
 
-        tr_pos: list[int] | None = None
-        if train_site_ids is not None:
-            sid_to_pos = {sid: pos for pos, sid in enumerate(self._site_indices)}
-            tr_pos = [sid_to_pos[int(sid)] for sid in train_site_ids if int(sid) in sid_to_pos]
-            if not tr_pos:
-                raise ValueError("train_site_ids had zero overlap with admitted site_to_label keys.")
-
         self._projector = AnalyticalSubspaceProjector(
             core_dim=self._core_dim,
             site_indices=self._site_indices,
             labels=self._labels,
             hidden_cols=hidden_cols,
             site_basis_cols=basis_cols,
-            train_indices=tr_pos,
+            train_indices=None,  # All aligned entries ARE the exact training population (`P1-01`)!
             ridge=ridge,
         )
         self._projector.fit_early_injection_operator(self._early_blocks, ridge_early=ridge_early)
-        self._shuffle_perm = deterministic_derangement(len(self._labels), seed=shuffle_seed)
+        self._shuffle_perm = self._projector.train_shuffle_permutation(seed=shuffle_seed)
+        if admission_site_to_symbol is not None:
+            self.set_admission_site_map(admission_site_to_symbol)
 
     def apply_orthogonal_reflection(self, q_mat: Sequence[float] | torch.Tensor) -> None:
         """Rotate analytical coupler bridge in sync with `U12` `save_reflected` / `wake_reflected` (`det(Q) = +/-1`)."""
@@ -997,11 +1048,55 @@ class ContinuousGeometricCoupler:
             raise RuntimeError("Coupler must be aligned to core before applying reflection.")
         self._projector.apply_orthogonal_reflection(q_mat)
 
+    def _map_hops0_site_support(
+        self,
+        site_support: Sequence[float],
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None = None,
+    ) -> list[float]:
+        """Map compiled `U12` `hops == 0` admission-order `site_support` (including internal role sites)
+        onto aligned vocabulary weights (`P1-02`), with clean 1:1 positional fallback when unmapped."""
+        eff_map: dict[int, int | None] | None
+        if admission_site_to_symbol is not None:
+            if isinstance(admission_site_to_symbol, Mapping):
+                eff_map = {
+                    int(k): (None if v is None else int(v)) for k, v in admission_site_to_symbol.items()
+                }
+            else:
+                eff_map = {
+                    idx: (None if v is None else int(v)) for idx, v in enumerate(admission_site_to_symbol)
+                }
+        else:
+            eff_map = self._admission_site_to_symbol
+
+        if eff_map is not None:
+            if len(site_support) > len(eff_map):
+                raise ValueError(
+                    f"hops==0 site_support length ({len(site_support)}) exceeds admission_site_to_symbol "
+                    f"size ({len(eff_map)})."
+                )
+            aligned = [0.0] * len(self._labels)
+            for adm_idx, raw_val in enumerate(site_support):
+                sym_id = eff_map.get(adm_idx)
+                if sym_id is None:
+                    continue  # Internal role site cleanly filtered out!
+                pos = self._site_id_to_pos.get(int(sym_id))
+                if pos is not None:
+                    aligned[pos] = float(raw_val)
+            return aligned
+
+        if len(site_support) != len(self._labels):
+            raise ValueError(
+                f"hops==0 site_support length ({len(site_support)}) != aligned site count "
+                f"({len(self._labels)}); supply admission_site_to_symbol to filter internal role sites."
+            )
+        return [float(x) for x in site_support]
+
     def _resolve_weights_from_inputs(
         self,
         *,
         z_core: Sequence[float] | None,
         site_support: Sequence[float] | None = None,
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None = None,
         held: bool = False,
         shuffled: bool = False,
         norm_tol: float = 1e-10,
@@ -1024,12 +1119,10 @@ class ContinuousGeometricCoupler:
                     w = w_shuf
                 return w, False, "hops_gt_0_vector"
         if site_support is not None and len(site_support) > 0:
-            if len(site_support) != len(self._labels):
-                raise ValueError(
-                    f"hops==0 site_support length ({len(site_support)}) != aligned site count ({len(self._labels)})"
-                )
-            w_s = [float(x) for x in site_support]
-            if max(w_s) > float(norm_tol):
+            w_s = self._map_hops0_site_support(
+                site_support, admission_site_to_symbol=admission_site_to_symbol
+            )
+            if w_s and max(w_s) > float(norm_tol):
                 if shuffled and self._shuffle_perm:
                     w_shuf = [0.0] * len(w_s)
                     for src_i, dst_i in enumerate(self._shuffle_perm):
@@ -1043,6 +1136,7 @@ class ContinuousGeometricCoupler:
         z_core: Sequence[float] | None,
         *,
         site_support: Sequence[float] | None = None,
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None = None,
         held: bool,
         shuffled: bool = False,
         coupling_gamma: float | None = None,
@@ -1052,7 +1146,11 @@ class ContinuousGeometricCoupler:
             raise RuntimeError("Coupler must be aligned to core first.")
         gamma = self.coupling_gamma if coupling_gamma is None else max(1.0, float(coupling_gamma))
         weights, eff_held, _ = self._resolve_weights_from_inputs(
-            z_core=z_core, site_support=site_support, held=held, shuffled=shuffled
+            z_core=z_core,
+            site_support=site_support,
+            admission_site_to_symbol=admission_site_to_symbol,
+            held=held,
+            shuffled=shuffled,
         )
         if eff_held:
             k_slot, v_slot = linear_contract_kv_slots(
@@ -1082,6 +1180,7 @@ class ContinuousGeometricCoupler:
         z_core: Sequence[float] | None,
         *,
         site_support: Sequence[float] | None = None,
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None = None,
         held: bool = False,
         shuffled: bool = False,
         coupling_gamma: float | None = None,
@@ -1093,7 +1192,11 @@ class ContinuousGeometricCoupler:
         gamma = self.coupling_gamma if coupling_gamma is None else max(1.0, float(coupling_gamma))
         pmode = self.early_projection_mode if projection_mode is None else str(projection_mode)
         weights, eff_held, src = self._resolve_weights_from_inputs(
-            z_core=z_core, site_support=site_support, held=held, shuffled=shuffled
+            z_core=z_core,
+            site_support=site_support,
+            admission_site_to_symbol=admission_site_to_symbol,
+            held=held,
+            shuffled=shuffled,
         )
         if eff_held:
             return None, {"__HOLD__": 1.0}
@@ -1164,6 +1267,7 @@ class ContinuousGeometricCoupler:
         *,
         z_core: Sequence[float] | None,
         site_support: Sequence[float] | None,
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None = None,
         held: bool,
         steering_mode: str,
         coupling_gamma: float | None = None,
@@ -1181,7 +1285,12 @@ class ContinuousGeometricCoupler:
 
         if steering_mode == "early_only":
             blk, active_map = self.compute_early_injection_block(
-                z_core, site_support=site_support, held=held, shuffled=False, coupling_gamma=coupling_gamma
+                z_core,
+                site_support=site_support,
+                admission_site_to_symbol=admission_site_to_symbol,
+                held=held,
+                shuffled=False,
+                coupling_gamma=coupling_gamma,
             )
             if blk is None:
                 return None, None, {"__HOLD__": 1.0}, False, False
@@ -1190,7 +1299,12 @@ class ContinuousGeometricCoupler:
 
         if steering_mode == "kv_only":
             k_kv, v_kv, active_map = self.contract_field_to_kv_tensors(
-                z_core, site_support=site_support, held=held, shuffled=False, coupling_gamma=coupling_gamma
+                z_core,
+                site_support=site_support,
+                admission_site_to_symbol=admission_site_to_symbol,
+                held=held,
+                shuffled=False,
+                coupling_gamma=coupling_gamma,
             )
             if "__HOLD__" in active_map:
                 return None, None, active_map, False, False
@@ -1198,10 +1312,20 @@ class ContinuousGeometricCoupler:
 
         # `"both"` OR `"shuffled"` (matched dual mechanism with derangement alignment!)
         blk, active_map = self.compute_early_injection_block(
-            z_core, site_support=site_support, held=held, shuffled=shuffled, coupling_gamma=coupling_gamma
+            z_core,
+            site_support=site_support,
+            admission_site_to_symbol=admission_site_to_symbol,
+            held=held,
+            shuffled=shuffled,
+            coupling_gamma=coupling_gamma,
         )
         k_kv, v_kv, kv_map = self.contract_field_to_kv_tensors(
-            z_core, site_support=site_support, held=held, shuffled=shuffled, coupling_gamma=coupling_gamma
+            z_core,
+            site_support=site_support,
+            admission_site_to_symbol=admission_site_to_symbol,
+            held=held,
+            shuffled=shuffled,
+            coupling_gamma=coupling_gamma,
         )
         if blk is None or "__HOLD__" in kv_map:
             return None, None, {"__HOLD__": 1.0}, False, False
@@ -1316,6 +1440,7 @@ class ContinuousGeometricCoupler:
         z_core: Sequence[float] | None,
         *,
         site_support: Sequence[float] | None = None,
+        admission_site_to_symbol: Sequence[int | None] | Mapping[int, int | None] | None = None,
         held: bool,
         steering_mode: str = "both",
         strict_silent_hold: bool = True,
@@ -1330,10 +1455,15 @@ class ContinuousGeometricCoupler:
         if self._projector is None:
             raise RuntimeError("Coupler must be aligned to core first.")
 
-        # Strict silent HOLD gate (`Astra P1-06` Defect 1): ZERO residual or KV injection!
-        if strict_silent_hold and steering_mode != "neither":
+        # Strict silent HOLD gate (`Astra P1-06` Defect 1 + `Astra P2-02`): ZERO residual/KV injection
+        # AND zero generated tokens whenever `held=True` or field is zero — even in `"neither"` mode!
+        if strict_silent_hold:
             _, eff_held, _ = self._resolve_weights_from_inputs(
-                z_core=z_core, site_support=site_support, held=held, shuffled=(steering_mode == "shuffled")
+                z_core=z_core,
+                site_support=site_support,
+                admission_site_to_symbol=admission_site_to_symbol,
+                held=held,
+                shuffled=(steering_mode == "shuffled"),
             )
             if eff_held:
                 return GeometricCouplingResult(
@@ -1358,6 +1488,7 @@ class ContinuousGeometricCoupler:
         k_slot, v_slot, active_map, inj_early, inj_kv = self._prepare_slot_kv_for_mode(
             z_core=z_core,
             site_support=site_support,
+            admission_site_to_symbol=admission_site_to_symbol,
             held=held,
             steering_mode=steering_mode,
             coupling_gamma=coupling_gamma,
