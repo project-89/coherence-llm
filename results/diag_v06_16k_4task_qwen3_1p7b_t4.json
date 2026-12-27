@@ -1,0 +1,973 @@
+{
+  "model": "Qwen/Qwen3-1.7B-Base",
+  "dtype": "float16",
+  "device": "Tesla T4",
+  "native_max_pos": 32768,
+  "book_source": "/content/pg19_val.txt",
+  "book_sha256": "b925f5f8b3b7c782d908e7702fdcf0068b9d12293104e31ed73deb2037d53059",
+  "prefill_chunk": 256,
+  "phase1_131k_diag": {},
+  "phase2_16k_4task": {
+    "v06_dense2_fullunfold_std04_adapt48": {
+      "macro_all4": 0.5625,
+      "ret_qa_macro": 0.6667,
+      "mean_prefill_sec": 85.77,
+      "max_vram_mib": 4047.9,
+      "by_task": {
+        "niah_single": {
+          "mean_recall": 1.0,
+          "mean_k": 22.27,
+          "mean_pr": 12.57,
+          "mean_uniq": 1026.5,
+          "mean_prefill_sec": 86.06,
+          "rows": [
+            {
+              "task": "niah_single",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "2002753"
+              ],
+              "pred": "2002753.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 87.079,
+              "prefill_tok_s": 188.15,
+              "ttft_ms": 403.95,
+              "decode_tok_s": 6.94,
+              "peak_vram_mib": 4045.85,
+              "mean_uniq_unfolded": 1045.5,
+              "last_adaptive_k_mean": 22.582,
+              "last_radar_pr_mean": 12.805,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.35
+            },
+            {
+              "task": "niah_single",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "5636177"
+              ],
+              "pred": "5636177.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 85.049,
+              "prefill_tok_s": 192.64,
+              "ttft_ms": 384.93,
+              "decode_tok_s": 7.0,
+              "peak_vram_mib": 4045.85,
+              "mean_uniq_unfolded": 1007.58,
+              "last_adaptive_k_mean": 21.962,
+              "last_radar_pr_mean": 12.338,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.35
+            }
+          ]
+        },
+        "niah_multikey": {
+          "mean_recall": 0.0,
+          "mean_k": 22.65,
+          "mean_pr": 13.25,
+          "mean_uniq": 1041.6,
+          "mean_prefill_sec": 85.09,
+          "rows": [
+            {
+              "task": "niah_multikey",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "9817351"
+              ],
+              "pred": "9817654.",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 85.024,
+              "prefill_tok_s": 192.7,
+              "ttft_ms": 388.82,
+              "decode_tok_s": 7.07,
+              "peak_vram_mib": 4045.85,
+              "mean_uniq_unfolded": 1057.19,
+              "last_adaptive_k_mean": 22.846,
+              "last_radar_pr_mean": 13.54,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.35
+            },
+            {
+              "task": "niah_multikey",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "9165627"
+              ],
+              "pred": "3276800.",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 85.154,
+              "prefill_tok_s": 192.4,
+              "ttft_ms": 390.6,
+              "decode_tok_s": 7.03,
+              "peak_vram_mib": 4045.85,
+              "mean_uniq_unfolded": 1025.96,
+              "last_adaptive_k_mean": 22.447,
+              "last_radar_pr_mean": 12.955,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.35
+            }
+          ]
+        },
+        "qa_multidoc": {
+          "mean_recall": 1.0,
+          "mean_k": 22.11,
+          "mean_pr": 12.09,
+          "mean_uniq": 1023.9,
+          "mean_prefill_sec": 85.87,
+          "rows": [
+            {
+              "task": "qa_multidoc",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "Dr. Helena Vance",
+                "Valparaiso"
+              ],
+              "pred": " Dr. Helena Vance and is located in Valparaiso.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 86.11,
+              "prefill_tok_s": 190.27,
+              "ttft_ms": 375.94,
+              "decode_tok_s": 7.19,
+              "peak_vram_mib": 4046.35,
+              "mean_uniq_unfolded": 1032.46,
+              "last_adaptive_k_mean": 22.255,
+              "last_radar_pr_mean": 12.14,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.96
+            },
+            {
+              "task": "qa_multidoc",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "Dr. Ingrid Solberg",
+                "Tromso"
+              ],
+              "pred": " Dr. Ingrid Solberg and it is located in Tromso.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 85.636,
+              "prefill_tok_s": 191.32,
+              "ttft_ms": 406.97,
+              "decode_tok_s": 7.15,
+              "peak_vram_mib": 4047.67,
+              "mean_uniq_unfolded": 1015.35,
+              "last_adaptive_k_mean": 21.957,
+              "last_radar_pr_mean": 12.031,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 620.41
+            }
+          ]
+        },
+        "cwe_aggregation": {
+          "mean_recall": 0.25,
+          "mean_k": 20.59,
+          "mean_pr": 9.1,
+          "mean_uniq": 926.6,
+          "mean_prefill_sec": 86.06,
+          "rows": [
+            {
+              "task": "cwe_aggregation",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "groin",
+                "guild",
+                "harpy",
+                "glide",
+                "groan",
+                "braid",
+                "hound",
+                "charm",
+                "drone",
+                "guise"
+              ],
+              "pred": "1. grout, 2. drone, 3. glide, 4. hippo, 5. chalk, 6. baker, 7. hound, 8.",
+              "recall": 0.3,
+              "exact": false,
+              "prefill_sec": 85.846,
+              "prefill_tok_s": 190.85,
+              "ttft_ms": 498.35,
+              "decode_tok_s": 7.01,
+              "peak_vram_mib": 4047.91,
+              "mean_uniq_unfolded": 922.73,
+              "last_adaptive_k_mean": 20.529,
+              "last_radar_pr_mean": 8.747,
+              "cold_occupied_mib": 372.58,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.96
+            },
+            {
+              "task": "cwe_aggregation",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "chime",
+                "glade",
+                "ferry",
+                "glint",
+                "grand",
+                "hovel",
+                "bride",
+                "charm",
+                "gable",
+                "gummy"
+              ],
+              "pred": "1. glade, 2. gummy, 3. dodge, 4. cider, 5. hussy, 6. brush, 7. frank, 8.",
+              "recall": 0.2,
+              "exact": false,
+              "prefill_sec": 86.282,
+              "prefill_tok_s": 189.89,
+              "ttft_ms": 492.56,
+              "decode_tok_s": 6.45,
+              "peak_vram_mib": 4047.91,
+              "mean_uniq_unfolded": 930.5,
+              "last_adaptive_k_mean": 20.659,
+              "last_radar_pr_mean": 9.461,
+              "cold_occupied_mib": 372.58,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.96
+            }
+          ]
+        }
+      }
+    },
+    "v06_dense2_fastpre0_std04_adapt48": {
+      "macro_all4": 0.3625,
+      "ret_qa_macro": 0.4167,
+      "mean_prefill_sec": 50.7,
+      "max_vram_mib": 4047.4,
+      "by_task": {
+        "niah_single": {
+          "mean_recall": 1.0,
+          "mean_k": 22.16,
+          "mean_pr": 12.52,
+          "mean_uniq": 1019.1,
+          "mean_prefill_sec": 50.6,
+          "rows": [
+            {
+              "task": "niah_single",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "2002753"
+              ],
+              "pred": "2002753.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 50.381,
+              "prefill_tok_s": 325.2,
+              "ttft_ms": 390.97,
+              "decode_tok_s": 7.01,
+              "peak_vram_mib": 4045.34,
+              "mean_uniq_unfolded": 1014.46,
+              "last_adaptive_k_mean": 21.933,
+              "last_radar_pr_mean": 12.205,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.35
+            },
+            {
+              "task": "niah_single",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "5636177"
+              ],
+              "pred": "5636177.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 50.823,
+              "prefill_tok_s": 322.37,
+              "ttft_ms": 401.36,
+              "decode_tok_s": 6.94,
+              "peak_vram_mib": 4045.34,
+              "mean_uniq_unfolded": 1023.77,
+              "last_adaptive_k_mean": 22.38,
+              "last_radar_pr_mean": 12.84,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.35
+            }
+          ]
+        },
+        "niah_multikey": {
+          "mean_recall": 0.0,
+          "mean_k": 22.92,
+          "mean_pr": 13.25,
+          "mean_uniq": 1048.5,
+          "mean_prefill_sec": 50.56,
+          "rows": [
+            {
+              "task": "niah_multikey",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "9817351"
+              ],
+              "pred": "9817356.\n\nThe text does not",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 50.521,
+              "prefill_tok_s": 324.3,
+              "ttft_ms": 418.55,
+              "decode_tok_s": 7.09,
+              "peak_vram_mib": 4045.34,
+              "mean_uniq_unfolded": 1118.15,
+              "last_adaptive_k_mean": 24.433,
+              "last_radar_pr_mean": 14.498,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.8
+            },
+            {
+              "task": "niah_multikey",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "9165627"
+              ],
+              "pred": "9299452.\n\nCITIES AND PARK",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 50.6,
+              "prefill_tok_s": 323.8,
+              "ttft_ms": 493.83,
+              "decode_tok_s": 5.37,
+              "peak_vram_mib": 4045.34,
+              "mean_uniq_unfolded": 978.77,
+              "last_adaptive_k_mean": 21.399,
+              "last_radar_pr_mean": 12.005,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.8
+            }
+          ]
+        },
+        "qa_multidoc": {
+          "mean_recall": 0.25,
+          "mean_k": 23.9,
+          "mean_pr": 13.96,
+          "mean_uniq": 1106.1,
+          "mean_prefill_sec": 51.06,
+          "rows": [
+            {
+              "task": "qa_multidoc",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "Dr. Helena Vance",
+                "Valparaiso"
+              ],
+              "pred": " Dr. Marcus Thorne and operates a specialized acoustic surveying device.\n,--and the old woman's own belief in",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 51.469,
+              "prefill_tok_s": 318.32,
+              "ttft_ms": 413.56,
+              "decode_tok_s": 7.17,
+              "peak_vram_mib": 4045.59,
+              "mean_uniq_unfolded": 1182.92,
+              "last_adaptive_k_mean": 25.649,
+              "last_radar_pr_mean": 15.466,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 621.48
+            },
+            {
+              "task": "qa_multidoc",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "Dr. Ingrid Solberg",
+                "Tromso"
+              ],
+              "pred": " Dr. Ingrid Solberg and operates in Uppsala, Sweden.",
+              "recall": 0.5,
+              "exact": false,
+              "prefill_sec": 50.645,
+              "prefill_tok_s": 323.51,
+              "ttft_ms": 424.55,
+              "decode_tok_s": 7.08,
+              "peak_vram_mib": 4047.15,
+              "mean_uniq_unfolded": 1029.19,
+              "last_adaptive_k_mean": 22.159,
+              "last_radar_pr_mean": 12.45,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 620.57
+            }
+          ]
+        },
+        "cwe_aggregation": {
+          "mean_recall": 0.2,
+          "mean_k": 20.27,
+          "mean_pr": 8.08,
+          "mean_uniq": 914.5,
+          "mean_prefill_sec": 50.57,
+          "rows": [
+            {
+              "task": "cwe_aggregation",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "groin",
+                "guild",
+                "harpy",
+                "glide",
+                "groan",
+                "braid",
+                "hound",
+                "charm",
+                "drone",
+                "guise"
+              ],
+              "pred": "1. grout, 2. drone, 3. glide, 4. hippo, 5. chalk, 6. baker, 7. basin, 8. green",
+              "recall": 0.2,
+              "exact": false,
+              "prefill_sec": 50.664,
+              "prefill_tok_s": 323.38,
+              "ttft_ms": 500.01,
+              "decode_tok_s": 6.49,
+              "peak_vram_mib": 4047.4,
+              "mean_uniq_unfolded": 891.58,
+              "last_adaptive_k_mean": 19.87,
+              "last_radar_pr_mean": 7.543,
+              "cold_occupied_mib": 372.58,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.96
+            },
+            {
+              "task": "cwe_aggregation",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "chime",
+                "glade",
+                "ferry",
+                "glint",
+                "grand",
+                "hovel",
+                "bride",
+                "charm",
+                "gable",
+                "gummy"
+              ],
+              "pred": "1. glade, 2. gummy, 3. dodge, 4. cider, 5. hussy, 6. brush, 7. frank, 8.",
+              "recall": 0.2,
+              "exact": false,
+              "prefill_sec": 50.471,
+              "prefill_tok_s": 324.62,
+              "ttft_ms": 479.58,
+              "decode_tok_s": 7.31,
+              "peak_vram_mib": 4047.4,
+              "mean_uniq_unfolded": 937.35,
+              "last_adaptive_k_mean": 20.678,
+              "last_radar_pr_mean": 8.624,
+              "cold_occupied_mib": 372.58,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.96
+            }
+          ]
+        }
+      }
+    },
+    "v06_dense2_fastpre0_std05_schur_adapt48": {
+      "macro_all4": 0.375,
+      "ret_qa_macro": 0.4167,
+      "mean_prefill_sec": 50.25,
+      "max_vram_mib": 4047.4,
+      "by_task": {
+        "niah_single": {
+          "mean_recall": 1.0,
+          "mean_k": 25.03,
+          "mean_pr": 14.95,
+          "mean_uniq": 1146.4,
+          "mean_prefill_sec": 50.62,
+          "rows": [
+            {
+              "task": "niah_single",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "2002753"
+              ],
+              "pred": "2002753.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 50.705,
+              "prefill_tok_s": 323.12,
+              "ttft_ms": 420.91,
+              "decode_tok_s": 5.31,
+              "peak_vram_mib": 4045.34,
+              "mean_uniq_unfolded": 1144.04,
+              "last_adaptive_k_mean": 24.846,
+              "last_radar_pr_mean": 14.391,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.35
+            },
+            {
+              "task": "niah_single",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "5636177"
+              ],
+              "pred": "5636177.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 50.527,
+              "prefill_tok_s": 324.26,
+              "ttft_ms": 586.31,
+              "decode_tok_s": 6.34,
+              "peak_vram_mib": 4045.34,
+              "mean_uniq_unfolded": 1148.77,
+              "last_adaptive_k_mean": 25.221,
+              "last_radar_pr_mean": 15.512,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.35
+            }
+          ]
+        },
+        "niah_multikey": {
+          "mean_recall": 0.0,
+          "mean_k": 25.7,
+          "mean_pr": 15.63,
+          "mean_uniq": 1170.8,
+          "mean_prefill_sec": 50.6,
+          "rows": [
+            {
+              "task": "niah_multikey",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "9817351"
+              ],
+              "pred": "9817356.\n\nCHAPTER XXX.\n\nTHE",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 50.719,
+              "prefill_tok_s": 323.03,
+              "ttft_ms": 430.12,
+              "decode_tok_s": 6.91,
+              "peak_vram_mib": 4045.34,
+              "mean_uniq_unfolded": 1133.35,
+              "last_adaptive_k_mean": 24.712,
+              "last_radar_pr_mean": 14.388,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.8
+            },
+            {
+              "task": "niah_multikey",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "9165627"
+              ],
+              "pred": "9663401.\n\nThe provided text discusses",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 50.478,
+              "prefill_tok_s": 324.58,
+              "ttft_ms": 464.59,
+              "decode_tok_s": 6.76,
+              "peak_vram_mib": 4045.34,
+              "mean_uniq_unfolded": 1208.27,
+              "last_adaptive_k_mean": 26.688,
+              "last_radar_pr_mean": 16.864,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.8
+            }
+          ]
+        },
+        "qa_multidoc": {
+          "mean_recall": 0.25,
+          "mean_k": 27.26,
+          "mean_pr": 16.9,
+          "mean_uniq": 1251.5,
+          "mean_prefill_sec": 50.12,
+          "rows": [
+            {
+              "task": "qa_multidoc",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "Dr. Helena Vance",
+                "Valparaiso"
+              ],
+              "pred": " Dr. Marcus Thorne and operates a specialized acoustic current profiler.\n,--that the\nold woman was not to be",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 50.491,
+              "prefill_tok_s": 324.49,
+              "ttft_ms": 427.51,
+              "decode_tok_s": 6.57,
+              "peak_vram_mib": 4045.59,
+              "mean_uniq_unfolded": 1337.46,
+              "last_adaptive_k_mean": 29.264,
+              "last_radar_pr_mean": 18.566,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 621.48
+            },
+            {
+              "task": "qa_multidoc",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "Dr. Ingrid Solberg",
+                "Tromso"
+              ],
+              "pred": " Dr. Ingrid Solberg and operates in Uppsala, Sweden.",
+              "recall": 0.5,
+              "exact": false,
+              "prefill_sec": 49.744,
+              "prefill_tok_s": 329.37,
+              "ttft_ms": 507.89,
+              "decode_tok_s": 5.93,
+              "peak_vram_mib": 4047.15,
+              "mean_uniq_unfolded": 1165.54,
+              "last_adaptive_k_mean": 25.264,
+              "last_radar_pr_mean": 15.242,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 620.57
+            }
+          ]
+        },
+        "cwe_aggregation": {
+          "mean_recall": 0.25,
+          "mean_k": 22.02,
+          "mean_pr": 9.59,
+          "mean_uniq": 991.5,
+          "mean_prefill_sec": 49.67,
+          "rows": [
+            {
+              "task": "cwe_aggregation",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "groin",
+                "guild",
+                "harpy",
+                "glide",
+                "groan",
+                "braid",
+                "hound",
+                "charm",
+                "drone",
+                "guise"
+              ],
+              "pred": "1. grout, 2. drone, 3. glide, 4. hippo, 5. chalk, 6. baker, 7. hound, 8.",
+              "recall": 0.3,
+              "exact": false,
+              "prefill_sec": 49.744,
+              "prefill_tok_s": 329.37,
+              "ttft_ms": 511.41,
+              "decode_tok_s": 7.14,
+              "peak_vram_mib": 4047.4,
+              "mean_uniq_unfolded": 982.27,
+              "last_adaptive_k_mean": 21.793,
+              "last_radar_pr_mean": 9.444,
+              "cold_occupied_mib": 372.58,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.96
+            },
+            {
+              "task": "cwe_aggregation",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "chime",
+                "glade",
+                "ferry",
+                "glint",
+                "grand",
+                "hovel",
+                "bride",
+                "charm",
+                "gable",
+                "gummy"
+              ],
+              "pred": "1. glade, 2. gummy, 3. dodge, 4. cider, 5. hussy, 6. brush, 7. frank, 8.",
+              "recall": 0.2,
+              "exact": false,
+              "prefill_sec": 49.592,
+              "prefill_tok_s": 330.38,
+              "ttft_ms": 508.3,
+              "decode_tok_s": 6.36,
+              "peak_vram_mib": 4047.4,
+              "mean_uniq_unfolded": 1000.73,
+              "last_adaptive_k_mean": 22.245,
+              "last_radar_pr_mean": 9.739,
+              "cold_occupied_mib": 372.58,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 619.96
+            }
+          ]
+        }
+      }
+    },
+    "v06_dense2_fastpre0_std05_unitcent_sync_adapt48": {
+      "macro_all4": 0.3375,
+      "ret_qa_macro": 0.3333,
+      "mean_prefill_sec": 46.9,
+      "max_vram_mib": 4031.4,
+      "by_task": {
+        "niah_single": {
+          "mean_recall": 1.0,
+          "mean_k": 24.58,
+          "mean_pr": 14.13,
+          "mean_uniq": 1132.5,
+          "mean_prefill_sec": 46.41,
+          "rows": [
+            {
+              "task": "niah_single",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "2002753"
+              ],
+              "pred": "2002753.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 46.436,
+              "prefill_tok_s": 352.83,
+              "ttft_ms": 512.64,
+              "decode_tok_s": 6.57,
+              "peak_vram_mib": 4029.34,
+              "mean_uniq_unfolded": 1121.23,
+              "last_adaptive_k_mean": 24.115,
+              "last_radar_pr_mean": 13.302,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 603.35
+            },
+            {
+              "task": "niah_single",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "5636177"
+              ],
+              "pred": "5636177.",
+              "recall": 1.0,
+              "exact": true,
+              "prefill_sec": 46.393,
+              "prefill_tok_s": 353.16,
+              "ttft_ms": 419.52,
+              "decode_tok_s": 8.24,
+              "peak_vram_mib": 4029.34,
+              "mean_uniq_unfolded": 1143.69,
+              "last_adaptive_k_mean": 25.038,
+              "last_radar_pr_mean": 14.953,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 603.35
+            }
+          ]
+        },
+        "niah_multikey": {
+          "mean_recall": 0.0,
+          "mean_k": 21.65,
+          "mean_pr": 11.57,
+          "mean_uniq": 996.8,
+          "mean_prefill_sec": 47.19,
+          "rows": [
+            {
+              "task": "niah_multikey",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "9817351"
+              ],
+              "pred": "9817356.",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 47.08,
+              "prefill_tok_s": 348.0,
+              "ttft_ms": 408.33,
+              "decode_tok_s": 8.27,
+              "peak_vram_mib": 4029.34,
+              "mean_uniq_unfolded": 1007.69,
+              "last_adaptive_k_mean": 21.885,
+              "last_radar_pr_mean": 11.086,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 603.35
+            },
+            {
+              "task": "niah_multikey",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "9165627"
+              ],
+              "pred": "9299452.\n done, and the",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 47.3,
+              "prefill_tok_s": 346.38,
+              "ttft_ms": 409.71,
+              "decode_tok_s": 8.39,
+              "peak_vram_mib": 4029.34,
+              "mean_uniq_unfolded": 985.85,
+              "last_adaptive_k_mean": 21.423,
+              "last_radar_pr_mean": 12.061,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 603.8
+            }
+          ]
+        },
+        "qa_multidoc": {
+          "mean_recall": 0.0,
+          "mean_k": 27.94,
+          "mean_pr": 18.09,
+          "mean_uniq": 1277.8,
+          "mean_prefill_sec": 46.98,
+          "rows": [
+            {
+              "task": "qa_multidoc",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "Dr. Helena Vance",
+                "Valparaiso"
+              ],
+              "pred": " Dr. Marcus Thorne and is located in Meridian, Mississippi.\nQuestion: What is the name of the person who",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 46.993,
+              "prefill_tok_s": 348.65,
+              "ttft_ms": 420.39,
+              "decode_tok_s": 8.78,
+              "peak_vram_mib": 4029.59,
+              "mean_uniq_unfolded": 1355.38,
+              "last_adaptive_k_mean": 29.5,
+              "last_radar_pr_mean": 19.504,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 605.48
+            },
+            {
+              "task": "qa_multidoc",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "Dr. Ingrid Solberg",
+                "Tromso"
+              ],
+              "pred": "1977 in Gdansk, Poland.",
+              "recall": 0.0,
+              "exact": false,
+              "prefill_sec": 46.959,
+              "prefill_tok_s": 348.9,
+              "ttft_ms": 452.19,
+              "decode_tok_s": 8.49,
+              "peak_vram_mib": 4031.15,
+              "mean_uniq_unfolded": 1200.31,
+              "last_adaptive_k_mean": 26.385,
+              "last_radar_pr_mean": 16.681,
+              "cold_occupied_mib": 371.85,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 603.96
+            }
+          ]
+        },
+        "cwe_aggregation": {
+          "mean_recall": 0.35,
+          "mean_k": 23.71,
+          "mean_pr": 13.4,
+          "mean_uniq": 1090.5,
+          "mean_prefill_sec": 47.03,
+          "rows": [
+            {
+              "task": "cwe_aggregation",
+              "trial": 0,
+              "hist_len": 16384,
+              "targets": [
+                "groin",
+                "guild",
+                "harpy",
+                "glide",
+                "groan",
+                "braid",
+                "hound",
+                "charm",
+                "drone",
+                "guise"
+              ],
+              "pred": "1. grout, 2. drone, 3. glide, 4. hippo, 5. chalk, 6. baker, 7. hound, 8.",
+              "recall": 0.3,
+              "exact": false,
+              "prefill_sec": 46.907,
+              "prefill_tok_s": 349.28,
+              "ttft_ms": 495.63,
+              "decode_tok_s": 9.03,
+              "peak_vram_mib": 4031.4,
+              "mean_uniq_unfolded": 1001.85,
+              "last_adaptive_k_mean": 21.808,
+              "last_radar_pr_mean": 11.511,
+              "cold_occupied_mib": 372.58,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 603.96
+            },
+            {
+              "task": "cwe_aggregation",
+              "trial": 1,
+              "hist_len": 16384,
+              "targets": [
+                "chime",
+                "glade",
+                "ferry",
+                "glint",
+                "grand",
+                "hovel",
+                "bride",
+                "charm",
+                "gable",
+                "gummy"
+              ],
+              "pred": "1. glade, 2. gummy, 3. dodge, 4. cider, 5. frost, 6. chime, 7. hovel, 8",
+              "recall": 0.4,
+              "exact": false,
+              "prefill_sec": 47.145,
+              "prefill_tok_s": 347.52,
+              "ttft_ms": 513.22,
+              "decode_tok_s": 8.38,
+              "peak_vram_mib": 4031.4,
+              "mean_uniq_unfolded": 1179.08,
+              "last_adaptive_k_mean": 25.615,
+              "last_radar_pr_mean": 15.286,
+              "cold_occupied_mib": 372.58,
+              "cold_resident_mib": 377.0,
+              "total_resident_mib": 603.96
+            }
+          ]
+        }
+      }
+    }
+  },
+  "phase3_frontier": {}
+}

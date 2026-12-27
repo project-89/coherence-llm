@@ -360,10 +360,16 @@ def _run_prefill_and_eval(
         ]
         mean_uniq = sum(uniq_vals) / max(1, len(uniq_vals))
 
+        # Break closure reference cycles before exiting so GPU VRAM frees immediately between trials
+        for li, orig_fn in orig_selects.items():
+            cache.layers[li].select_blocks_adaptive = orig_fn  # type: ignore[method-assign]
+        orig_selects.clear()
+
     peak_mib = (torch.cuda.max_memory_allocated() / (1024.0**2)) if device.type == "cuda" else 0.0
     pred_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
     rec = float(_score_recall(pred_text, targets))
 
+    del cache
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
