@@ -930,3 +930,132 @@ def test_r2_asymmetric_v_head_dim_arena_native_triton_and_accounting() -> None:
     assert acct["hot_allocated_arrays_bytes"] > 0
 
 
+def test_v06_speed_and_pure_geometry_upgrades() -> None:
+    """Verify v0.6 zero-sort halo parity, slow-clamp RoPE, rebased_fp16 dense, bath centering, head-sync, decode-lock, and std-calibrated PR."""
+    import tempfile
+    from coherence_llm.memory import LivingCache, slow_clamp_rope_cos_sin
+
+    # 1. slow_clamp_rope_cos_sin: exact identity on [0, L_nat/2] & strictly positive slow-plane cosine at 1,000,000!
+    inv_f = 1.0 / (1_000_000.0 ** (torch.arange(0, 128, 2, dtype=torch.float32) / 128.0))
+    L_nat = 32768
+    pos_nat = torch.tensor([0.0, 100.0, 8192.0, 16384.0])
+    c_raw, s_raw = rope_cos_sin(inv_f, pos_nat)
+    c_sc, s_sc = slow_clamp_rope_cos_sin(inv_f, pos_nat, native_max_pos=L_nat)
+    assert float((c_raw - c_sc).abs().max().item()) < 1e-6
+    assert float((s_raw - s_sc).abs().max().item()) < 1e-6
+
+    pos_ext = torch.tensor([0.0, 32768.0, 131072.0, 1_000_000.0])
+    c_e, s_e = slow_clamp_rope_cos_sin(inv_f, pos_ext, native_max_pos=L_nat, phi_max=1.25)
+    slow_mask = (inv_f * float(L_nat)) < (3.141592653589793 * 0.5)
+    assert bool(slow_mask.any())
+    # cos(phi_q - phi_k) = cos_q*cos_k + sin_q*sin_k must remain strictly > +0.30 even from pos 0 to 1,000,000!
+    cos_lag_1m = c_e[3, :64] * c_e[0, :64] + s_e[3, :64] * s_e[0, :64]
+    assert float(cos_lag_1m[slow_mask].min().item()) > 0.30
+
+    # 2. O(k) zero-sort halo deduplication matches torch.sort reference bit-for-bit across adjacent/boundary/adaptive masks!
+    torch.manual_seed(90)
+    cfg_h = FoldKVConfig(block_size=16, sink_tokens=4, window_size=16, k_unfold=4, cold_bits=3, rebase_positions=True)
+    cache_h = FoldKVCache(num_layers=1, head_dim=16, config=cfg_h)
+    ly_h = cache_h.get_layer(0)
+    ly_h.append_tokens(torch.randn(2, 2, 180, 16), torch.randn(2, 2, 180, 16))  # 10 archived blocks (0..9)
+    # Include boundary blocks (0, 9), adjacent runs (0,1,2 and 5,6), and valid-prefix masked tails!
+    tb = torch.tensor([
+        [[[0, 1, 2, 5, 6, 9], [0, 3, 5, 6, 8, 9]], [[1, 2, 4, 7, 8, 9], [0, 1, 8, 9, 0, 0]]],
+        [[[0, 2, 4, 6, 8, 9], [2, 3, 4, 5, 6, 7]], [[0, 1, 2, 3, 4, 5], [3, 6, 9, 0, 0, 0]]],
+    ], dtype=torch.long)  # [2, 2, 2, 6]
+    bv = torch.ones_like(tb, dtype=torch.bool)
+    bv[0, 1, 1, 4:] = False
+    bv[1, 1, 1, 3:] = False
+
+    for halo in (1, 4, 8):
+        b_ref, ib_ref, k_ref = ly_h.build_token_gather_indices(tb, halo=halo, blk_valid=bv, blocks_sorted=False)
+        b_fast, ib_fast, k_fast = ly_h.build_token_gather_indices(tb, halo=halo, blk_valid=bv, blocks_sorted=True)
+        for bi in range(2):
+            for hi in range(2):
+                for qi in range(2):
+                    pos_ref = b_ref[bi, hi, qi][k_ref[bi, hi, qi]] * 16 + ib_ref[bi, hi, qi][k_ref[bi, hi, qi]]
+                    pos_fast = b_fast[bi, hi, qi][k_fast[bi, hi, qi]] * 16 + ib_fast[bi, hi, qi][k_fast[bi, hi, qi]]
+                    assert torch.equal(pos_ref, pos_fast), f"Zero-sort mismatch at halo={halo} ({bi},{hi},{qi})"
+                    assert (pos_fast[1:] > pos_fast[:-1]).all()
+
+    # 3. Pre-allocated dense KV slab growth + crop + batch_select + slow_clamp + LivingCache resume
+    torch.manual_seed(91)
+    cfg_m = Qwen3Config(
+        vocab_size=128, hidden_size=64, intermediate_size=128, num_hidden_layers=4,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=16, max_position_embeddings=64,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    hist = torch.randint(1, 128, (1, 140))  # > 2x native max_position_embeddings=64!
+    q_tok = torch.randint(1, 128, (1, 6))
+
+    for dmode in ("slow_clamp", "rebased_fp16"):
+        for bath in ("none", "schur_proj", "unit_centered"):
+            fcfg = FoldKVConfig(
+                block_size=8, sink_tokens=4, window_size=16, k_unfold=2,
+                dense_first_layers=1, dense_rope_mode=dmode, dense_rebased_k=4,
+                radar_mode="ir_centroid_clean", radar_center_bath=bath,
+                keep_inactive_radars=False, seam_halo=4,
+                adaptive_k_max=5, adaptive_k_temp=0.4, adaptive_k_calibrate="std",
+                adaptive_k_prefill=False, rebase_positions=True, rebase_sync_heads=True,
+                index_mode="ivf", ivf_clusters=3, ivf_nprobe=2,
+            )
+            with attach_fold_memory(model, fcfg) as c_live:
+                with torch.inference_mode():
+                    model(input_ids=hist, past_key_values=c_live, use_cache=True)
+                if dmode == "slow_clamp":
+                    assert c_live.get_layer(0).is_dense_override
+                    assert c_live.fold_config.dense_native_max_pos == 64
+                    assert c_live.get_layer(0)._dense_cap >= 140
+                else:
+                    assert not c_live.get_layer(0).is_dense_override
+                    assert c_live.get_layer(0).cold_bits is None
+                    assert c_live.get_layer(0).base_k_unfold == 4
+                    assert c_live.get_layer(1).cold_bits == 3
+                # Inactive lab radars skipped when keep_inactive_radars=False & rebase=True
+                assert len(c_live.get_layer(1).radar_centroids_lab) == 0
+                assert len(c_live.get_layer(1).radar_centroids_pre) > 0
+                with tempfile.TemporaryDirectory() as td:
+                    p, _ = LivingCache.save(c_live, f"{td}/v06.lcache")
+                    c_rel = LivingCache.load(p, device="cpu", verify=True)
+                with torch.inference_mode():
+                    out_live = model(input_ids=q_tok[:, :1], past_key_values=c_live, use_cache=True).logits
+            with attach_fold_memory(model, c_rel):
+                with torch.inference_mode():
+                    out_rel = model(input_ids=q_tok[:, :1], past_key_values=c_rel, use_cache=True).logits
+            assert torch.isfinite(out_live).all()
+            assert float((out_live - out_rel).abs().max().item()) < 1e-5
+
+    # 4. bulk_prefill() + decode_lock_chart + prefill_k_unfold=0 + rebase_sync_heads + query-tail preservation
+    fcfg_lock = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=0,
+        cold_bits=3, radar_mode="ir_centroid_clean", rebase_positions=True,
+        rebase_sync_heads=True, decode_lock_chart=True, decode_lock_steps=4,
+    )
+    with attach_fold_memory(model, fcfg_lock) as c_lock:
+        with torch.inference_mode():
+            with c_lock.bulk_prefill():
+                model(input_ids=hist, past_key_values=c_lock, use_cache=True)
+            # Explicit bulk_prefill skipped cold unfold -> last_unique_unfolded_tokens == 0
+            assert c_lock.get_layer(0).last_unique_unfolded_tokens == 0.0
+            # Standalone multi-token question prompt OUTSIDE bulk_prefill MUST unfold cold memory!
+            model(input_ids=q_tok[:, :2], past_key_values=c_lock, use_cache=True)
+            assert c_lock.get_layer(0).last_unique_unfolded_tokens > 0.0
+            # Decode token 0 populates & locks chart; decode token 1 reuses identical locked chart
+            model(input_ids=q_tok[:, 2:3], past_key_values=c_lock, use_cache=True)
+            locked0 = c_lock.get_layer(0)._locked_top_blk
+            assert locked0 is not None
+            assert torch.equal(locked0[:, 0], locked0[:, 1])  # rebase_sync_heads identical across KV heads!
+            rem0 = c_lock.get_layer(0)._locked_remaining
+            model(input_ids=q_tok[:, 3:4], past_key_values=c_lock, use_cache=True)
+            assert c_lock.get_layer(0)._locked_remaining == rem0 - 1
+            # Multi-token prompt clears decode lock cleanly
+            model(input_ids=q_tok[:, 4:6], past_key_values=c_lock, use_cache=True)
+            assert c_lock.get_layer(0)._locked_top_blk is None
+
+    # 4b. Single-call long prompt WITHOUT bulk_prefill preserves full cold unfold on the trailing W_cfg tail!
+    with attach_fold_memory(model, fcfg_lock) as c_tail:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=c_tail, use_cache=True)
+            assert c_tail.get_layer(0).last_unique_unfolded_tokens > 0.0
+
+

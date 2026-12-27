@@ -30,7 +30,13 @@ from coherence_llm.memory.quant import (
     quantize_nbit_clean,
     unpack_kivi_groupwise,
 )
-from coherence_llm.memory.rope import apply_rope, invert_rope, rope_cos_sin, rotate_half
+from coherence_llm.memory.rope import (
+    apply_rope,
+    invert_rope,
+    rope_cos_sin,
+    rotate_half,
+    slow_clamp_rope_cos_sin,
+)
 from coherence_llm.memory.triton_fold_attn import HAS_TRITON, triton_unfolded_kivi3_attention
 
 __all__ = [
@@ -64,6 +70,7 @@ __all__ = [
     "apply_rope",
     "invert_rope",
     "rope_cos_sin",
+    "slow_clamp_rope_cos_sin",
     "HAS_TRITON",
     "triton_unfolded_kivi3_attention",
 ]

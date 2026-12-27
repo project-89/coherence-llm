@@ -100,6 +100,8 @@ class LivingCache:
                     "layer_idx": layer.layer_idx,
                     "is_global": layer.is_global,
                     "is_dense_override": layer.is_dense_override,
+                    "cold_bits": layer.cold_bits,
+                    "base_k_unfold": layer.base_k_unfold,
                     "radar_mode": layer.radar_mode,
                     "use_ir_envelope": layer.use_ir_envelope,
                     "envelope_bits": layer.envelope_bits,
@@ -204,6 +206,10 @@ class LivingCache:
         for ls in payload["layers"]:
             layer = cache.get_layer(int(ls["layer_idx"]))
             layer.is_dense_override = bool(ls.get("is_dense_override", layer.is_dense_override))
+            if "cold_bits" in ls:
+                layer.cold_bits = ls["cold_bits"]
+            if "base_k_unfold" in ls:
+                layer.base_k_unfold = int(ls["base_k_unfold"])
             layer.radar_mode = str(ls["radar_mode"])
             layer.use_ir_envelope = bool(ls.get("use_ir_envelope", layer.use_ir_envelope))
             layer.envelope_bits = int(ls.get("envelope_bits", layer.envelope_bits))
@@ -215,7 +221,7 @@ class LivingCache:
             layer.k_window = _to_device(ls["k_window"], dev)
             layer.v_window = _to_device(ls["v_window"], dev)
             layer.k_window_pre = _to_device(ls["k_window_pre"], dev)
-            layer.window_positions = _to_device(ls["window_positions"], dev)
+            layer.window_positions = _to_device(ls["window_positions"], torch.device("cpu"))
 
             layer.cold_blocks.clear()
             for b in ls["cold_blocks"]:
@@ -234,6 +240,7 @@ class LivingCache:
             layer.radar_box_max.load_from_list(ls["radar_box_max"], target_device=env_lab_dev)
             layer.radar_box_min_pre.load_from_list(ls.get("radar_box_min_pre", []), target_device=env_pre_dev)
             layer.radar_box_max_pre.load_from_list(ls.get("radar_box_max_pre", []), target_device=env_pre_dev)
+            layer._rebuild_bath_sums()
             layer.block_mean_pos = list(ls["block_mean_pos"])
 
         return cache

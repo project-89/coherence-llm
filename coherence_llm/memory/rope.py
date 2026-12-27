@@ -6,6 +6,8 @@ and analytical UV/IR frequency splitting (Gates 11A-v2, 15, 16A, 17D; Lean Modul
 
 from __future__ import annotations
 
+import math
+
 import torch
 
 
@@ -45,5 +47,41 @@ def rope_cos_sin(
     _ = head_dim  # retained for signature compatibility; apply_rope handles partial rotary dims
     pos = positions.to(device=inv_freq.device, dtype=torch.float32)
     freqs = pos.unsqueeze(-1) * inv_freq.float()
+    emb = torch.cat((freqs, freqs), dim=-1)
+    return emb.cos(), emb.sin()
+
+
+def slow_clamp_rope_cos_sin(
+    inv_freq: torch.Tensor,
+    positions: torch.Tensor,
+    *,
+    native_max_pos: int,
+    phi_max: float = 1.25,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Streaming C1-smooth bounded-phase ``(cos, sin)`` preventing slow-plane cosine sign inversion.
+
+    Fast/medium planes (``inv_freq * native_max_pos >= pi / 2``) keep exact raw positions ``p``.
+    Slow planes that never completed a quarter-turn during pretraining (``inv_freq * native_max_pos < pi / 2``)
+    preserve exact identity on ``p <= L_0 = 0.5 * native_max_pos`` and smoothly saturate via
+    ``p_eff(p) = L_0 + R_m * tanh((p - L_0) / R_m)`` so relative phase
+    ``inv_freq[m] * (p_eff(p_q) - p_eff(p_k)) < phi_max < pi / 2`` for ALL ``0 <= p_k <= p_q < inf``
+    (strictly positive cosine sector forever, streaming O(1) with zero cached-key re-rotation).
+    """
+    inv_f = inv_freq.float()
+    pos = positions.to(device=inv_f.device, dtype=torch.float32)
+    L_nat = float(max(2, int(native_max_pos)))
+    L_0 = 0.5 * L_nat
+    cap = float(min(max(phi_max, 0.85), 1.50))
+    slow_mask = (inv_f * L_nat) < (math.pi * 0.5)
+
+    p_exp = pos.unsqueeze(-1)
+    if bool(slow_mask.any()):
+        r_m = ((cap / inv_f.clamp_min(1e-12)) - L_0).clamp_min(1.0)
+        excess = (p_exp - L_0).clamp_min(0.0)
+        p_clamped = L_0 + r_m * torch.tanh(excess / r_m)
+        p_eff = torch.where(slow_mask & (p_exp > L_0), p_clamped, p_exp)
+    else:
+        p_eff = p_exp
+    freqs = p_eff * inv_f
     emb = torch.cat((freqs, freqs), dim=-1)
     return emb.cos(), emb.sin()

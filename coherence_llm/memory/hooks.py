@@ -23,7 +23,19 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from coherence_llm.memory.fold_cache import FoldKVCache, FoldKVConfig, FoldKVLayer
-from coherence_llm.memory.rope import apply_rope, rope_cos_sin
+from coherence_llm.memory.rope import apply_rope, rope_cos_sin, slow_clamp_rope_cos_sin
+
+def _probe_sdpa_enable_gqa() -> bool:
+    try:
+        q = torch.zeros((1, 2, 1, 2), dtype=torch.float32)
+        k = torch.zeros((1, 1, 1, 2), dtype=torch.float32)
+        F.scaled_dot_product_attention(q, k, k, enable_gqa=True)
+        return True
+    except (TypeError, RuntimeError):
+        return False
+
+
+_SDPA_HAS_ENABLE_GQA: bool = _probe_sdpa_enable_gqa()
 from coherence_llm.memory.triton_fold_attn import (
     can_use_triton_fold_kivi3,
     triton_unfolded_kivi3_attention,
@@ -214,22 +226,55 @@ def _make_fold_attention_forward(
 
         # Dense early-layer override: use fast native Flash/SDPA exact cached attention directly!
         if layer_cache.is_dense_override:
-            layer_cache.append_tokens(k_lab, v_raw)
+            if (
+                layer_cache.config.dense_rope_mode == "slow_clamp"
+                and layer_cache.inv_freq is not None
+                and layer_cache.config.dense_native_max_pos > 0
+            ):
+                pos_d = (
+                    cache_position.to(device=dev, dtype=torch.float32).reshape(-1)
+                    if (cache_position is not None and cache_position.numel() == L_q)
+                    else torch.arange(layer_cache.total_tokens, layer_cache.total_tokens + L_q, device=dev, dtype=torch.float32)
+                )
+                cs_d, sn_d = slow_clamp_rope_cos_sin(
+                    layer_cache.inv_freq.to(device=dev),
+                    pos_d,
+                    native_max_pos=layer_cache.config.dense_native_max_pos,
+                )
+                rot_dd = int(cs_d.shape[-1])
+                cs_d4 = cs_d.view(1, 1, L_q, rot_dd).to(dtype=dt)
+                sn_d4 = sn_d.view(1, 1, L_q, rot_dd).to(dtype=dt)
+                q_dense = apply_rope(q_pre, cs_d4, sn_d4)
+                k_dense = apply_rope(k_pre, cs_d4, sn_d4)
+            else:
+                q_dense, k_dense = q_lab, k_lab
+
+            layer_cache.append_tokens(k_dense, v_raw)
             assert layer_cache.k_window is not None and layer_cache.v_window is not None
-            k_all = layer_cache.k_window.repeat_interleave(n_groups, dim=1)
-            v_all = layer_cache.v_window.repeat_interleave(n_groups, dim=1)
-            L_kv = int(k_all.shape[2])
+            L_kv = int(layer_cache.k_window.shape[2])
+            # Pass enable_gqa=True strictly on mask-free FlashAttention paths (L_q == 1 decode
+            # or initial L_kv == L_q chunk); explicit 2D attn_mask + enable_gqa can force Math SDPA!
+            use_gqa = _SDPA_HAS_ENABLE_GQA and (n_groups > 1) and (L_q == 1 or L_kv == L_q)
+            if use_gqa:
+                k_all = layer_cache.k_window
+                v_all = layer_cache.v_window
+            else:
+                k_all = layer_cache.k_window.repeat_interleave(n_groups, dim=1)
+                v_all = layer_cache.v_window.repeat_interleave(n_groups, dim=1)
+            sdpa_kw: dict[str, Any] = {"scale": scaling}
+            if use_gqa:
+                sdpa_kw["enable_gqa"] = True
             if L_q == 1:
-                attn_out = F.scaled_dot_product_attention(q_lab, k_all, v_all, is_causal=False, scale=scaling)
+                attn_out = F.scaled_dot_product_attention(q_dense, k_all, v_all, is_causal=False, **sdpa_kw)
             elif L_kv == L_q:
-                attn_out = F.scaled_dot_product_attention(q_lab, k_all, v_all, is_causal=True, scale=scaling)
+                attn_out = F.scaled_dot_product_attention(q_dense, k_all, v_all, is_causal=True, **sdpa_kw)
             else:
                 # Causal chunked prefill against prior dense history + causal current chunk
                 past_len = L_kv - L_q
                 q_pos = torch.arange(L_q, device=dev).unsqueeze(1) + past_len
                 k_pos = torch.arange(L_kv, device=dev).unsqueeze(0)
                 mask = k_pos <= q_pos  # [L_q, L_kv] bool
-                attn_out = F.scaled_dot_product_attention(q_lab, k_all, v_all, attn_mask=mask, scale=scaling)
+                attn_out = F.scaled_dot_product_attention(q_dense, k_all, v_all, attn_mask=mask, **sdpa_kw)
             attn_out = attn_out.transpose(1, 2).reshape(B_batch, L_q, -1).contiguous()
             return self.o_proj(attn_out), None
 
@@ -239,15 +284,24 @@ def _make_fold_attention_forward(
         W_cfg = layer_cache.config.window_size
         B_cfg = layer_cache.config.block_size
         W_chunk = max(B_cfg, W_cfg)
-        allow_adapt_call = (
-            int(layer_cache.config.adaptive_k_max) > layer_cache.config.k_unfold
-            and (bool(layer_cache.config.adaptive_k_prefill) or L_q == 1)
+        bulk_flag = bool(getattr(pkv, "_bulk_prefill_active", False))
+        has_bulk_opt = (
+            layer_cache.config.prefill_k_unfold is not None
+            or (
+                int(layer_cache.config.adaptive_k_max) > layer_cache.base_k_unfold
+                and not bool(layer_cache.config.adaptive_k_prefill)
+            )
         )
+        # Preserve full cold retrieval + adaptive-k on the trailing W_cfg tokens of a single-call
+        # long prompt (and on standalone query prompts L_q <= W_cfg) unless bulk_prefill() is active.
+        bulk_tail_start = (L_q - W_cfg) if ((not bulk_flag) and has_bulk_opt and L_q > W_cfg) else 0
+        if L_q > 1:
+            layer_cache.clear_decode_lock()
         start_pos = layer_cache.total_tokens
         pos_full = (
-            cache_position.to(device=dev, dtype=torch.float32).reshape(-1)
+            cache_position.detach().to(device="cpu", dtype=torch.float32).reshape(-1)
             if (cache_position is not None and cache_position.numel() == L_q)
-            else torch.arange(start_pos, start_pos + L_q, device=dev, dtype=torch.float32)
+            else torch.arange(start_pos, start_pos + L_q, device="cpu", dtype=torch.float32)
         )
 
         out_parts: list[torch.Tensor] = []
@@ -259,6 +313,19 @@ def _make_fold_attention_forward(
             win_rem = max(1, (W_cfg + B_cfg) - cur_w)
             max_step = min(W_chunk, sink_rem + win_rem)
             c1 = min(L_q, c0 + max_step)
+            if bulk_tail_start > 0 and c0 < bulk_tail_start < c1:
+                c1 = bulk_tail_start
+            is_bulk_sub = bulk_flag or (bulk_tail_start > 0 and c1 <= bulk_tail_start)
+            k_unfold_sub = (
+                int(layer_cache.config.prefill_k_unfold)
+                if (is_bulk_sub and layer_cache.config.prefill_k_unfold is not None)
+                else None
+            )
+            allow_adapt_sub = (
+                k_unfold_sub is None
+                and int(layer_cache.config.adaptive_k_max) > layer_cache.base_k_unfold
+                and (bool(layer_cache.config.adaptive_k_prefill) or (not is_bulk_sub))
+            )
             out_c = _step_chunk_attention(
                 layer_cache=layer_cache,
                 q_lab_c=q_lab[:, :, c0:c1, :],
@@ -272,7 +339,9 @@ def _make_fold_attention_forward(
                 n_groups=n_groups,
                 d_h=d_h,
                 scaling=scaling,
-                allow_adaptive=allow_adapt_call,
+                allow_adaptive=allow_adapt_sub,
+                k_unfold_override=k_unfold_sub,
+                is_decode_step=(L_q == 1),
             )
             out_parts.append(out_c)
             c0 = c1
@@ -376,6 +445,8 @@ def _step_chunk_attention(
     d_h: int,
     scaling: float,
     allow_adaptive: bool | None = None,
+    k_unfold_override: int | None = None,
+    is_decode_step: bool = False,
 ) -> torch.Tensor:
     """Execute one causal chunk/decode step against FoldKVLayer (standard or Gate 17D re-based)."""
     B_batch, _, L_c, _ = q_lab_c.shape
@@ -383,6 +454,30 @@ def _step_chunk_attention(
     work_dt = dt if dev.type == "cuda" else torch.float32
 
     n_b = layer_cache.num_archived_blocks
+    k_base = layer_cache.base_k_unfold if k_unfold_override is None else int(k_unfold_override)
+
+    def _select_with_optional_lock(q_s: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        if (
+            is_decode_step
+            and L_c == 1
+            and layer_cache.config.decode_lock_chart
+            and layer_cache._locked_top_blk is not None
+            and layer_cache._locked_remaining > 0
+            and layer_cache._locked_n_b == n_b
+            and int(layer_cache._locked_top_blk.shape[0]) == B_batch
+        ):
+            layer_cache._locked_remaining -= 1
+            return layer_cache._locked_top_blk, layer_cache._locked_blk_valid
+        tb, bv = layer_cache.select_blocks_adaptive(
+            q_s, q_pre=q_pre_c, scaling=scaling, k_unfold=k_unfold_override, allow_adaptive=allow_adaptive
+        )
+        if is_decode_step and L_c == 1 and layer_cache.config.decode_lock_chart:
+            layer_cache._locked_top_blk = tb
+            layer_cache._locked_blk_valid = bv
+            layer_cache._locked_remaining = max(0, int(layer_cache.config.decode_lock_steps) - 1)
+            layer_cache._locked_n_b = n_b
+        return tb, bv
+
     if not layer_cache.config.rebase_positions or layer_cache.inv_freq is None:
         # --- Standard M7+M8 reversible virtual memory ---
         parts_k: list[torch.Tensor] = []
@@ -410,16 +505,14 @@ def _step_chunk_attention(
             )
             sc_sw[:, :, :, tail_start:] = sc_sw[:, :, :, tail_start:] + causal_triu
 
-        if n_b == 0 or layer_cache.config.k_unfold == 0:
+        if n_b == 0 or k_base == 0:
             probs = F.softmax(sc_sw, dim=-1)
             out = torch.matmul(probs, v_sw_e.float()).to(dtype=dt)
         else:
-            top_blk, blk_valid = layer_cache.select_blocks_adaptive(
-                q_lab_c, q_pre=q_pre_c, scaling=scaling, allow_adaptive=allow_adaptive
-            )
+            top_blk, blk_valid = _select_with_optional_lock(q_lab_c)
             halo = int(getattr(layer_cache.config, "seam_halo", 0))
             blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
-                top_blk, halo=halo, blk_valid=blk_valid
+                top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=False
             )
             q_g_all = q_lab_c.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h).transpose(2, 3)
 
@@ -459,7 +552,7 @@ def _step_chunk_attention(
     rot_d = int(inv_f.numel() * 2)
     S_len = 0 if layer_cache.k_sink_pre is None else int(layer_cache.k_sink_pre.shape[2])
     W_prev = 0 if layer_cache.k_window_pre is None else int(layer_cache.k_window_pre.shape[2])
-    k_eff = min(layer_cache.config.k_unfold, n_b)
+    k_eff = min(k_base, n_b)
     U_len = k_eff * layer_cache.config.block_size
 
     k_loc_parts: list[torch.Tensor] = []
@@ -515,12 +608,10 @@ def _step_chunk_attention(
         probs = F.softmax(sc_loc, dim=-1)
         out = torch.matmul(probs, v_loc_e).to(dtype=dt)
     else:
-        top_blk, blk_valid = layer_cache.select_blocks_adaptive(
-            q_re, q_pre=q_pre_c, scaling=scaling, allow_adaptive=allow_adaptive
-        )
+        top_blk, blk_valid = _select_with_optional_lock(q_re)
         halo = int(getattr(layer_cache.config, "seam_halo", 0))
         blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
-            top_blk, halo=halo, blk_valid=blk_valid
+            top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=True
         )
         U_actual = int(blk_ids.shape[-1])
 
