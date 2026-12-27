@@ -8,11 +8,13 @@ zero agency decisions):
   1. **Stateless Ear (`parse_utterance`):** Maps ONE isolated natural-language utterance
      into a structured `CoreIntent` (`TEACH | ASK | PLAN | CONTEXT`) with ZERO conversation
      history and ZERO access to core memory.
-  2. **Authoritative Pure-Physics Core (`PurePhysicsU9Bridge` / `PurePhysicsCLRCore`):**
-     Owns 100% of persistent living couplings (`dK/dt != 0`), episodic archive, situation
-     disambiguation, multi-hop wave planning (`cc_u7_look_ahead`), epistemic `HOLD`
-     abstention (`leastLead`), orthogonal frame reflection (`save_reflected` /
-     `wake_reflected`), and cryptographic state digest (`state_digest`).
+  2. **Authoritative Pure-Physics Core (`PurePhysicsU12Bridge` / `PurePhysicsCoreBridge`):**
+     Owns 100% of persistent living couplings (`dK/dt != 0`), Stage-2 3-tier archive
+     (`create_u11(m > 0)`), situation disambiguation, multi-hop wave planning
+     (`cc_u7_look_ahead` / `cc_u7_wavefront`), epistemic `HOLD` abstention (`leastLead` /
+     `cc_u7_deliberate_mirror`), orthogonal frame reflection (`save_reflected` /
+     `wake_reflected`, including full `det(Q) = -1` Householder reflection), and cryptographic
+     state digest (`state_digest`). ZERO duplicate Python `clr_step` plasticity loops live here.
   3. **Stateless Mouth (`verbalize_verdict`):** Receives ONLY the single current question
      and the core's authoritative `CoreVerdict`, translating the core's verdict (including
      counterfactual assertions and `HOLD` abstentions) into fluent natural English without
@@ -34,9 +36,10 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, Sequence
 
-from coherence_llm.living.kernels import CLR_ETA_DEFAULT, CLR_K_MAX, CLR_R, clr_step
+SINGLE_OWNER_PLASTICITY_CORE: bool = True
+HAS_PYTHON_CLR_LOOP: bool = False
 
 
 # ==============================================================================
@@ -203,13 +206,87 @@ def _norm_label(label: str) -> str:
 
 
 def _signed_permutation_matrix(dim: int, *, shift: int = 1) -> list[float]:
-    """Exact orthogonal matrix Q in O(dim) (signed cyclic shift, exact round-trip in U9)."""
+    """Exact orthogonal matrix Q in O(dim) (signed cyclic shift, exact round-trip in U9..U12)."""
     mat = [0.0] * (dim * dim)
     for i in range(dim):
         j = (i + shift) % dim
         sign = -1.0 if (i % 2 == 1) else 1.0
         mat[i * dim + j] = sign
     return mat
+
+
+def _householder_reflection_matrix(dim: int) -> list[float]:
+    """Exact dense orthogonal reflection `Q = I - 2 v v^T` with `det(Q) = -1` (`reflect_mode=2`)."""
+    v = [float(i + 1) for i in range(dim)]
+    norm_sq = sum(x * x for x in v)
+    inv_norm = 1.0 / math.sqrt(norm_sq)
+    u = [x * inv_norm for x in v]
+    mat = [0.0] * (dim * dim)
+    for i in range(dim):
+        for j in range(dim):
+            base = 1.0 if i == j else 0.0
+            mat[i * dim + j] = base - 2.0 * u[i] * u[j]
+    return mat
+
+
+def _resolve_core_root_and_lib(
+    *,
+    core_root: str | Path | None = None,
+    lib_path: str | Path | None = None,
+    enable_u10: bool = False,
+) -> tuple[Path, Path]:
+    """Portable resolution of `coherence_u7.py` directory and compiled `libcoherence_ffi` binary.
+
+    Resolves strictly from explicit arguments, environment variables (`COHERENCE_CORE_LIB`,
+    `COHERENCE_CORE_ROOT`, `COHERENCE_CORE_U12_ROOT`, `COHERENCE_CORE_U10_ROOT`,
+    `COHERENCE_CORE_U9_ROOT`), or sibling `../coherence-core` — ZERO hardcoded workstation paths.
+    """
+    lib_env = os.environ.get("COHERENCE_CORE_LIB")
+    resolved_lib = Path(lib_path) if lib_path is not None else (Path(lib_env) if lib_env else None)
+
+    root_candidates: list[Path] = []
+    if core_root is not None:
+        root_candidates.append(Path(core_root))
+    for env_key in (
+        "COHERENCE_CORE_ROOT",
+        "COHERENCE_CORE_U12_ROOT",
+        *(("COHERENCE_CORE_U10_ROOT",) if enable_u10 else ()),
+        "COHERENCE_CORE_U9_ROOT",
+    ):
+        val = os.environ.get(env_key)
+        if val:
+            root_candidates.append(Path(val))
+    if resolved_lib is not None:
+        # Standard layout: <core_root>/target/release/libcoherence_ffi.{dylib,so}
+        parent = resolved_lib.resolve().parent
+        if parent.name == "release" and parent.parent.name == "target":
+            root_candidates.append(parent.parent.parent)
+    sibling = Path(__file__).resolve().parents[3] / "coherence-core"
+    root_candidates.append(sibling)
+
+    chosen_root: Path | None = None
+    for cand in root_candidates:
+        if (cand / "python" / "coherence_u7.py").is_file():
+            chosen_root = cand
+            break
+
+    if chosen_root is None:
+        raise FileNotFoundError(
+            "Compiled coherence-core Python binding (`python/coherence_u7.py`) not found. "
+            "Pass core_root=... or set COHERENCE_CORE_ROOT / COHERENCE_CORE_LIB."
+        )
+
+    if resolved_lib is None:
+        for fname in ("libcoherence_ffi.dylib", "libcoherence_ffi.so"):
+            cand_lib = chosen_root / "target" / "release" / fname
+            if cand_lib.is_file():
+                resolved_lib = cand_lib
+                break
+    if resolved_lib is None or not resolved_lib.is_file():
+        raise FileNotFoundError(
+            f"Compiled libcoherence_ffi shared library not found under {chosen_root} or COHERENCE_CORE_LIB."
+        )
+    return chosen_root, resolved_lib
 
 
 def _load_u7_binding(py_dir: Path) -> Any:
@@ -228,24 +305,28 @@ def _load_u7_binding(py_dir: Path) -> Any:
 
 
 class PurePhysicsU9Bridge:
-    """Bridge to certified compiled pure-physics `coherence-core` U9 / U10 (`libcoherence_ffi`).
+    """Bridge to certified compiled pure-physics `coherence-core` `U12` (`create_u11(m > 0)`) / `U10` / `U9`.
 
-    All memory, bond learning (`dK/dt != 0`), situation disambiguation, multi-hop wave
-    planning (`cc_u7_look_ahead`), epistemic HOLD gating (`leastLead`), orthogonal frame
-    reflection (`save_reflected` / `wake_reflected`), cryptographic `state_digest()`, and
-    (when `enable_u10=True`) U10 gyrotropic precession/transport, episodic refractoriness,
-    local surprise-calibrated arbitration, and signed role binding execute exclusively
-    inside compiled Rust FFI — zero neural networks, zero Python organism math.
+    Compiled Rust FFI (`libcoherence_ffi`) is the SOLE plasticity & 3-tier cooling owner:
+    all bond learning (`dK/dt != 0`), Stage-2 archive consolidation/patching, situation
+    disambiguation, multi-hop wave planning (`cc_u7_look_ahead` / `cc_u7_wavefront`),
+    epistemic HOLD gating (`leastLead` / `cc_u7_deliberate_mirror`), orthogonal frame
+    reflection (`save_reflected` / `wake_reflected`, including full `det(Q) = -1` Householder),
+    and cryptographic `state_digest()` execute exclusively inside compiled Rust FFI.
     """
 
     def __init__(
         self,
         *,
         core_root: str | Path | None = None,
+        lib_path: str | Path | None = None,
         dim: int = 64,
         v_cap: int = 64,
         e_cap: int = 512,
+        sink_cap: int = 0,
         cold_cap: int = 256,
+        archive_m: int = 0,
+        reserved_revision_slots: int = 0,
         lifetime: int = 9101,
         eta: float = 0.5,
         coordination: float = 10.0,
@@ -253,50 +334,54 @@ class PurePhysicsU9Bridge:
         hold_margin: float = 0.01,
         alpha_ctx: float = 0.25,
         roles: int = 0,
+        slow_bank: bool = False,
+        eta_slow: float = 0.1,
         initial_edge_k_grid: int = 250_000_000,
         enable_u10: bool = False,
+        enable_u11: bool = False,
         u10_write_cuts: int = 0,
+        ext_cut_mask: int = 0,
         expected_build_id: str | None = None,
     ) -> None:
-        root_env = (
-            os.environ.get("COHERENCE_CORE_U10_ROOT") if enable_u10 else None
-        ) or os.environ.get("COHERENCE_CORE_U9_ROOT")
-        root = Path(core_root) if core_root is not None else (Path(root_env) if root_env else None)
-        if root is None or not root.is_dir():
-            raise FileNotFoundError(
-                "Certified core_root directory is required (pass core_root=... or set COHERENCE_CORE_U10_ROOT / COHERENCE_CORE_U9_ROOT)."
-            )
+        root, resolved_lib = _resolve_core_root_and_lib(
+            core_root=core_root, lib_path=lib_path, enable_u10=(enable_u10 or enable_u11 or archive_m > 0)
+        )
         py_dir = root / "python"
-        lib_path = root / "target" / "release" / "libcoherence_ffi.dylib"
-        if not lib_path.is_file():
-            lib_path = root / "target" / "release" / "libcoherence_ffi.so"
-        if not (py_dir / "coherence_u7.py").is_file() or not lib_path.is_file():
-            raise FileNotFoundError(f"Missing python binding or compiled shared library under {root}")
-
         u7 = _load_u7_binding(py_dir)
 
         self._u7 = u7
-        self._lib_path = lib_path
-        self._lib = u7.load_library(lib_path)
+        self._lib_path = resolved_lib
+        self._lib = u7.load_library(resolved_lib)
         self._build_id = u7.build_id(self._lib)
         if expected_build_id is not None and self._build_id != expected_build_id:
             raise RuntimeError(f"Core build_id mismatch: {self._build_id} != {expected_build_id}")
-        self._u10_enabled = bool(enable_u10)
+        self._archive_m = int(archive_m)
+        self._reserved_revision_slots = int(reserved_revision_slots)
+        self._u11_enabled = bool(enable_u11 or self._archive_m > 0)
+        self._u10_enabled = bool(enable_u10 or self._u11_enabled)
         self._u10_write_cuts = int(u10_write_cuts)
+        self._ext_cut_mask = int(ext_cut_mask)
         self._dim = int(dim)
         self._v_cap = int(v_cap)
         self._lifetime = int(lifetime)
         self._initial_edge_k_grid = int(initial_edge_k_grid)
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="u10-shell-" if enable_u10 else "u9-shell-")
+        self._tmpdir = tempfile.TemporaryDirectory(
+            prefix="u12-shell-" if self._u11_enabled else ("u10-shell-" if self._u10_enabled else "u9-shell-")
+        )
         self._custody_path = Path(self._tmpdir.name) / "core_custody"
+
+        eff_sink = int(sink_cap) if int(sink_cap) > 0 else (4 if self._archive_m > 0 else 0)
+        eff_cold = int(cold_cap)
+        if self._archive_m > 0 and eff_cold < eff_sink + self._archive_m + self._reserved_revision_slots:
+            eff_cold = eff_sink + self._archive_m + self._reserved_revision_slots + 8
 
         cfg = u7.ConfigC()
         cfg.lifetime = self._lifetime
         cfg.dim = self._dim
         cfg.v_cap = self._v_cap
         cfg.e_cap = int(e_cap)
-        cfg.sink_cap = 0
-        cfg.cold_cap = int(cold_cap)
+        cfg.sink_cap = eff_sink
+        cfg.cold_cap = eff_cold
         cfg.ledger_cap = 2048
         cfg.birth_mode = 0
         cfg.freeze_at_wake = 0
@@ -314,12 +399,12 @@ class PurePhysicsU9Bridge:
         cfg.burg_alpha = 0.05
         cfg.kappa_surprise = 2.0
         cfg.g_min = 0.15
-        cfg.eta_slow = 0.1
+        cfg.eta_slow = float(eta_slow)
         cfg.bell_h = 1.0
         cfg.route_write = 0
         cfg.route_read = 0
         cfg.hold_states = 0
-        cfg.slow_bank = 0
+        cfg.slow_bank = 1 if slow_bank else 0
         cfg.roles = int(roles)
         cfg.limits = u7.DoseC(
             work=500_000,
@@ -333,27 +418,59 @@ class PurePhysicsU9Bridge:
             output_bytes=500_000,
             prob_bytes=5_000_000,
         )
-        self._org = u7.OrganismU7.create(
-            cfg, self._custody_path, expected_build_id=self._build_id, lib_path=self._lib_path
-        )
-        if self._u10_enabled:
-            if not hasattr(self._org, "enable_u10"):
+        if self._u11_enabled:
+            if not hasattr(u7.OrganismU7, "create_u11"):
                 self.close()
-                raise RuntimeError(f"Loaded core at {root} does not support U10 (enable_u10 missing).")
-            self._org.enable_u10(self._u10_write_cuts)
+                raise RuntimeError(f"Loaded core at {root} does not support U11/U12 create_u11.")
+            self._org = u7.OrganismU7.create_u11(
+                cfg,
+                self._custody_path,
+                write_cuts=self._u10_write_cuts,
+                ext_cut_mask=self._ext_cut_mask,
+                m=self._archive_m,
+                expected_build_id=self._build_id,
+                lib_path=self._lib_path,
+            )
+        else:
+            self._org = u7.OrganismU7.create(
+                cfg, self._custody_path, expected_build_id=self._build_id, lib_path=self._lib_path
+            )
+            if self._u10_enabled:
+                if not hasattr(self._org, "enable_u10"):
+                    self.close()
+                    raise RuntimeError(f"Loaded core at {root} does not support U10 (enable_u10 missing).")
+                self._org.enable_u10(self._u10_write_cuts)
 
-        # Pure lexicon bijection (label <-> orthogonal site index & symbol ID); NO facts stored here!
+        # Pure lexicon bijection (label <-> site index & symbol ID); NO facts or CLR plasticity stored here!
         self._label_to_site: dict[str, int] = {}
         self._site_to_display: dict[int, str] = {}
         self._symbol_to_display: dict[int, str] = {}
+        self._site_vectors: dict[int, tuple[float, ...]] = {}
         self._opened_edges: set[tuple[int, int]] = set()
         self._leaf_id: int = 0
         self._symbol_base: int = 1000
 
     @property
     def backend_name(self) -> str:
-        tag = "coherence-core-u10" if self._u10_enabled else "coherence-core-u9"
+        if self._u11_enabled:
+            tag = "coherence-core-u12"
+        elif self._u10_enabled:
+            tag = "coherence-core-u10"
+        else:
+            tag = "coherence-core-u9"
         return f"{tag}:{self._build_id[:12]}"
+
+    @property
+    def u11_enabled(self) -> bool:
+        return self._u11_enabled
+
+    @property
+    def archive_m(self) -> int:
+        return self._archive_m
+
+    @property
+    def site_vectors(self) -> dict[int, tuple[float, ...]]:
+        return dict(self._site_vectors)
 
     @property
     def u10_enabled(self) -> bool:
@@ -436,19 +553,28 @@ class PurePhysicsU9Bridge:
     def state_digest(self) -> str:
         return str(self._org.state_digest())
 
-    def admit_symbol(self, label: str) -> int:
-        """Admit a symbol into U9's orthogonal site manifold if not already present."""
+    def admit_symbol(self, label: str, *, vector: Sequence[float] | None = None) -> int:
+        """Admit a symbol into compiled core's site manifold if not already present."""
         key = _norm_label(label)
         if key in self._label_to_site:
             return self._label_to_site[key]
-        if len(self._label_to_site) >= self._dim:
-            raise RuntimeError(f"U9 site capacity exhausted ({self._dim})")
+        if len(self._label_to_site) >= self._v_cap:
+            raise RuntimeError(f"Core site capacity exhausted ({self._v_cap})")
         next_idx = len(self._label_to_site)
         sym_id = self._symbol_base + next_idx
-        site_idx = self._org.admit_site(sym_id, self._basis(next_idx))
+        if vector is not None:
+            vec = [float(x) for x in vector]
+            if len(vec) != self._dim:
+                raise ValueError(f"Expected vector dim {self._dim}, got {len(vec)}")
+        else:
+            if next_idx >= self._dim:
+                raise RuntimeError(f"Orthogonal basis exhausted ({self._dim}); supply explicit vector.")
+            vec = self._basis(next_idx)
+        site_idx = self._org.admit_site(sym_id, vec)
         self._label_to_site[key] = site_idx
         self._site_to_display[site_idx] = label.strip()
         self._symbol_to_display[sym_id] = label.strip()
+        self._site_vectors[site_idx] = tuple(vec)
         return site_idx
 
     def _lookup_site(self, label: str) -> int | None:
@@ -612,20 +738,41 @@ class PurePhysicsU9Bridge:
             detail=f"u9_lookahead_rounds={ahead.rounds}",
         )
 
-    def reflect_checkpoint_roundtrip(self, *, shift: int = 3) -> tuple[str, str, int]:
-        """Save and wake the live U9 organism through an orthogonal reflection Q in O(D).
+    def inspect_archive_page(self, page_id: int) -> tuple[Any, list[float], list[float], list[int]]:
+        """Read compiled `archive.rs:214` page metadata, key, value, and direct provenance sources."""
+        if not self._u11_enabled or self._archive_m <= 0:
+            raise RuntimeError("Stage-2 archive requires archive_m > 0 (`create_u11(m > 0)`).")
+        return self._org.archive_page(int(page_id))
 
-        Returns `(digest_before, digest_after, blob_bytes)` proving exact 0-bit continuity
-        across sleep/wake and orthogonal coordinate reflection.
+    def reflect_checkpoint_roundtrip(
+        self,
+        *,
+        shift: int = 3,
+        q_mat: Sequence[float] | None = None,
+        reflect_mode: int = 0,
+        decode_mode: int = 1,
+    ) -> tuple[str, str, int]:
+        """Save and wake the live organism through an orthogonal reflection `Q in O(D)`.
+
+        Supports BOTH signed-permutation (`reflect_mode=0, decode_mode=1`) AND full dense
+        `det(Q) = -1` Householder reflection (`reflect_mode=2, decode_mode=3`).
         """
-        q_mat = _signed_permutation_matrix(self._dim, shift=shift)
+        eff_q = (
+            [float(x) for x in q_mat]
+            if q_mat is not None
+            else (
+                _householder_reflection_matrix(self._dim)
+                if reflect_mode == 2
+                else _signed_permutation_matrix(self._dim, shift=shift)
+            )
+        )
         digest_before = self.state_digest()
         entries, _ = self._org.books()
-        blob = self._org.save_reflected(q_mat, reflect_mode=0)
+        blob = self._org.save_reflected(eff_q, reflect_mode=int(reflect_mode))
         self._org = self._u7.OrganismU7.wake_reflected(
             blob,
-            q_mat,
-            decode_mode=1,
+            eff_q,
+            decode_mode=int(decode_mode),
             expected_lifetime=self._lifetime,
             expected_ledger_head=entries,
             custody_path=self._custody_path,
@@ -647,211 +794,9 @@ class PurePhysicsU9Bridge:
             self._tmpdir = None
 
 
-# Clean alias emphasizing support for both certified U9 and U10 compiled cores.
+# Clean aliases emphasizing compiled U12 (`create_u11(m > 0)`) as the sole plasticity owner.
 PurePhysicsCoreBridge = PurePhysicsU9Bridge
-
-
-class PurePhysicsCLRCore:
-    """Self-contained pure-Python CLR coupled-oscillator core fallback (zero external binary needed).
-
-    Implements the same `PurePhysicsCore` interface using literal `Foundation/Rung0_Substrate/CLR.lean`
-    `clr_step` coupling dynamics for unit testing when the compiled U9 dylib is unavailable.
-    """
-
-    def __init__(
-        self,
-        *,
-        eta: float = CLR_ETA_DEFAULT,
-        r: float = CLR_R,
-        k_max: float = CLR_K_MAX,
-        k_init: float = 0.8,
-        hold_margin: float = 0.10,
-    ) -> None:
-        self._eta = float(eta)
-        self._r = float(r)
-        self._k_max = float(k_max)
-        self._k_init = float(k_init)
-        self._hold_margin = float(hold_margin)
-        self._symbols: dict[str, str] = {}
-        self._edges: dict[tuple[str, str], float] = {}
-        self._context_edges: dict[tuple[str, str, str], float] = {}
-        self._current_context: str | None = None
-
-    @property
-    def backend_name(self) -> str:
-        return "pure-python-clr-core"
-
-    def state_digest(self) -> str:
-        payload = json.dumps(
-            {
-                "symbols": sorted(self._symbols.items()),
-                "edges": [(k[0], k[1], round(v, 9)) for k, v in sorted(self._edges.items())],
-                "ctx_edges": [
-                    (k[0], k[1], k[2], round(v, 9)) for k, v in sorted(self._context_edges.items())
-                ],
-                "ctx": self._current_context,
-            },
-            sort_keys=True,
-        ).encode("utf-8")
-        return hashlib.sha256(payload).hexdigest()
-
-    def admit_symbol(self, label: str) -> int:
-        key = _norm_label(label)
-        if key not in self._symbols:
-            self._symbols[key] = label.strip()
-        return list(self._symbols.keys()).index(key)
-
-    def teach_fact(self, subject: str, obj: str, *, repeats: int = 3) -> CoreVerdict:
-        sk, ok = _norm_label(subject), _norm_label(obj)
-        self.admit_symbol(subject)
-        self.admit_symbol(obj)
-        k_val = self._edges.get((sk, ok), self._k_init)
-        for _ in range(max(1, int(repeats))):
-            k_val = clr_step([k_val], [1.0], eta=self._eta, r=self._r, k_max=self._k_max)[0]
-        self._edges[(sk, ok)] = k_val
-        if self._current_context is not None:
-            ck = self._context_edges.get((self._current_context, sk, ok), self._k_init)
-            for _ in range(max(1, int(repeats))):
-                ck = clr_step([ck], [1.0], eta=self._eta, r=self._r, k_max=self._k_max)[0]
-            self._context_edges[(self._current_context, sk, ok)] = ck
-        return CoreVerdict(
-            act="LEARNED",
-            held=False,
-            core_backend=self.backend_name,
-            state_digest=self.state_digest(),
-            query_subject=self._symbols[sk],
-            answer=self._symbols[ok],
-            margin=k_val,
-        )
-
-    def set_context(self, situation: str) -> CoreVerdict:
-        ck = _norm_label(situation)
-        self.admit_symbol(situation)
-        self._current_context = ck
-        return CoreVerdict(
-            act="CONTEXT_SET",
-            held=False,
-            core_backend=self.backend_name,
-            state_digest=self.state_digest(),
-            query_subject=self._symbols[ck],
-            answer=self._symbols[ck],
-        )
-
-    def ask_fact(self, subject: str, *, read_cut_mask: int = 0) -> CoreVerdict:
-        dig = self.state_digest()
-        sk = _norm_label(subject)
-        if read_cut_mask != 0 or sk not in self._symbols:
-            return CoreVerdict(
-                act="HOLD",
-                held=True,
-                core_backend=self.backend_name,
-                state_digest=dig,
-                query_subject=subject.strip(),
-                cut_mask=read_cut_mask,
-            )
-        cands: dict[str, float] = {}
-        if self._current_context is not None:
-            for (ctx, s, o), k in self._context_edges.items():
-                if ctx == self._current_context and s == sk:
-                    cands[o] = k
-        if not cands:
-            for (s, o), k in self._edges.items():
-                if s == sk:
-                    cands[o] = k
-        if not cands:
-            return CoreVerdict(
-                act="HOLD",
-                held=True,
-                core_backend=self.backend_name,
-                state_digest=dig,
-                query_subject=self._symbols[sk],
-            )
-        ranked = sorted(cands.items(), key=lambda kv: (-kv[1], kv[0]))
-        top_o, top_k = ranked[0]
-        sec_k = ranked[1][1] if len(ranked) > 1 else 0.0
-        margin = (top_k - sec_k) / max(top_k, 1e-9)
-        if margin < self._hold_margin:
-            return CoreVerdict(
-                act="HOLD",
-                held=True,
-                core_backend=self.backend_name,
-                state_digest=dig,
-                query_subject=self._symbols[sk],
-                margin=margin,
-            )
-        return CoreVerdict(
-            act="ASSERT",
-            held=False,
-            core_backend=self.backend_name,
-            state_digest=dig,
-            query_subject=self._symbols[sk],
-            answer=self._symbols[top_o],
-            margin=margin,
-        )
-
-    def plan_path(self, start: str, goal: str, *, read_cut_mask: int = 0) -> CoreVerdict:
-        dig = self.state_digest()
-        sk, gk = _norm_label(start), _norm_label(goal)
-        if read_cut_mask != 0 or sk not in self._symbols or gk not in self._symbols:
-            return CoreVerdict(
-                act="HOLD",
-                held=True,
-                core_backend=self.backend_name,
-                state_digest=dig,
-                query_subject=f"{start.strip()} -> {goal.strip()}",
-                cut_mask=read_cut_mask,
-            )
-        # Backward belief-wave propagation matching U9 look_ahead: worth <- max(worth, R(K)*worth_next)
-        from coherence_llm.living.kernels import bessel_i0_i1_ratio
-
-        worth: dict[str, float] = {n: (1.0 if n == gk else 0.0) for n in self._symbols}
-        best_next: dict[str, str] = {}
-        for _ in range(len(self._symbols)):
-            changed = False
-            for (u, v), k in self._edges.items():
-                cand = bessel_i0_i1_ratio(k) * worth.get(v, 0.0)
-                if cand > worth.get(u, 0.0) + 1e-12:
-                    worth[u] = cand
-                    best_next[u] = v
-                    changed = True
-            if not changed:
-                break
-        if worth.get(sk, 0.0) <= 0.0:
-            return CoreVerdict(
-                act="HOLD",
-                held=True,
-                core_backend=self.backend_name,
-                state_digest=dig,
-                query_subject=f"{self._symbols[sk]} -> {self._symbols[gk]}",
-            )
-        way = [self._symbols[sk]]
-        cur = sk
-        seen = {sk}
-        while cur != gk and cur in best_next:
-            nxt = best_next[cur]
-            if nxt in seen:
-                break
-            seen.add(nxt)
-            way.append(self._symbols[nxt])
-            cur = nxt
-        if cur != gk:
-            return CoreVerdict(
-                act="HOLD",
-                held=True,
-                core_backend=self.backend_name,
-                state_digest=dig,
-                query_subject=f"{self._symbols[sk]} -> {self._symbols[gk]}",
-            )
-        return CoreVerdict(
-            act="PATH",
-            held=False,
-            core_backend=self.backend_name,
-            state_digest=dig,
-            query_subject=f"{self._symbols[sk]} -> {self._symbols[gk]}",
-            answer=" -> ".join(way),
-            path=tuple(way),
-            margin=worth[sk],
-        )
+PurePhysicsU12Bridge = PurePhysicsU9Bridge
 
 
 # ==============================================================================

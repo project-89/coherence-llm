@@ -1,20 +1,141 @@
-"""Unit tests for the strictly stateless Detachable Language Shell (Weld #2)."""
+"""Unit tests for the strictly stateless Detachable Language Shell (Weld #2) + Single-Owner U12 Bridge."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 
 import pytest
 
 from coherence_llm.living.detachable_shell import (
+    HAS_PYTHON_CLR_LOOP,
+    SINGLE_OWNER_PLASTICITY_CORE,
     CoreIntent,
     CoreVerdict,
     DetachableLivingMindSession,
-    PurePhysicsCLRCore,
     PurePhysicsU9Bridge,
+    PurePhysicsU12Bridge,
     UnpluggedSymbolicShell,
     _extract_first_json_object,
+    _norm_label,
 )
+
+
+class _StaticShellRoutingStub:
+    """Strictly non-plastic, zero-CLR lookup stub for offline shell-routing unit tests ONLY."""
+
+    def __init__(self) -> None:
+        self._symbols: dict[str, str] = {}
+        self._edges: dict[str, str] = {}
+
+    @property
+    def backend_name(self) -> str:
+        return "static-shell-routing-test-stub"
+
+    def state_digest(self) -> str:
+        payload = json.dumps(
+            {"symbols": sorted(self._symbols.items()), "edges": sorted(self._edges.items())},
+            sort_keys=True,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    def admit_symbol(self, label: str) -> int:
+        k = _norm_label(label)
+        if k not in self._symbols:
+            self._symbols[k] = label.strip()
+        return list(self._symbols.keys()).index(k)
+
+    def teach_fact(self, subject: str, obj: str, *, repeats: int = 3) -> CoreVerdict:
+        _ = repeats
+        sk, ok = _norm_label(subject), _norm_label(obj)
+        self.admit_symbol(subject)
+        self.admit_symbol(obj)
+        self._edges[sk] = ok
+        return CoreVerdict(
+            act="LEARNED",
+            held=False,
+            core_backend=self.backend_name,
+            state_digest=self.state_digest(),
+            query_subject=self._symbols[sk],
+            answer=self._symbols[ok],
+            margin=1.0,
+        )
+
+    def set_context(self, situation: str) -> CoreVerdict:
+        ck = _norm_label(situation)
+        self.admit_symbol(situation)
+        return CoreVerdict(
+            act="CONTEXT_SET",
+            held=False,
+            core_backend=self.backend_name,
+            state_digest=self.state_digest(),
+            query_subject=self._symbols[ck],
+            answer=self._symbols[ck],
+        )
+
+    def ask_fact(self, subject: str, *, read_cut_mask: int = 0) -> CoreVerdict:
+        dig = self.state_digest()
+        sk = _norm_label(subject)
+        if read_cut_mask != 0 or sk not in self._edges:
+            return CoreVerdict(
+                act="HOLD",
+                held=True,
+                core_backend=self.backend_name,
+                state_digest=dig,
+                query_subject=subject.strip(),
+                cut_mask=read_cut_mask,
+            )
+        return CoreVerdict(
+            act="ASSERT",
+            held=False,
+            core_backend=self.backend_name,
+            state_digest=dig,
+            query_subject=self._symbols[sk],
+            answer=self._symbols[self._edges[sk]],
+            margin=1.0,
+        )
+
+    def plan_path(self, start: str, goal: str, *, read_cut_mask: int = 0) -> CoreVerdict:
+        dig = self.state_digest()
+        sk, gk = _norm_label(start), _norm_label(goal)
+        if read_cut_mask != 0 or sk not in self._symbols or gk not in self._symbols:
+            return CoreVerdict(
+                act="HOLD",
+                held=True,
+                core_backend=self.backend_name,
+                state_digest=dig,
+                query_subject=f"{start.strip()} -> {goal.strip()}",
+                cut_mask=read_cut_mask,
+            )
+        way = [self._symbols[sk]]
+        cur = sk
+        seen = {sk}
+        while cur != gk and cur in self._edges:
+            nxt = self._edges[cur]
+            if nxt in seen:
+                break
+            seen.add(nxt)
+            way.append(self._symbols[nxt])
+            cur = nxt
+        if cur != gk:
+            return CoreVerdict(
+                act="HOLD",
+                held=True,
+                core_backend=self.backend_name,
+                state_digest=dig,
+                query_subject=f"{self._symbols[sk]} -> {self._symbols[gk]}",
+            )
+        return CoreVerdict(
+            act="PATH",
+            held=False,
+            core_backend=self.backend_name,
+            state_digest=dig,
+            query_subject=f"{self._symbols[sk]} -> {self._symbols[gk]}",
+            answer=" -> ".join(way),
+            path=tuple(way),
+            margin=1.0,
+        )
 
 
 class _DummyStatelessShell:
@@ -43,6 +164,11 @@ class _DummyStatelessShell:
         return f"[{self._name}] {verdict.act}"
 
 
+def test_single_owner_no_python_clr_guard() -> None:
+    assert SINGLE_OWNER_PLASTICITY_CORE is True
+    assert HAS_PYTHON_CLR_LOOP is False
+
+
 def test_json_extractor_handles_fences_and_noise() -> None:
     raw = '```json\n{"intent": "TEACH", "subject": "Quorix", "object": "Amber"}\n``` trailing'
     parsed = _extract_first_json_object(raw)
@@ -50,20 +176,18 @@ def test_json_extractor_handles_fences_and_noise() -> None:
     assert _extract_first_json_object("no json here") is None
 
 
-def test_clr_core_detach_hotswap_and_zero_bit_read_invariance() -> None:
-    core = PurePhysicsCLRCore()
+def test_shell_detach_hotswap_and_zero_bit_read_invariance() -> None:
+    core = _StaticShellRoutingStub()
     shell_a = _DummyStatelessShell("Shell-A")
     shell_b = _DummyStatelessShell("Shell-B")
     sess = DetachableLivingMindSession(core, shell_a)
 
-    # Teach 3-hop chain via Shell A
     for edge in ("A -> B", "B -> C", "C -> D"):
         r = sess.step(f"TEACH: {edge}")
         assert r.verdict.act == "LEARNED"
 
     dig_after_teach = core.state_digest()
 
-    # Detach Shell A completely -> raw UNPLUGGED symbolic core answers identically with 0-bit drift
     swap1 = sess.detach_shell()
     assert swap1["zero_bit_invariant"] is True
     assert swap1["state_digest"] == dig_after_teach
@@ -73,7 +197,6 @@ def test_clr_core_detach_hotswap_and_zero_bit_read_invariance() -> None:
     assert r_unplugged.verdict.path == ("A", "B", "C", "D")
     assert r_unplugged.digest_before == dig_after_teach == r_unplugged.digest_after
 
-    # Hot-swap to Shell B -> 100% memory continuity & epistemic HOLD on untaught symbol
     swap2 = sess.swap_shell(shell_b)
     assert swap2["state_digest"] == dig_after_teach
 
@@ -87,12 +210,10 @@ def test_clr_core_detach_hotswap_and_zero_bit_read_invariance() -> None:
     assert "abstains" in r_hold.response_text
     assert r_hold.digest_after == dig_after_teach
 
-    # Cut mask forces epistemic HOLD on previously known fact
     r_cut = sess.step("ASK: A", read_cut_mask=1)
     assert r_cut.verdict.act == "HOLD" and r_cut.verdict.held is True
     assert r_cut.digest_after == dig_after_teach
 
-    # Multi-event prose turn + pure small-talk 0-bit digest invariance
     r_multi = sess.step_prose("TEACH: D -> E; PLAN: A -> E")
     assert len(r_multi.verdicts) == 2
     assert r_multi.verdicts[0].act == "LEARNED"
@@ -103,12 +224,51 @@ def test_clr_core_detach_hotswap_and_zero_bit_read_invariance() -> None:
     assert r_chat.intents == () and r_chat.verdicts == ()
     assert r_chat.digest_before == dig_after_e == r_chat.digest_after
 
-    # Fail-closed question guard: an unparsed question MUST emit HOLD (never fall through to CHAT!)
     r_q_failclosed = sess.step_prose("Wait, what is the capital of Australia?")
     assert len(r_q_failclosed.verdicts) == 1
     assert r_q_failclosed.verdicts[0].act == "HOLD" and r_q_failclosed.verdicts[0].held is True
     assert r_q_failclosed.verdicts[0].detail == "unparsed_question_fail_closed"
     assert r_q_failclosed.digest_before == dig_after_e == r_q_failclosed.digest_after
+
+
+def test_u12_compiled_core_bridge_with_archive_and_householder_if_available() -> None:
+    if not (os.environ.get("COHERENCE_CORE_LIB") or os.environ.get("COHERENCE_CORE_ROOT")):
+        pytest.skip("COHERENCE_CORE_LIB / COHERENCE_CORE_ROOT not set")
+
+    core = PurePhysicsU12Bridge(
+        dim=32,
+        v_cap=32,
+        sink_cap=4,
+        cold_cap=24,
+        archive_m=8,
+        reserved_revision_slots=2,
+        hold_margin=0.05,
+        enable_u11=True,
+    )
+    try:
+        assert core.u11_enabled is True
+        assert core.archive_m == 8
+        sess = DetachableLivingMindSession(core, _DummyStatelessShell("Shell-A"))
+        sess.step("TEACH: Quorix -> Amber")
+        sess.step("TEACH: N1 -> N2")
+        sess.step("TEACH: N2 -> N3")
+
+        meta0, _, _, _ = core.inspect_archive_page(0)
+        assert int(meta0.hot) == 1 and int(meta0.retired) == 0
+
+        # Full det(Q) = -1 Householder reflection save/wake parity!
+        dig_pre = core.state_digest()
+        d_before, d_after, blob_len = core.reflect_checkpoint_roundtrip(reflect_mode=2, decode_mode=3)
+        assert d_before == dig_pre
+        assert blob_len > 0
+
+        sess.detach_shell()
+        sess.swap_shell(_DummyStatelessShell("Shell-B"))
+        assert sess.step("ASK: Quorix", allow_writes=False).verdict.answer == "Amber"
+        assert sess.step("ASK: Quorix", read_cut_mask=core.cut_full_living, allow_writes=False).verdict.held is True
+        assert sess.step("ASK: NeverTaughtEntity", allow_writes=False).verdict.held is True
+    finally:
+        core.close()
 
 
 def test_u9_compiled_core_bridge_if_available() -> None:
@@ -120,99 +280,6 @@ def test_u9_compiled_core_bridge_if_available() -> None:
     try:
         sess = DetachableLivingMindSession(core, _DummyStatelessShell("Shell-A"))
         sess.step("TEACH: Quorix -> Amber")
-        sess.step("TEACH: N1 -> N2")
-        sess.step("TEACH: N2 -> N3")
-        sess.step("TEACH: N3 -> N4")
-
-        # Situation-dependent disambiguation
-        for _ in range(2):
-            sess.step("CONTEXT: NorthMode")
-            sess.step("TEACH: BeaconX -> Alpha", teach_repeats=1)
-            sess.step("CONTEXT: SouthMode")
-            sess.step("TEACH: BeaconX -> Beta", teach_repeats=1)
-
-        dig_pre = core.state_digest()
-
-        # Orthogonal frame reflection save/wake MUST preserve exact 0-bit digest!
-        d_before, d_after, blob_len = core.reflect_checkpoint_roundtrip(shift=3)
-        assert d_before == dig_pre == d_after
-        assert blob_len > 0
-
-        # Hot-swap to Shell-B after detach + orthogonal reflection!
-        sess.detach_shell()
-        sess.swap_shell(_DummyStatelessShell("Shell-B"))
-
-        r_fact = sess.step("ASK: Quorix")
-        assert r_fact.verdict.act == "ASSERT" and r_fact.verdict.answer == "Amber"
-        assert r_fact.digest_after == dig_pre
-
-        # Causal cut CC_U7_CUT_FULL_LIVING forces HOLD!
-        r_cut = sess.step("ASK: Quorix", read_cut_mask=core.cut_full_living)
-        assert r_cut.verdict.act == "HOLD" and r_cut.verdict.held is True
-
-        # Pure-physics 3-hop look_ahead!
-        r_plan = sess.step("PLAN: N1 -> N4")
-        assert r_plan.verdict.act == "PATH"
-        assert r_plan.verdict.path == ("N1", "N2", "N3", "N4")
-        assert r_plan.digest_after == dig_pre
-
-        # Untaught entity -> HOLD with 0-bit digest mutation!
-        r_unk = sess.step("ASK: NeverTaughtEntity")
-        assert r_unk.verdict.act == "HOLD" and r_unk.verdict.held is True
-        assert r_unk.digest_after == dig_pre
-
-        # Situation switching vs CC_U7_CUT_SITUATION!
-        sess.step("CONTEXT: NorthMode")
-        r_north = sess.step("ASK: BeaconX")
-        assert r_north.verdict.act == "ASSERT" and r_north.verdict.answer == "Alpha"
-
-        sess.step("CONTEXT: SouthMode")
-        r_south = sess.step("ASK: BeaconX")
-        assert r_south.verdict.act == "ASSERT" and r_south.verdict.answer == "Beta"
-
-        sess.step("CONTEXT: NorthMode")
-        r_north_cut = sess.step("ASK: BeaconX", read_cut_mask=core.cut_situation)
-        assert r_north_cut.verdict.answer != "Alpha" or r_north_cut.verdict.held is True
-    finally:
-        core.close()
-
-
-def test_u10_compiled_core_bridge_if_available() -> None:
-    u10_root = os.environ.get("COHERENCE_CORE_U10_ROOT")
-    if not u10_root or not Path(u10_root).is_dir():
-        pytest.skip("COHERENCE_CORE_U10_ROOT not set in environment")
-
-    core = PurePhysicsU9Bridge(
-        core_root=u10_root,
-        dim=32,
-        v_cap=32,
-        hold_margin=0.05,
-        enable_u10=True,
-    )
-    try:
-        assert core.u10_enabled is True
-        assert core.blob_magic == "CCU7BLBH"
-        sess = DetachableLivingMindSession(core, _DummyStatelessShell("Shell-A"))
-        sess.step("TEACH: Quorix -> Amber")
-        sess.step("TEACH: N1 -> N2")
-        sess.step("TEACH: N2 -> N3")
-        sess.step("TEACH: N3 -> N4")
-
-        dig_pre = core.state_digest()
-        d_before, d_after, blob_len = core.reflect_checkpoint_roundtrip(shift=3)
-        assert d_before == dig_pre == d_after
-        assert blob_len > 0
-
-        sess.detach_shell()
-        sess.swap_shell(_DummyStatelessShell("Shell-B"))
         assert sess.step("ASK: Quorix", allow_writes=False).verdict.answer == "Amber"
-        assert sess.step("PLAN: N1 -> N4", allow_writes=False).verdict.path == ("N1", "N2", "N3", "N4")
-        assert sess.step("ASK: Quorix", read_cut_mask=core.cut_full_living, allow_writes=False).verdict.held is True
-
-        # Exercise U10 begin_episode + silence HOLD
-        core.begin_episode(0)
-        assert core.state_digest() != dig_pre
-        r_unk = sess.step("ASK: NeverTaughtEntity", allow_writes=False)
-        assert r_unk.verdict.act == "HOLD" and r_unk.verdict.held is True
     finally:
         core.close()

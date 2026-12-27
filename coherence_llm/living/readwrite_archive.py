@@ -1,38 +1,75 @@
-"""Living Read/Write FoldCore Archive with Literal CLR Plasticity & Provenance Cooling.
+"""Single-Owner Bidirectional Archive Provenance & Visibility Mirror (`readwrite_archive.py`).
 
-Implements persistent cross-session memory growth (`dK/dt != 0` across sessions) with zero
-neural-network weight updates:
-  1. **Certainty-Gated Consolidation Write-Back:** verified clean-desk multi-hop deductions
-     that clear `tau_write` are written back as high-coupling shortcut pages (`clr_step`
-     boost at `c_align = 1.0`) recording exact `source_pages` provenance.
-  2. **Provenance-Coupled Contradiction Cooling:** when mirror-symmetric silent `Q3`
-     deliberation resolves a superseding revision, literal `clr_step` decay (`c_align = 0.0`)
-     cools the superseded page AND transitively cools every derived consolidated shortcut
-     descended from it into the `cold_audit` tier (preserving complete audit history — never
-     deleting pages!).
-  3. **Lossless JSON persistence (`to_dict` / `from_dict`)** for cross-session resume.
+Layer-1 `Apache-2.0` host metadata & provenance ledger paired with compiled `coherence-core`
+`U12` (`create_u11(m > 0)`), obeying the Stage 3 single-owner plasticity boundary (`Astra P1-05`):
+  - **ZERO Python `clr_step` / `dK/dt` plasticity loops:** compiled `coherence-core` Stage 2
+    (`cc_u7_archive_consolidate`, `cc_u7_archive_patch_or_unfold`, `cc_u7_archive_page`,
+    `cc_u7_wavefront`) is the sole owner of coupling plasticity and 3-tier cooling.
+  - **`(lineage, page_id)` Keying & Native 3-Tier Semantic Visibility:** keys host metadata
+    strictly by `(lineage, page_id)` (`ArchivePageKey`) and reads semantic visibility
+    (`HOT` / `COLD_AUDIT` / `RETIRED`) directly from compiled `archive_page(...)` metadata
+    (`archive.rs:214` — NEVER inferred from physical `sink` / `cold` slot counts!).
+  - **Lossless JSON Metadata Persistence (`to_dict` / `from_dict`):** preserves human-readable
+    text labels, provenance tuples, and audit history without duplicating oscillator physics.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
-from coherence_llm.living.kernels import CLR_ETA_DEFAULT, CLR_K_MAX, CLR_R, clr_step
+SINGLE_OWNER_PLASTICITY_CORE: bool = True
+HAS_PYTHON_CLR_LOOP: bool = False
+
+VISIBILITY_HOT: str = "HOT"
+VISIBILITY_COLD_AUDIT: str = "COLD_AUDIT"
+VISIBILITY_RETIRED: str = "RETIRED"
+
+_TIER_TO_VISIBILITY: dict[str, str] = {
+    "hot": VISIBILITY_HOT,
+    "cold_audit": VISIBILITY_COLD_AUDIT,
+    "retired": VISIBILITY_RETIRED,
+}
+
+
+@dataclass(frozen=True)
+class ArchivePageKey:
+    """Lineage-scoped archive page identity (`(lineage, page_id)`)."""
+
+    lineage: str
+    page_id: int
+
+
+def classify_compiled_page_visibility(meta: Any) -> str:
+    """Map compiled `U11PageC` metadata (`archive.rs:214`) to canonical 3-tier semantic visibility."""
+    if int(getattr(meta, "retired", 0)) != 0:
+        return VISIBILITY_RETIRED
+    if int(getattr(meta, "hot", 0)) != 0:
+        return VISIBILITY_HOT
+    return VISIBILITY_COLD_AUDIT
 
 
 @dataclass
 class LivingFoldPage:
-    """Single episode or consolidated shortcut page inside a Living Read/Write FoldCore."""
+    """Host text & provenance record mirroring one compiled `coherence-core` archive page."""
 
     page_id: int
     session: int
     text: str
     K: float = 1.6
     kind: str = "raw"                      # "raw" | "consolidated" | "revision"
-    source_pages: tuple[int, ...] = ()     # Causal provenance links for transitive cooling
-    tier: str = "hot"                      # "hot" | "cold_audit"
+    source_pages: tuple[int, ...] = ()     # Causal provenance links for audit & unfold
+    tier: str = "hot"                      # "hot" | "cold_audit" | "retired"
     certainty: float = 1.0
+    lineage: str = "default"
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def key(self) -> ArchivePageKey:
+        return ArchivePageKey(lineage=self.lineage, page_id=int(self.page_id))
+
+    @property
+    def semantic_visibility(self) -> str:
+        return _TIER_TO_VISIBILITY.get(self.tier, VISIBILITY_COLD_AUDIT)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -44,6 +81,7 @@ class LivingFoldPage:
             "source_pages": list(self.source_pages),
             "tier": self.tier,
             "certainty": self.certainty,
+            "lineage": self.lineage,
             "metadata": dict(self.metadata),
         }
 
@@ -58,12 +96,24 @@ class LivingFoldPage:
             source_pages=tuple(int(x) for x in data.get("source_pages", ())),
             tier=str(data.get("tier", "hot")),
             certainty=float(data.get("certainty", 1.0)),
+            lineage=str(data.get("lineage", "default")),
             metadata=dict(data.get("metadata", {})),
         )
 
 
 class LivingReadWriteFoldCore:
-    """Persistent read/write living archive governed by Foundation CLR coupling plasticity."""
+    """Single-owner host metadata & provenance mirror for compiled `coherence-core` Stage-2 archives.
+
+    Contains ZERO Python `clr_step` / `dK/dt` plasticity loops:
+      - When bound to a compiled `coherence-core` `U12` handle (`bind_core(org)` /
+        `sync_visibility_from_core(org)`), `HOT` / `COLD_AUDIT` / `RETIRED` visibility and
+        strength telemetry are read directly from compiled `archive_page(...)` metadata.
+      - Offline metadata methods record authoritative tier & provenance transitions
+        deterministically without simulating local Python oscillator dynamics.
+    """
+
+    SINGLE_OWNER_PLASTICITY_CORE: bool = True
+    HAS_PYTHON_CLR_LOOP: bool = False
 
     def __init__(
         self,
@@ -71,19 +121,46 @@ class LivingReadWriteFoldCore:
         k_init: float = 1.6,
         k_hot: float = 2.4,
         k_cold_threshold: float = 0.35,
-        clr_eta: float = CLR_ETA_DEFAULT,
-        clr_r: float = CLR_R,
-        clr_k_max: float = CLR_K_MAX,
+        lineage: str = "default",
     ) -> None:
         self.pages: list[LivingFoldPage] = []
+        self._by_key: dict[ArchivePageKey, LivingFoldPage] = {}
+        self.lineage = str(lineage)
         self.k_init = float(k_init)
         self.k_hot = float(k_hot)
         self.k_cold_threshold = float(k_cold_threshold)
-        self.clr_eta = float(clr_eta)
-        self.clr_r = float(clr_r)
-        self.clr_k_max = float(clr_k_max)
         self.write_events: list[dict[str, Any]] = []
         self.cool_events: list[dict[str, Any]] = []
+
+    def _register_page(self, pg: LivingFoldPage) -> int:
+        self.pages.append(pg)
+        self._by_key[pg.key] = pg
+        return pg.page_id
+
+    def get_by_key(self, lineage: str, page_id: int) -> LivingFoldPage | None:
+        return self._by_key.get(ArchivePageKey(lineage=str(lineage), page_id=int(page_id)))
+
+    def sync_visibility_from_core(self, core_org: Any, *, lineage: str | None = None) -> dict[str, int]:
+        """Synchronize 3-tier semantic visibility (`HOT` / `COLD_AUDIT` / `RETIRED`) directly from
+        compiled `coherence-core` `archive_page(...)` metadata (`archive.rs:214`)."""
+        eff_lineage = self.lineage if lineage is None else str(lineage)
+        counts = {VISIBILITY_HOT: 0, VISIBILITY_COLD_AUDIT: 0, VISIBILITY_RETIRED: 0}
+        fold_c = core_org.fold_counts()
+        total = int(getattr(fold_c, "total", len(self.pages)))
+        for pid in range(total):
+            meta, _, _, direct_sources = core_org.archive_page(pid)
+            vis = classify_compiled_page_visibility(meta)
+            counts[vis] += 1
+            tier = vis.lower()
+            strength_f = float(getattr(meta, "strength", 0)) / 1e9
+            key = ArchivePageKey(lineage=eff_lineage, page_id=pid)
+            pg = self._by_key.get(key)
+            if pg is not None:
+                pg.tier = tier
+                pg.K = strength_f
+                if direct_sources and not pg.source_pages:
+                    pg.source_pages = tuple(int(s) for s in direct_sources)
+        return counts
 
     def ingest_page(
         self,
@@ -92,20 +169,20 @@ class LivingReadWriteFoldCore:
         *,
         kind: str = "raw",
         metadata: dict[str, Any] | None = None,
+        page_id: int | None = None,
     ) -> int:
-        pid = len(self.pages)
-        self.pages.append(
-            LivingFoldPage(
-                page_id=pid,
-                session=int(session),
-                text=text,
-                K=self.k_init,
-                kind=kind,
-                tier="hot",
-                metadata=dict(metadata or {}),
-            )
+        pid = len(self.pages) if page_id is None else int(page_id)
+        pg = LivingFoldPage(
+            page_id=pid,
+            session=int(session),
+            text=text,
+            K=self.k_init,
+            kind=kind,
+            tier="hot",
+            lineage=self.lineage,
+            metadata=dict(metadata or {}),
         )
-        return pid
+        return self._register_page(pg)
 
     def write_consolidation(
         self,
@@ -116,13 +193,13 @@ class LivingReadWriteFoldCore:
         *,
         tau_write: float = 0.25,
         sleep_sources: bool = True,
-        relax_steps: int = 12,
         metadata: dict[str, Any] | None = None,
     ) -> int | None:
-        """Certainty-gated Sleep Consolidation: write a verified clean-desk shortcut page to hot
-        memory and (when `sleep_sources=True`) cool absorbed raw episodic `source_pages` via
-        literal CLR decay into `cold_audit` (shrinking hot memory and preventing unicity
-        collisions while preserving complete audit/unfold provenance)."""
+        """Record a certainty-gated consolidated shortcut and mark absorbed sources `cold_audit`.
+
+        Performs ZERO Python `clr_step` plasticity simulation; coupling dynamics belong solely
+        to compiled `coherence-core` `U12` (`cc_u7_archive_consolidate`).
+        """
         cert = float(certainty)
         if cert < float(tau_write):
             self.write_events.append(
@@ -130,20 +207,18 @@ class LivingReadWriteFoldCore:
             )
             return None
         pid = len(self.pages)
-        k_new = clr_step(
-            [self.k_hot], [1.0], eta=self.clr_eta, r=self.clr_r, k_max=self.clr_k_max
-        )[0]
         src_tuple = tuple(int(x) for x in source_pages)
-        self.pages.append(
+        self._register_page(
             LivingFoldPage(
                 page_id=pid,
                 session=int(session),
                 text=text,
-                K=k_new,
+                K=self.k_hot,
                 kind="consolidated",
                 source_pages=src_tuple,
                 tier="hot",
                 certainty=cert,
+                lineage=self.lineage,
                 metadata=dict(metadata or {}),
             )
         )
@@ -151,14 +226,8 @@ class LivingReadWriteFoldCore:
         if sleep_sources and src_tuple:
             for spid in src_tuple:
                 if 0 <= spid < len(self.pages) and self.pages[spid].tier == "hot":
-                    k_val = self.pages[spid].K
-                    for _ in range(max(1, int(relax_steps))):
-                        k_val = clr_step(
-                            [k_val], [0.0], eta=self.clr_eta, r=self.clr_r, k_max=self.clr_k_max
-                        )[0]
-                    self.pages[spid].K = k_val
-                    if self.pages[spid].K < self.k_cold_threshold:
-                        self.pages[spid].tier = "cold_audit"
+                    self.pages[spid].K = 0.0
+                    self.pages[spid].tier = "cold_audit"
                     slept_ids.append(spid)
         self.write_events.append(
             {
@@ -182,18 +251,9 @@ class LivingReadWriteFoldCore:
         *,
         tau_write: float = 0.25,
         sleep_revision: bool = True,
-        relax_steps: int = 12,
         metadata: dict[str, Any] | None = None,
     ) -> int | None:
-        """In-place certainty-gated shortcut patching on a live contradiction.
-
-        When an incoming `revision_pid` supersedes an existing consolidated shortcut
-        `old_shortcut_pid` in mirror-symmetric deliberation, writes a fresh patched shortcut
-        (`v2`) to hot memory with boosted CLR coupling, inherits the original upstream
-        provenance plus `(old_shortcut_pid, revision_pid)`, cools `old_shortcut_pid` (and
-        any downstream shortcuts descended from it) into `cold_audit`, and optionally sleeps
-        the absorbed `revision_pid` into `cold_audit` so 1-hop unicity stays sharp.
-        """
+        """Record an in-place shortcut patch mirroring compiled `cc_u7_archive_patch_or_unfold`."""
         cert = float(certainty)
         if cert < float(tau_write):
             self.write_events.append(
@@ -213,28 +273,22 @@ class LivingReadWriteFoldCore:
             raise IndexError(f"Invalid revision_pid: {revision_pid}")
 
         old_pg = self.pages[int(old_shortcut_pid)]
-        # Cool old shortcut + any stale descendants BEFORE creating the new patched page
-        cooled = self.cool_superseded_and_dependents(
-            {int(old_shortcut_pid)}, session=session, relax_steps=relax_steps
-        )
-        # Preserve full audit lineage (upstream raw sources + superseded v1 + superseding revision)
-        lineage = tuple(
+        cooled = self.cool_superseded_and_dependents({int(old_shortcut_pid)}, session=session)
+        lineage_ids = tuple(
             dict.fromkeys([*old_pg.source_pages, int(old_shortcut_pid), int(revision_pid)])
         )
         pid = len(self.pages)
-        k_new = clr_step(
-            [self.k_hot], [1.0], eta=self.clr_eta, r=self.clr_r, k_max=self.clr_k_max
-        )[0]
-        self.pages.append(
+        self._register_page(
             LivingFoldPage(
                 page_id=pid,
                 session=int(session),
                 text=patched_text,
-                K=k_new,
+                K=self.k_hot,
                 kind="consolidated",
-                source_pages=lineage,
+                source_pages=lineage_ids,
                 tier="hot",
                 certainty=cert,
+                lineage=self.lineage,
                 metadata={
                     "patched_from": int(old_shortcut_pid),
                     "revision_pid": int(revision_pid),
@@ -244,15 +298,9 @@ class LivingReadWriteFoldCore:
         )
         slept_rev = False
         if sleep_revision and self.pages[int(revision_pid)].tier == "hot":
-            k_val = self.pages[int(revision_pid)].K
-            for _ in range(max(1, int(relax_steps))):
-                k_val = clr_step(
-                    [k_val], [0.0], eta=self.clr_eta, r=self.clr_r, k_max=self.clr_k_max
-                )[0]
-            self.pages[int(revision_pid)].K = k_val
-            if self.pages[int(revision_pid)].K < self.k_cold_threshold:
-                self.pages[int(revision_pid)].tier = "cold_audit"
-                slept_rev = True
+            self.pages[int(revision_pid)].K = 0.0
+            self.pages[int(revision_pid)].tier = "cold_audit"
+            slept_rev = True
 
         self.write_events.append(
             {
@@ -270,7 +318,7 @@ class LivingReadWriteFoldCore:
         return pid
 
     def wake_pages(self, pids: set[int] | list[int]) -> list[int]:
-        """Provenance Unfold: re-awaken cold_audit source pages back to hot working memory."""
+        """Provenance Unfold metadata mirror: mark cold_audit source pages hot without deleting history."""
         woken: list[int] = []
         for pid in sorted(set(int(x) for x in pids)):
             if 0 <= pid < len(self.pages):
@@ -281,14 +329,18 @@ class LivingReadWriteFoldCore:
         return woken
 
     def cool_superseded_and_dependents(
-        self, superseded_pids: set[int] | list[int], session: int, *, relax_steps: int = 12
+        self,
+        superseded_pids: set[int] | list[int],
+        session: int,
+        *,
+        retire_roots: bool = False,
     ) -> list[int]:
-        """Cool superseded pages AND any derived shortcuts sharing provenance via literal CLR decay.
+        """Transitively mark superseded pages & dependent shortcuts `cold_audit` (or `retired`).
 
-        Pages are never deleted: once `K < k_cold_threshold`, they transition to `tier = "cold_audit"`
-        so active working memory stays clean while full historical auditability is preserved.
+        Preserves every page for full provenance auditability with ZERO Python `clr_step` loops.
         """
-        to_cool: set[int] = {int(p) for p in superseded_pids if 0 <= int(p) < len(self.pages)}
+        root_set: set[int] = {int(p) for p in superseded_pids if 0 <= int(p) < len(self.pages)}
+        to_cool: set[int] = set(root_set)
         changed = True
         while changed:
             changed = False
@@ -301,14 +353,8 @@ class LivingReadWriteFoldCore:
         cooled: list[int] = []
         for pid in sorted(to_cool):
             pg = self.pages[pid]
-            k_val = pg.K
-            for _ in range(max(1, int(relax_steps))):
-                k_val = clr_step(
-                    [k_val], [0.0], eta=self.clr_eta, r=self.clr_r, k_max=self.clr_k_max
-                )[0]
-            pg.K = k_val
-            if pg.K < self.k_cold_threshold:
-                pg.tier = "cold_audit"
+            pg.K = 0.0
+            pg.tier = "retired" if (retire_roots and pid in root_set) else "cold_audit"
             cooled.append(pid)
 
         self.cool_events.append({"session": int(session), "cooled_pages": cooled})
@@ -320,15 +366,24 @@ class LivingReadWriteFoldCore:
     def cold_audit_pages(self) -> list[LivingFoldPage]:
         return [p for p in self.pages if p.tier == "cold_audit"]
 
+    def retired_pages(self) -> list[LivingFoldPage]:
+        return [p for p in self.pages if p.tier == "retired"]
+
+    def visibility_counts(self) -> dict[str, int]:
+        counts = {VISIBILITY_HOT: 0, VISIBILITY_COLD_AUDIT: 0, VISIBILITY_RETIRED: 0}
+        for pg in self.pages:
+            counts[pg.semantic_visibility] += 1
+        return counts
+
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": "living_readwrite_foldcore_v1",
+            "schema_version": "living_readwrite_foldcore_v2_single_owner",
+            "lineage": self.lineage,
+            "single_owner_plasticity_core": SINGLE_OWNER_PLASTICITY_CORE,
+            "has_python_clr_loop": HAS_PYTHON_CLR_LOOP,
             "k_init": self.k_init,
             "k_hot": self.k_hot,
             "k_cold_threshold": self.k_cold_threshold,
-            "clr_eta": self.clr_eta,
-            "clr_r": self.clr_r,
-            "clr_k_max": self.clr_k_max,
             "pages": [p.to_dict() for p in self.pages],
             "write_events": list(self.write_events),
             "cool_events": list(self.cool_events),
@@ -340,11 +395,10 @@ class LivingReadWriteFoldCore:
             k_init=float(data.get("k_init", 1.6)),
             k_hot=float(data.get("k_hot", 2.4)),
             k_cold_threshold=float(data.get("k_cold_threshold", 0.35)),
-            clr_eta=float(data.get("clr_eta", CLR_ETA_DEFAULT)),
-            clr_r=float(data.get("clr_r", CLR_R)),
-            clr_k_max=float(data.get("clr_k_max", CLR_K_MAX)),
+            lineage=str(data.get("lineage", "default")),
         )
-        obj.pages = [LivingFoldPage.from_dict(p) for p in data.get("pages", ())]
+        for p_dict in data.get("pages", ()):
+            obj._register_page(LivingFoldPage.from_dict(p_dict))
         obj.write_events = list(data.get("write_events", ()))
         obj.cool_events = list(data.get("cool_events", ()))
         return obj
