@@ -122,8 +122,12 @@ class LivingCache:
                     "radar_box_max": layer.radar_box_max.to_cpu_list(),
                     "radar_box_min_pre": layer.radar_box_min_pre.to_cpu_list(),
                     "radar_box_max_pre": layer.radar_box_max_pre.to_cpu_list(),
+                    "radar_sub_pre": layer.radar_sub_pre.to_cpu_list(),
+                    "radar_sub_lab": layer.radar_sub_lab.to_cpu_list(),
                     "bath_sum_pre": _tensor_cpu(layer._bath_sum_pre),
                     "bath_sum_lab": _tensor_cpu(layer._bath_sum_lab),
+                    "sub_bath_sum_pre": _tensor_cpu(layer._sub_bath_sum_pre),
+                    "sub_bath_sum_lab": _tensor_cpu(layer._sub_bath_sum_lab),
                     "locked_top_blk": _tensor_cpu(layer._locked_top_blk),
                     "locked_blk_valid": _tensor_cpu(layer._locked_blk_valid),
                     "locked_remaining": int(layer._locked_remaining),
@@ -250,9 +254,16 @@ class LivingCache:
             layer.radar_box_max.load_from_list(ls["radar_box_max"], target_device=env_lab_dev)
             layer.radar_box_min_pre.load_from_list(ls.get("radar_box_min_pre", []), target_device=env_pre_dev)
             layer.radar_box_max_pre.load_from_list(ls.get("radar_box_max_pre", []), target_device=env_pre_dev)
+            layer.radar_sub_pre.load_from_list(ls.get("radar_sub_pre", []), target_device=pre_dev)
+            layer.radar_sub_lab.load_from_list(ls.get("radar_sub_lab", []), target_device=lab_dev)
             if "bath_sum_pre" in ls or "bath_sum_lab" in ls:
                 layer._bath_sum_pre = _to_device(ls.get("bath_sum_pre"), pre_dev)
                 layer._bath_sum_lab = _to_device(ls.get("bath_sum_lab"), lab_dev)
+                if "sub_bath_sum_pre" in ls or "sub_bath_sum_lab" in ls:
+                    layer._sub_bath_sum_pre = _to_device(ls.get("sub_bath_sum_pre"), pre_dev)
+                    layer._sub_bath_sum_lab = _to_device(ls.get("sub_bath_sum_lab"), lab_dev)
+                else:
+                    layer._rebuild_sub_bath_sums()
             else:
                 layer._rebuild_bath_sums()
             layer._locked_top_blk = _to_device(ls.get("locked_top_blk"), dev)

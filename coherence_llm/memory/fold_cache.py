@@ -70,20 +70,27 @@ class _RadarSlab:
 
     def append(self, x: torch.Tensor, *, target_device: torch.device | None = None) -> None:
         # x has shape [B, n_kv, 1, d_h]
+        self.append_batch(x, target_device=target_device)
+
+    def append_batch(self, x: torch.Tensor, *, target_device: torch.device | None = None) -> None:
+        # x has shape [B, n_kv, M, d_h]
+        m = int(x.shape[2])
+        if m == 0:
+            return
         dev = target_device if target_device is not None else x.device
         x16 = x.detach().to(device=dev, dtype=torch.float16)
-        if self.count >= self.capacity or self.buf is None:
-            min_cap = self.count + 1
-            step = 16 if min_cap <= 64 else (64 if min_cap <= 256 else 128)
-            new_cap = ((min_cap + step - 1) // step) * step
+        need = self.count + m
+        if need > self.capacity or self.buf is None:
+            step = 16 if need <= 64 else (64 if need <= 256 else 128)
+            new_cap = ((need + step - 1) // step) * step
             B_b, n_kv, _, d_h = x16.shape
             new_buf = torch.empty((B_b, n_kv, new_cap, d_h), dtype=torch.float16, device=dev)
             if self.buf is not None and self.count > 0:
                 new_buf[:, :, : self.count, :].copy_(self.buf[:, :, : self.count, :])
             self.buf = new_buf
             self.capacity = new_cap
-        self.buf[:, :, self.count : self.count + 1, :].copy_(x16)
-        self.count += 1
+        self.buf[:, :, self.count : need, :].copy_(x16)
+        self.count = need
 
     def as_tensor(self, device: torch.device, *, dtype: torch.dtype | None = None) -> torch.Tensor:
         if self.buf is None or self.count == 0:
@@ -157,6 +164,7 @@ class FoldKVConfig:
     kivi_group_size: int = 64
     radar_mode: str = "auto"            # "auto" | "ir_centroid_clean" | "content_ir_box" | "depth_adaptive_ir" | "exact_oracle"
     radar_center_bath: str = "none"     # "none" | "schur_proj" | "unit_centered" (strictly causal Rank-1 bath-mean cone suppression)
+    radar_subblocks: int = 1            # Sub-block radar centroids per archived block (1 = standard; 4 = 8-tok sub-centroids in 32-tok blocks)
     keep_inactive_radars: bool = True   # True = maintain both lab & pre-RoPE backup radars; False = active-frame only (2x faster archiving)
     envelope_layer_frac: float = 1.0 / 3.0  # Early lexical fraction (ceil(L/3)) using Clean Pre-RoPE IR Envelope in depth_adaptive_ir mode
     envelope_bits: int = 4              # Clean floor/ceil quantization bits for Pre-RoPE IR Envelope (4 or 8)
@@ -194,6 +202,10 @@ class FoldKVConfig:
             raise ValueError(f"prefill_k_unfold must be >= 0 or None, got {self.prefill_k_unfold}")
         if self.radar_center_bath not in ("none", "schur_proj", "unit_centered"):
             raise ValueError(f"Unsupported radar_center_bath: {self.radar_center_bath!r}")
+        if self.radar_subblocks < 1 or (self.block_size % self.radar_subblocks) != 0:
+            raise ValueError(
+                f"radar_subblocks must be >= 1 and evenly divide block_size={self.block_size}, got {self.radar_subblocks}"
+            )
         if self.dense_rope_mode not in ("raw", "slow_clamp", "rebased_fp16"):
             raise ValueError(f"Unsupported dense_rope_mode: {self.dense_rope_mode!r}")
         if self.dense_native_max_pos < 0:
@@ -343,10 +355,14 @@ class FoldKVLayer(CacheLayerMixin):
         self.radar_box_max: _RadarSlab = _RadarSlab()
         self.radar_box_min_pre: _RadarSlab = _RadarSlab()
         self.radar_box_max_pre: _RadarSlab = _RadarSlab()
+        self.radar_sub_pre: _RadarSlab = _RadarSlab()
+        self.radar_sub_lab: _RadarSlab = _RadarSlab()
         self.block_mean_pos: list[float] = []
         # Strictly causal running sum of archived IR centroids for Rank-1 bath cone suppression
         self._bath_sum_pre: torch.Tensor | None = None
         self._bath_sum_lab: torch.Tensor | None = None
+        self._sub_bath_sum_pre: torch.Tensor | None = None
+        self._sub_bath_sum_lab: torch.Tensor | None = None
 
         # Cached per-batch-row IVF indices & lazy zero-sync telemetry
         self._ivf_index: list[SphericalIVFIndex] | None = None
@@ -420,6 +436,25 @@ class FoldKVLayer(CacheLayerMixin):
     def last_adaptive_k_mean(self, v: float | torch.Tensor) -> None:
         self._last_adaptive_k_val = v
 
+    def _rebuild_sub_bath_sums(self) -> None:
+        """Deterministically recompute causal sub-block bath sums from stored sub-radar slabs."""
+        if self.radar_sub_pre.buf is not None and self.radar_sub_pre.count > 0:
+            self._sub_bath_sum_pre = (
+                self.radar_sub_pre.buf[:, :, : self.radar_sub_pre.count, :]
+                .float()
+                .sum(dim=2, keepdim=True)
+            )
+        else:
+            self._sub_bath_sum_pre = None
+        if self.radar_sub_lab.buf is not None and self.radar_sub_lab.count > 0:
+            self._sub_bath_sum_lab = (
+                self.radar_sub_lab.buf[:, :, : self.radar_sub_lab.count, :]
+                .float()
+                .sum(dim=2, keepdim=True)
+            )
+        else:
+            self._sub_bath_sum_lab = None
+
     def _rebuild_bath_sums(self) -> None:
         """Deterministically recompute causal bath sums from stored radar centroid slabs."""
         if self.radar_centroids_pre.buf is not None and self.radar_centroids_pre.count > 0:
@@ -438,6 +473,7 @@ class FoldKVLayer(CacheLayerMixin):
             )
         else:
             self._bath_sum_lab = None
+        self._rebuild_sub_bath_sums()
 
     @property
     def num_archived_blocks(self) -> int:
@@ -465,6 +501,149 @@ class FoldKVLayer(CacheLayerMixin):
         self.device = key_states.device
         self.is_initialized = True
 
+    def _archive_blocks_batch(
+        self,
+        k_lab_all: torch.Tensor,
+        v_all: torch.Tensor,
+        k_pre_all: torch.Tensor,
+        pos_all: torch.Tensor,
+        n_blocks: int,
+        *,
+        mean_pos_list: list[float] | None = None,
+    ) -> None:
+        """Vectorized archive of ``n_blocks`` completed B-token blocks in one GPU pass."""
+        B_blk = self.config.block_size
+        B_batch, n_kv, T_ev, d_h = k_lab_all.shape
+        assert T_ev == n_blocks * B_blk and n_blocks >= 1
+        dev = k_lab_all.device
+        ir_m = self.ir_mask.to(device=dev)
+        backup_dev = torch.device("cpu") if self.config.offload_cold_to_cpu else dev
+
+        # 1. Vectorized bit-packed cold shadow pack & append (zero duplicate cold K/V).
+        if self.config.rebase_positions:
+            self.cold_blocks_pre.append_blocks_batch(
+                k_pre_all,
+                v_all,
+                block_size=B_blk,
+                n_bits=self.cold_bits,
+                group_size=self.config.kivi_group_size,
+                offload_to_cpu=self.config.offload_cold_to_cpu,
+                bit_pack=True,
+            )
+        else:
+            self.cold_blocks.append_blocks_batch(
+                k_lab_all,
+                v_all,
+                block_size=B_blk,
+                n_bits=self.cold_bits,
+                group_size=self.config.kivi_group_size,
+                offload_to_cpu=self.config.offload_cold_to_cpu,
+                bit_pack=True,
+            )
+
+        # 2. Vectorized clean 4-bit pre-RoPE IR centroids [B, n_kv, N, d_h]
+        keep_inactive = bool(self.config.keep_inactive_radars)
+        need_pre_centroid = keep_inactive or self.config.rebase_positions or self.config.index_mode == "ivf"
+        need_lab_centroid = keep_inactive or (not self.config.rebase_positions)
+        kp_b = k_pre_all.float().reshape(B_batch, n_kv, n_blocks, B_blk, d_h)
+        kp_ir = torch.where(ir_m.view(1, 1, 1, 1, d_h), kp_b, torch.zeros_like(kp_b))
+        norms = kp_ir.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        c_pre = (kp_ir / norms).mean(dim=3) * norms.mean(dim=3)  # [B, n_kv, N, d_h]
+
+        pre_dev = dev if (self.config.rebase_positions or self.config.index_mode == "ivf") else backup_dev
+        lab_dev = dev if (not self.config.rebase_positions) else backup_dev
+        if need_pre_centroid:
+            c_pre_q = quantize_4bit_clean(c_pre, mask=ir_m, mode="nearest")
+            self.radar_centroids_pre.append_batch(c_pre_q, target_device=pre_dev)
+            c_pre_sum = c_pre_q.to(device=pre_dev, dtype=torch.float16).float().sum(dim=2, keepdim=True)
+            self._bath_sum_pre = c_pre_sum if self._bath_sum_pre is None else (self._bath_sum_pre + c_pre_sum)
+
+        if mean_pos_list is None:
+            mp_t = pos_all.float().reshape(n_blocks, B_blk).mean(dim=1)
+            mp_list = mp_t.tolist()
+        else:
+            mp_list = mean_pos_list
+            mp_t = torch.tensor(mp_list, dtype=torch.float32)
+        self.block_mean_pos.extend(mp_list)
+
+        need_lab_env = self.use_ir_envelope and (keep_inactive or (not self.config.rebase_positions))
+        cos_b = sin_b = None
+        rot_d = 0
+        if (need_lab_centroid or need_lab_env) and self.inv_freq is not None:
+            cos_b, sin_b = rope_cos_sin(self.inv_freq.to(device=dev), mp_t.to(device=dev))
+            rot_d = int(cos_b.shape[-1])
+        if need_lab_centroid:
+            if cos_b is not None and sin_b is not None:
+                c_lab = apply_rope(c_pre, cos_b.view(1, 1, n_blocks, rot_d), sin_b.view(1, 1, n_blocks, rot_d))
+            else:
+                c_lab = c_pre
+            c_lab_q = quantize_4bit_clean(c_lab, mask=ir_m, mode="nearest")
+            self.radar_centroids_lab.append_batch(c_lab_q, target_device=lab_dev)
+            c_lab_sum = c_lab_q.to(device=lab_dev, dtype=torch.float16).float().sum(dim=2, keepdim=True)
+            self._bath_sum_lab = c_lab_sum if self._bath_sum_lab is None else (self._bath_sum_lab + c_lab_sum)
+
+        # 2b. Optional sharper sub-block IR centroids (M_sub > 1 sub-centroids per block -> 4x higher SNR!)
+        m_sub = int(self.config.radar_subblocks)
+        if m_sub > 1:
+            s_sub = B_blk // m_sub
+            n_sub_tot = n_blocks * m_sub
+            kp_sub = kp_ir.reshape(B_batch, n_kv, n_sub_tot, s_sub, d_h)
+            snorms = kp_sub.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+            sc_pre = (kp_sub / snorms).mean(dim=3) * snorms.mean(dim=3)  # [B, n_kv, N*M, d_h]
+            if need_pre_centroid:
+                sc_pre_q = quantize_4bit_clean(sc_pre, mask=ir_m, mode="nearest")
+                self.radar_sub_pre.append_batch(sc_pre_q, target_device=pre_dev)
+                sc_pre_sum = sc_pre_q.to(device=pre_dev, dtype=torch.float16).float().sum(dim=2, keepdim=True)
+                self._sub_bath_sum_pre = (
+                    sc_pre_sum if self._sub_bath_sum_pre is None else (self._sub_bath_sum_pre + sc_pre_sum)
+                )
+            if need_lab_centroid:
+                if self.inv_freq is not None:
+                    sub_mp = pos_all.float().reshape(n_sub_tot, s_sub).mean(dim=1).to(device=dev)
+                    cs_sub, sn_sub = rope_cos_sin(self.inv_freq.to(device=dev), sub_mp)
+                    rd_s = int(cs_sub.shape[-1])
+                    sc_lab = apply_rope(sc_pre, cs_sub.view(1, 1, n_sub_tot, rd_s), sn_sub.view(1, 1, n_sub_tot, rd_s))
+                else:
+                    sc_lab = sc_pre
+                sc_lab_q = quantize_4bit_clean(sc_lab, mask=ir_m, mode="nearest")
+                self.radar_sub_lab.append_batch(sc_lab_q, target_device=lab_dev)
+                sc_lab_sum = sc_lab_q.to(device=lab_dev, dtype=torch.float16).float().sum(dim=2, keepdim=True)
+                self._sub_bath_sum_lab = (
+                    sc_lab_sum if self._sub_bath_sum_lab is None else (self._sub_bath_sum_lab + sc_lab_sum)
+                )
+
+        # 3. Vectorized Clean Pre-RoPE IR Bounding Envelope (content_ir_box or early lexical layers of depth_adaptive_ir)
+        if self.use_ir_envelope:
+            nb = self.envelope_bits
+            if keep_inactive or self.config.rebase_positions:
+                k_min_pre = quantize_nbit_clean(kp_ir.amin(dim=3), mask=ir_m, n_bits=nb, mode="floor")
+                k_max_pre = quantize_nbit_clean(kp_ir.amax(dim=3), mask=ir_m, n_bits=nb, mode="ceil")
+                env_pre_dev = dev if self.config.rebase_positions else backup_dev
+                self.radar_box_min_pre.append_batch(k_min_pre, target_device=env_pre_dev)
+                self.radar_box_max_pre.append_batch(k_max_pre, target_device=env_pre_dev)
+            if need_lab_env:
+                if cos_b is not None and sin_b is not None:
+                    kp_ir_mp = apply_rope(
+                        kp_ir,
+                        cos_b.view(1, 1, n_blocks, 1, rot_d),
+                        sin_b.view(1, 1, n_blocks, 1, rot_d),
+                    )
+                else:
+                    kp_ir_mp = kp_ir
+                k_min_lab = quantize_nbit_clean(kp_ir_mp.amin(dim=3), mask=ir_m, n_bits=nb, mode="floor")
+                k_max_lab = quantize_nbit_clean(kp_ir_mp.amax(dim=3), mask=ir_m, n_bits=nb, mode="ceil")
+                env_lab_dev = dev if (not self.config.rebase_positions) else backup_dev
+                self.radar_box_min.append_batch(k_min_lab, target_device=env_lab_dev)
+                self.radar_box_max.append_batch(k_max_lab, target_device=env_lab_dev)
+        elif self.radar_mode == "content_ir_box":
+            k_min_q = quantize_4bit_clean(kp_ir.amin(dim=3), mask=ir_m, mode="floor")
+            k_max_q = quantize_4bit_clean(kp_ir.amax(dim=3), mask=ir_m, mode="ceil")
+            self.radar_box_min.append_batch(k_min_q, target_device=dev)
+            self.radar_box_max.append_batch(k_max_q, target_device=dev)
+
+        self.archived_tokens += n_blocks * B_blk
+        self.clear_decode_lock()
+
     def _archive_block(
         self,
         k_lab_blk: torch.Tensor,
@@ -474,102 +653,15 @@ class FoldKVLayer(CacheLayerMixin):
         *,
         mean_pos_override: float | None = None,
     ) -> None:
-        """Archive one completed B-token block into bit-packed 3-bit KIVI arena + compact FP16 IR radar."""
-        B_blk = k_lab_blk.shape[2]
-        assert B_blk == self.config.block_size
-        dev = k_lab_blk.device
-        ir_m = self.ir_mask.to(device=dev)
-        backup_dev = torch.device("cpu") if self.config.offload_cold_to_cpu else dev
-
-        # 1. Pack bit-packed cold shadow into contiguous arena (zero duplicate cold K/V).
-        if self.config.rebase_positions:
-            self.cold_blocks_pre.append(
-                pack_kivi_groupwise(
-                    k_pre_blk,
-                    v_blk,
-                    n_bits=self.cold_bits,
-                    group_size=self.config.kivi_group_size,
-                    offload_to_cpu=self.config.offload_cold_to_cpu,
-                    bit_pack=True,
-                )
-            )
-        else:
-            self.cold_blocks.append(
-                pack_kivi_groupwise(
-                    k_lab_blk,
-                    v_blk,
-                    n_bits=self.cold_bits,
-                    group_size=self.config.kivi_group_size,
-                    offload_to_cpu=self.config.offload_cold_to_cpu,
-                    bit_pack=True,
-                )
-            )
-
-        # 2. Clean 4-bit pre-RoPE IR centroid (Gate 15/16A/17D exact formula)
-        keep_inactive = bool(self.config.keep_inactive_radars)
-        need_pre_centroid = keep_inactive or self.config.rebase_positions or self.config.index_mode == "ivf"
-        need_lab_centroid = keep_inactive or (not self.config.rebase_positions)
-        kp_f = k_pre_blk.float()
-        kp_ir = torch.where(ir_m.view(1, 1, 1, self.head_dim), kp_f, torch.zeros_like(kp_f))
-        norms = kp_ir.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        c_pre = (kp_ir / norms).mean(dim=2, keepdim=True) * norms.mean(dim=2, keepdim=True)
-        if need_pre_centroid:
-            c_pre_q = quantize_4bit_clean(c_pre, mask=ir_m, mode="nearest")
-            pre_dev = dev if (self.config.rebase_positions or self.config.index_mode == "ivf") else backup_dev
-            self.radar_centroids_pre.append(c_pre_q, target_device=pre_dev)
-            c_pre_f = c_pre_q.to(device=pre_dev, dtype=torch.float16).float()
-            self._bath_sum_pre = c_pre_f if self._bath_sum_pre is None else (self._bath_sum_pre + c_pre_f)
-
-        mean_pos = float(pos_blk.float().mean().item()) if mean_pos_override is None else float(mean_pos_override)
-        self.block_mean_pos.append(mean_pos)
-        need_lab_env = self.use_ir_envelope and (keep_inactive or (not self.config.rebase_positions))
-        cos_b = sin_b = None
-        rot_d = 0
-        if (need_lab_centroid or need_lab_env) and self.inv_freq is not None:
-            cos_b, sin_b = rope_cos_sin(
-                self.inv_freq.to(device=dev),
-                torch.tensor([mean_pos], device=dev, dtype=torch.float32),
-            )
-            rot_d = int(cos_b.shape[-1])
-        if need_lab_centroid:
-            if cos_b is not None and sin_b is not None:
-                c_lab = apply_rope(c_pre, cos_b.view(1, 1, 1, rot_d), sin_b.view(1, 1, 1, rot_d))
-            else:
-                c_lab = c_pre
-            c_lab_q = quantize_4bit_clean(c_lab, mask=ir_m, mode="nearest")
-            lab_dev = dev if (not self.config.rebase_positions) else backup_dev
-            self.radar_centroids_lab.append(c_lab_q, target_device=lab_dev)
-            c_lab_f = c_lab_q.to(device=lab_dev, dtype=torch.float16).float()
-            self._bath_sum_lab = c_lab_f if self._bath_sum_lab is None else (self._bath_sum_lab + c_lab_f)
-
-        # 3. Clean Pre-RoPE IR Bounding Envelope (content_ir_box or early lexical layers of depth_adaptive_ir)
-        if self.use_ir_envelope:
-            nb = self.envelope_bits
-            if keep_inactive or self.config.rebase_positions:
-                k_min_pre = quantize_nbit_clean(kp_ir.amin(dim=2, keepdim=True), mask=ir_m, n_bits=nb, mode="floor")
-                k_max_pre = quantize_nbit_clean(kp_ir.amax(dim=2, keepdim=True), mask=ir_m, n_bits=nb, mode="ceil")
-                env_pre_dev = dev if self.config.rebase_positions else backup_dev
-                self.radar_box_min_pre.append(k_min_pre, target_device=env_pre_dev)
-                self.radar_box_max_pre.append(k_max_pre, target_device=env_pre_dev)
-            if need_lab_env:
-                if cos_b is not None and sin_b is not None:
-                    kp_ir_mp = apply_rope(kp_ir, cos_b.view(1, 1, 1, rot_d), sin_b.view(1, 1, 1, rot_d))
-                else:
-                    kp_ir_mp = kp_ir
-                k_min_lab = quantize_nbit_clean(kp_ir_mp.amin(dim=2, keepdim=True), mask=ir_m, n_bits=nb, mode="floor")
-                k_max_lab = quantize_nbit_clean(kp_ir_mp.amax(dim=2, keepdim=True), mask=ir_m, n_bits=nb, mode="ceil")
-                env_lab_dev = dev if (not self.config.rebase_positions) else backup_dev
-                self.radar_box_min.append(k_min_lab, target_device=env_lab_dev)
-                self.radar_box_max.append(k_max_lab, target_device=env_lab_dev)
-        elif self.radar_mode == "content_ir_box":
-            k_min_q = quantize_4bit_clean(kp_ir.amin(dim=2, keepdim=True), mask=ir_m, mode="floor")
-            k_max_q = quantize_4bit_clean(kp_ir.amax(dim=2, keepdim=True), mask=ir_m, mode="ceil")
-            self.radar_box_min.append(k_min_q, target_device=dev)
-            self.radar_box_max.append(k_max_q, target_device=dev)
-
-        self.archived_tokens += B_blk
-        self.clear_decode_lock()
-        # Keep cached IVF centroids across O(log N_b) doubling windows; _ensure_ivf extends incrementally.
+        """Archive one completed B-token block (delegates to vectorized ``_archive_blocks_batch``)."""
+        self._archive_blocks_batch(
+            k_lab_blk,
+            v_blk,
+            k_pre_blk,
+            pos_blk,
+            n_blocks=1,
+            mean_pos_list=([float(mean_pos_override)] if mean_pos_override is not None else None),
+        )
 
     def append_tokens(
         self,
@@ -685,16 +777,14 @@ class FoldKVLayer(CacheLayerMixin):
                 mean_pos_list = (
                     self.window_positions[:evict_toks].float().reshape(n_evict_blocks, B_blk).mean(dim=1).tolist()
                 )
-                for b_i in range(n_evict_blocks):
-                    s0 = b_i * B_blk
-                    s1 = s0 + B_blk
-                    self._archive_block(
-                        self.k_window[:, :, s0:s1, :],
-                        self.v_window[:, :, s0:s1, :],
-                        self.k_window_pre[:, :, s0:s1, :],
-                        self.window_positions[s0:s1],
-                        mean_pos_override=mean_pos_list[b_i],
-                    )
+                self._archive_blocks_batch(
+                    self.k_window[:, :, :evict_toks, :],
+                    self.v_window[:, :, :evict_toks, :],
+                    self.k_window_pre[:, :, :evict_toks, :],
+                    self.window_positions[:evict_toks],
+                    n_blocks=n_evict_blocks,
+                    mean_pos_list=mean_pos_list,
+                )
                 self.k_window = self.k_window[:, :, evict_toks:, :].contiguous().clone()
                 self.v_window = self.v_window[:, :, evict_toks:, :].contiguous().clone()
                 self.k_window_pre = self.k_window_pre[:, :, evict_toks:, :].contiguous().clone()
@@ -841,39 +931,54 @@ class FoldKVLayer(CacheLayerMixin):
                 * scaling
             ).amax(dim=2)
         else:
-            if self.config.rebase_positions:
-                rad = self.radar_centroids_pre.as_tensor(dev, dtype=rad_dt)
-                q_flat = q_pre_g.reshape(B_batch, n_kv, n_groups * L_q, d_h)
-                bath_sum = self._bath_sum_pre
+            m_sub = int(self.config.radar_subblocks)
+            use_sub = m_sub > 1 and (
+                (self.config.rebase_positions and len(self.radar_sub_pre) == n_b * m_sub)
+                or ((not self.config.rebase_positions) and len(self.radar_sub_lab) == n_b * m_sub)
+            )
+            if use_sub:
+                n_rad = n_b * m_sub
+                if self.config.rebase_positions:
+                    rad = self.radar_sub_pre.as_tensor(dev, dtype=rad_dt)
+                    q_flat = q_pre_g.reshape(B_batch, n_kv, n_groups * L_q, d_h)
+                    bath_sum = self._sub_bath_sum_pre
+                else:
+                    rad = self.radar_sub_lab.as_tensor(dev, dtype=rad_dt)
+                    q_flat = q_lab_g.reshape(B_batch, n_kv, n_groups * L_q, d_h)
+                    bath_sum = self._sub_bath_sum_lab
             else:
-                rad = self.radar_centroids_lab.as_tensor(dev, dtype=rad_dt)
-                q_flat = q_lab_g.reshape(B_batch, n_kv, n_groups * L_q, d_h)
-                bath_sum = self._bath_sum_lab
+                m_sub = 1
+                n_rad = n_b
+                if self.config.rebase_positions:
+                    rad = self.radar_centroids_pre.as_tensor(dev, dtype=rad_dt)
+                    q_flat = q_pre_g.reshape(B_batch, n_kv, n_groups * L_q, d_h)
+                    bath_sum = self._bath_sum_pre
+                else:
+                    rad = self.radar_centroids_lab.as_tensor(dev, dtype=rad_dt)
+                    q_flat = q_lab_g.reshape(B_batch, n_kv, n_groups * L_q, d_h)
+                    bath_sum = self._bath_sum_lab
 
             center_mode = self.config.radar_center_bath
             if center_mode != "none" and bath_sum is not None:
-                mu = (bath_sum.to(device=dev, dtype=torch.float32) / float(n_b))
+                mu = bath_sum.to(device=dev, dtype=torch.float32) / float(n_rad)
                 if center_mode == "schur_proj":
                     # O(D)-equivariant Rank-1 Schur cone suppression: P_perp(c_b) = c_b - (c_b . mu_hat) mu_hat
                     mu_hat = F.normalize(mu, dim=-1, eps=1e-6)  # [B, n_kv, 1, d_h]
-                    raw_dots = torch.matmul(q_flat, rad.transpose(-2, -1)).float()  # [B, n_kv, G*L, n_b]
+                    raw_dots = torch.matmul(q_flat, rad.transpose(-2, -1)).float()  # [B, n_kv, G*L, n_rad]
                     q_proj = torch.matmul(q_flat.float(), mu_hat.transpose(-2, -1))  # [B, n_kv, G*L, 1]
-                    c_proj = (rad.float() * mu_hat).sum(dim=-1).unsqueeze(2)         # [B, n_kv, 1, n_b]
-                    blk_score = (
-                        (raw_dots - q_proj * c_proj).reshape(B_batch, n_kv, n_groups, L_q, n_b) * scaling
-                    ).amax(dim=2)
+                    c_proj = (rad.float() * mu_hat).sum(dim=-1).unsqueeze(2)         # [B, n_kv, 1, n_rad]
+                    raw_sc = (raw_dots - q_proj * c_proj) * scaling
                 else:
                     # "unit_centered": exact FoldCoreArchive centered_only isotropic sphere projection
                     rad_c = F.normalize(rad.float() - mu, dim=-1, eps=1e-6).to(dtype=rad_dt)
-                    blk_score = (
-                        torch.matmul(q_flat, rad_c.transpose(-2, -1)).float().reshape(B_batch, n_kv, n_groups, L_q, n_b)
-                        * scaling
-                    ).amax(dim=2)
+                    raw_sc = torch.matmul(q_flat, rad_c.transpose(-2, -1)).float() * scaling
             else:
-                blk_score = (
-                    torch.matmul(q_flat, rad.transpose(-2, -1)).float().reshape(B_batch, n_kv, n_groups, L_q, n_b)
-                    * scaling
-                ).amax(dim=2)
+                raw_sc = torch.matmul(q_flat, rad.transpose(-2, -1)).float() * scaling
+
+            if m_sub > 1:
+                blk_score = raw_sc.reshape(B_batch, n_kv, n_groups, L_q, n_b, m_sub).amax(dim=(2, 5))
+            else:
+                blk_score = raw_sc.reshape(B_batch, n_kv, n_groups, L_q, n_b).amax(dim=2)
 
         ivf_list = self._ensure_ivf(dev)
         if ivf_list is not None and len(ivf_list) == B_batch:
@@ -1256,12 +1361,14 @@ class FoldKVLayer(CacheLayerMixin):
             self.radar_box_max,
             self.radar_box_min_pre,
             self.radar_box_max_pre,
+            self.radar_sub_pre,
+            self.radar_sub_lab,
         ):
             slab.batch_repeat_interleave(repeats)
-        if self._bath_sum_pre is not None:
-            self._bath_sum_pre = self._bath_sum_pre.repeat_interleave(repeats, dim=0).contiguous()
-        if self._bath_sum_lab is not None:
-            self._bath_sum_lab = self._bath_sum_lab.repeat_interleave(repeats, dim=0).contiguous()
+        for bs_attr in ("_bath_sum_pre", "_bath_sum_lab", "_sub_bath_sum_pre", "_sub_bath_sum_lab"):
+            bs = getattr(self, bs_attr)
+            if bs is not None:
+                setattr(self, bs_attr, bs.repeat_interleave(repeats, dim=0).contiguous())
         self._ivf_index = None
         self._ivf_built_blocks = 0
         self._ivf_anchor_blocks = 0
@@ -1294,16 +1401,18 @@ class FoldKVLayer(CacheLayerMixin):
             self.radar_box_max,
             self.radar_box_min_pre,
             self.radar_box_max_pre,
+            self.radar_sub_pre,
+            self.radar_sub_lab,
         ):
             slab.batch_select_indices(indices)
-        if self._bath_sum_pre is not None:
-            self._bath_sum_pre = self._bath_sum_pre.index_select(
-                0, indices.to(device=self._bath_sum_pre.device, dtype=torch.long)
-            ).contiguous()
-        if self._bath_sum_lab is not None:
-            self._bath_sum_lab = self._bath_sum_lab.index_select(
-                0, indices.to(device=self._bath_sum_lab.device, dtype=torch.long)
-            ).contiguous()
+        for bs_attr in ("_bath_sum_pre", "_bath_sum_lab", "_sub_bath_sum_pre", "_sub_bath_sum_lab"):
+            bs = getattr(self, bs_attr)
+            if bs is not None:
+                setattr(
+                    self,
+                    bs_attr,
+                    bs.index_select(0, indices.to(device=bs.device, dtype=torch.long)).contiguous(),
+                )
         self._ivf_index = None
         self._ivf_built_blocks = 0
         self._ivf_anchor_blocks = 0
@@ -1356,6 +1465,8 @@ class FoldKVLayer(CacheLayerMixin):
             per_blk = (n_ir + 1) // 2 + 4
             if self.radar_mode == "content_ir_box":
                 per_blk *= 2
+            elif self.config.radar_subblocks > 1:
+                per_blk *= int(self.config.radar_subblocks)
             radar_bytes = b_sz * n_kv * n_b * per_blk
 
         radar_slabs = (
@@ -1365,10 +1476,12 @@ class FoldKVLayer(CacheLayerMixin):
             self.radar_box_max,
             self.radar_box_min_pre,
             self.radar_box_max_pre,
+            self.radar_sub_pre,
+            self.radar_sub_lab,
         )
         radar_occupied = sum(slab.occupied_bytes() for slab in radar_slabs)
         radar_resident = sum(slab.allocated_bytes() for slab in radar_slabs)
-        for bs in (self._bath_sum_pre, self._bath_sum_lab):
+        for bs in (self._bath_sum_pre, self._bath_sum_lab, self._sub_bath_sum_pre, self._sub_bath_sum_lab):
             if bs is not None:
                 radar_resident += int(bs.numel() * bs.element_size())
 

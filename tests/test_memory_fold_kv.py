@@ -1169,3 +1169,136 @@ def test_v06_speed_and_pure_geometry_upgrades() -> None:
     assert diag_res["rank_summary"]["per_layer"]["0"]["n_b_at_question_end"] == 16
 
 
+def test_v07_subblock_radar_and_vectorized_bulk_prefill() -> None:
+    """Verify v0.7 bit-exact batch archiving, sub-block radar (M=4) persistence/causality, and fast un-chopped bulk k=0 SDPA."""
+    import tempfile
+    from coherence_llm.memory import LivingCache
+    from coherence_llm.memory.quant import PackedKIVIArena, pack_kivi_groupwise
+
+    # 1. PackedKIVIArena.append_blocks_batch bit-exact parity vs sequential pack_kivi_groupwise + append
+    torch.manual_seed(701)
+    k_seq = torch.randn(2, 3, 8 * 16, 24)
+    v_seq = torch.randn(2, 3, 8 * 16, 24)
+    for nb in (3, 4, None):
+        a_ref = PackedKIVIArena()
+        for bi in range(8):
+            a_ref.append(
+                pack_kivi_groupwise(
+                    k_seq[:, :, bi * 16 : (bi + 1) * 16, :],
+                    v_seq[:, :, bi * 16 : (bi + 1) * 16, :],
+                    n_bits=nb,
+                    group_size=16,
+                    offload_to_cpu=True,
+                    bit_pack=True,
+                )
+            )
+        a_bat = PackedKIVIArena()
+        a_bat.append_blocks_batch(
+            k_seq, v_seq, block_size=16, n_bits=nb, group_size=16, offload_to_cpu=True, bit_pack=True
+        )
+        assert len(a_ref) == len(a_bat) == 8
+        for bi in range(8):
+            br, bb = a_ref[bi], a_bat[bi]
+            if nb is None:
+                assert torch.equal(br.k_exact, bb.k_exact) and torch.equal(br.v_exact, bb.v_exact)
+            else:
+                assert torch.equal(br.k_codes, bb.k_codes) and torch.equal(br.v_codes, bb.v_codes)
+                assert torch.equal(br.k_min, bb.k_min) and torch.equal(br.k_scale, bb.k_scale)
+                assert torch.equal(br.v_min, bb.v_min) and torch.equal(br.v_scale, bb.v_scale)
+
+    # 2. Sub-block radar (radar_subblocks=4) causal invariance, batch independence, LivingCache 0.0 resume, & accounting
+    torch.manual_seed(702)
+    cfg_m = Qwen3Config(
+        vocab_size=128, hidden_size=64, intermediate_size=128, num_hidden_layers=3,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=16, max_position_embeddings=64,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    hist_b2 = torch.randint(1, 128, (2, 100))
+    q_b2 = torch.randint(1, 128, (2, 4))
+
+    for rebase in (True, False):
+        for bath in ("none", "schur_proj", "unit_centered"):
+            fcfg = FoldKVConfig(
+                block_size=8, sink_tokens=4, window_size=16, k_unfold=2,
+                cold_bits=3, radar_mode="ir_centroid_clean", radar_center_bath=bath,
+                radar_subblocks=4, keep_inactive_radars=False, seam_halo=4,
+                adaptive_k_max=5, adaptive_k_temp=0.4, adaptive_k_calibrate="std",
+                adaptive_k_prefill=True, rebase_positions=rebase, rebase_sync_heads=True,
+                decode_lock_chart=True, decode_lock_steps=4,
+            )
+            # Batch-row independence check: row 0 inside batch=2 matches row 0 run solo
+            with attach_fold_memory(model, fcfg) as c_b2:
+                with torch.inference_mode():
+                    model(input_ids=hist_b2, past_key_values=c_b2, use_cache=True)
+                    out_b2 = model(input_ids=q_b2[:, :1], past_key_values=c_b2, use_cache=True).logits
+                ly0 = c_b2.get_layer(0)
+                n_b = ly0.num_archived_blocks
+                active_sub = ly0.radar_sub_pre if rebase else ly0.radar_sub_lab
+                assert len(active_sub) == n_b * 4
+                mb = ly0.memory_bytes()
+                assert mb["radar_occupied_bytes"] >= active_sub.occupied_bytes()
+                assert mb["radar_bytes"] >= 2 * 2 * n_b * 4 * 4  # honestly accounts for M=4 sub-centroids
+                # LivingCache 0.0 exact resume mid-lock with sub-block radar & sub bath sums!
+                with tempfile.TemporaryDirectory() as td:
+                    p, _ = LivingCache.save(c_b2, f"{td}/sub_{rebase}_{bath}.lcache")
+                    c_rel = LivingCache.load(p, device="cpu", verify=True)
+                    c_sel = LivingCache.load(p, device="cpu", verify=True)
+                with torch.inference_mode():
+                    out_next_live = model(input_ids=q_b2[:, 1:2], past_key_values=c_b2, use_cache=True).logits
+            with attach_fold_memory(model, c_rel):
+                with torch.inference_mode():
+                    out_next_rel = model(input_ids=q_b2[:, 1:2], past_key_values=c_rel, use_cache=True).logits
+            assert float((out_next_live - out_next_rel).abs().max().item()) == 0.0
+
+            c_sel.batch_select_indices(torch.tensor([1, 0], dtype=torch.long))
+            with attach_fold_memory(model, c_sel):
+                with torch.inference_mode():
+                    out_next_sel = model(input_ids=q_b2[[1, 0], 1:2], past_key_values=c_sel, use_cache=True).logits
+            assert float((out_next_live[0] - out_next_sel[1]).abs().max().item()) == 0.0
+            assert float((out_next_live[1] - out_next_sel[0]).abs().max().item()) == 0.0
+
+            with attach_fold_memory(model, fcfg) as c_b1:
+                with torch.inference_mode():
+                    model(input_ids=hist_b2[:1], past_key_values=c_b1, use_cache=True)
+                    out_b1 = model(input_ids=q_b2[:1, :1], past_key_values=c_b1, use_cache=True).logits
+            assert float((out_b2[0] - out_b1[0]).abs().max().item()) < 1e-5
+
+    # 3. Un-chopped fast bulk k=0 SDPA exact parity vs block-chopped k=0 (rebase=False) + causal/batch checks (rebase=True)
+    hist_long = torch.randint(1, 128, (1, 108))
+    q_one = torch.randint(1, 128, (1, 3))
+    fcfg_lab_k0 = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=0,
+        cold_bits=3, radar_mode="ir_centroid_clean", radar_subblocks=4, rebase_positions=False,
+    )
+    # Chunk=8 (1x block_size -> chopped path) vs Chunk=32 (4x block_size -> un-chopped SDPA + batch archive!)
+    with attach_fold_memory(model, fcfg_lab_k0) as c_ch8:
+        with torch.inference_mode():
+            with c_ch8.bulk_prefill():
+                for i in range(0, hist_long.shape[1], 8):
+                    model(input_ids=hist_long[:, i : i + 8], past_key_values=c_ch8, use_cache=True)
+            out_ch8 = model(input_ids=q_one, past_key_values=c_ch8, use_cache=True).logits
+    with attach_fold_memory(model, fcfg_lab_k0) as c_ch32:
+        with torch.inference_mode():
+            with c_ch32.bulk_prefill():
+                for i in range(0, hist_long.shape[1], 32):
+                    model(input_ids=hist_long[:, i : i + 32], past_key_values=c_ch32, use_cache=True)
+            out_ch32 = model(input_ids=q_one, past_key_values=c_ch32, use_cache=True).logits
+    assert float((out_ch8 - out_ch32).abs().max().item()) < 1e-4
+
+    # Rebased un-chopped bulk k=0: finite logits, identical archived block count, and query-tail unfolds cold memory
+    fcfg_re_k0 = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=0,
+        cold_bits=3, radar_mode="ir_centroid_clean", radar_subblocks=4, radar_center_bath="unit_centered",
+        rebase_positions=True, rebase_sync_heads=True, decode_lock_chart=True,
+    )
+    with attach_fold_memory(model, fcfg_re_k0) as c_re_fast:
+        with torch.inference_mode():
+            with c_re_fast.bulk_prefill():
+                model(input_ids=hist_long, past_key_values=c_re_fast, use_cache=True)
+            assert c_re_fast.get_layer(0).last_unique_unfolded_tokens == 0.0
+            assert len(c_re_fast.get_layer(0).radar_sub_pre) == c_re_fast.get_layer(0).num_archived_blocks * 4
+            out_re_q = model(input_ids=q_one, past_key_values=c_re_fast, use_cache=True).logits
+            assert c_re_fast.get_layer(0).last_unique_unfolded_tokens > 0.0
+            assert torch.isfinite(out_re_q).all()
+
+

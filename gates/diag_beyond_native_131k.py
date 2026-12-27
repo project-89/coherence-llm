@@ -215,25 +215,38 @@ def _run_prefill_and_eval(
                                 qn = qu.reshape(1, n_kv, n_g, d_h) - qp
                                 sc = ((torch.matmul(qp, kmax.transpose(-2, -1)) + torch.matmul(qn, kmin.transpose(-2, -1))).float() * scaling).amax(dim=2)[0]
                             else:
-                                rad = (layer_obj.radar_centroids_pre if layer_obj.config.rebase_positions else layer_obj.radar_centroids_lab).as_tensor(dev, dtype=rad_dt)
-                                qf = (qpg if layer_obj.config.rebase_positions else qlg).reshape(1, n_kv, n_g, d_h)
-                                if layer_obj.config.radar_center_bath != "none":
-                                    bsum = layer_obj._bath_sum_pre if layer_obj.config.rebase_positions else layer_obj._bath_sum_lab
-                                    if bsum is not None:
-                                        mu = bsum.to(device=dev, dtype=torch.float32) / float(n_b)
-                                        if layer_obj.config.radar_center_bath == "schur_proj":
-                                            mh = F.normalize(mu, dim=-1, eps=1e-6)
-                                            rd = torch.matmul(qf, rad.transpose(-2, -1)).float()
-                                            qpj = torch.matmul(qf.float(), mh.transpose(-2, -1))
-                                            cpj = (rad.float() * mh).sum(dim=-1).unsqueeze(2)
-                                            sc = ((rd - qpj * cpj) * scaling).amax(dim=2)[0]
-                                        else:
-                                            rc = F.normalize(rad.float() - mu, dim=-1, eps=1e-6).to(dtype=rad_dt)
-                                            sc = (torch.matmul(qf, rc.transpose(-2, -1)).float() * scaling).amax(dim=2)[0]
-                                    else:
-                                        sc = (torch.matmul(qf, rad.transpose(-2, -1)).float() * scaling).amax(dim=2)[0]
+                                m_sub = int(layer_obj.config.radar_subblocks)
+                                use_sub = m_sub > 1 and (
+                                    (layer_obj.config.rebase_positions and len(layer_obj.radar_sub_pre) == n_b * m_sub)
+                                    or ((not layer_obj.config.rebase_positions) and len(layer_obj.radar_sub_lab) == n_b * m_sub)
+                                )
+                                if use_sub:
+                                    n_rad = n_b * m_sub
+                                    rad = (layer_obj.radar_sub_pre if layer_obj.config.rebase_positions else layer_obj.radar_sub_lab).as_tensor(dev, dtype=rad_dt)
+                                    bsum = layer_obj._sub_bath_sum_pre if layer_obj.config.rebase_positions else layer_obj._sub_bath_sum_lab
                                 else:
-                                    sc = (torch.matmul(qf, rad.transpose(-2, -1)).float() * scaling).amax(dim=2)[0]
+                                    m_sub = 1
+                                    n_rad = n_b
+                                    rad = (layer_obj.radar_centroids_pre if layer_obj.config.rebase_positions else layer_obj.radar_centroids_lab).as_tensor(dev, dtype=rad_dt)
+                                    bsum = layer_obj._bath_sum_pre if layer_obj.config.rebase_positions else layer_obj._bath_sum_lab
+                                qf = (qpg if layer_obj.config.rebase_positions else qlg).reshape(1, n_kv, n_g, d_h)
+                                if layer_obj.config.radar_center_bath != "none" and bsum is not None:
+                                    mu = bsum.to(device=dev, dtype=torch.float32) / float(n_rad)
+                                    if layer_obj.config.radar_center_bath == "schur_proj":
+                                        mh = F.normalize(mu, dim=-1, eps=1e-6)
+                                        rd = torch.matmul(qf, rad.transpose(-2, -1)).float()
+                                        qpj = torch.matmul(qf.float(), mh.transpose(-2, -1))
+                                        cpj = (rad.float() * mh).sum(dim=-1).unsqueeze(2)
+                                        raw_s = (rd - qpj * cpj) * scaling
+                                    else:
+                                        rc = F.normalize(rad.float() - mu, dim=-1, eps=1e-6).to(dtype=rad_dt)
+                                        raw_s = torch.matmul(qf, rc.transpose(-2, -1)).float() * scaling
+                                else:
+                                    raw_s = torch.matmul(qf, rad.transpose(-2, -1)).float() * scaling
+                                if m_sub > 1:
+                                    sc = raw_s.reshape(1, n_kv, n_g, n_b, m_sub).amax(dim=(2, 4))[0]
+                                else:
+                                    sc = raw_s.amax(dim=2)[0]
                             if layer_obj.config.rebase_sync_heads and n_kv > 1:
                                 sc = sc.amax(dim=0, keepdim=True).expand(n_kv, n_b)
                             # Exact rank of best target block per KV head (1-based)

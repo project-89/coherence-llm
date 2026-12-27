@@ -311,7 +311,14 @@ def _make_fold_attention_forward(
             cur_w = 0 if layer_cache.k_window is None else int(layer_cache.k_window.shape[2])
             sink_rem = max(0, S_cfg - cur_s)
             win_rem = max(1, (W_cfg + B_cfg) - cur_w)
-            max_step = min(W_chunk, sink_rem + win_rem)
+            # Fast un-chopped bulk path: when bulk k_unfold==0 and sinks are already full,
+            # attend over the entire W_chunk in ONE exact block-sliding SDPA call and batch-archive!
+            fast_bulk_k0 = (
+                (bulk_flag or (bulk_tail_start > 0 and c0 < bulk_tail_start))
+                and layer_cache.config.prefill_k_unfold == 0
+                and cur_s >= S_cfg
+            )
+            max_step = W_chunk if fast_bulk_k0 else min(W_chunk, sink_rem + win_rem)
             c1 = min(L_q, c0 + max_step)
             if bulk_tail_start > 0 and c0 < bulk_tail_start < c1:
                 c1 = bulk_tail_start
@@ -503,52 +510,72 @@ def _step_chunk_attention(
         k_sw_e = k_sw.repeat_interleave(n_groups, dim=1)
         v_sw_e = v_sw.repeat_interleave(n_groups, dim=1)
 
-        sc_sw = torch.matmul(q_lab_c.float(), k_sw_e.float().transpose(-2, -1)) * scaling
-        if L_c > 1:
-            tail_start = L_sw - L_c
-            causal_triu = torch.triu(
-                torch.full((L_c, L_c), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
+        S_cur = 0 if layer_cache.k_sink is None else int(layer_cache.k_sink.shape[2])
+        W_prev_s = 0 if layer_cache.k_window is None else int(layer_cache.k_window.shape[2])
+        W_cfg_s = layer_cache.config.window_size
+        B_cfg_s = layer_cache.config.block_size
+        if (n_b == 0 or k_base == 0) and (W_prev_s + L_c) > (W_cfg_s + B_cfg_s):
+            # Un-chopped fast bulk k=0 SDPA with exact block-sliding causal window mask!
+            q_i = torch.arange(L_c, device=dev)
+            evict_off = torch.div(W_prev_s + q_i - W_cfg_s, B_cfg_s, rounding_mode="floor").clamp_min(0) * B_cfg_s
+            k_j = torch.arange(L_sw, device=dev).unsqueeze(0)
+            blk_mask = (k_j <= (S_cur + W_prev_s + q_i.unsqueeze(1))) & (
+                (k_j < S_cur) | (k_j >= (S_cur + evict_off.unsqueeze(1)))
             )
-            sc_sw[:, :, :, tail_start:] = sc_sw[:, :, :, tail_start:] + causal_triu
-
-        if n_b == 0 or k_base == 0:
-            probs = F.softmax(sc_sw, dim=-1)
-            out = torch.matmul(probs, v_sw_e.float()).to(dtype=dt)
+            out = F.scaled_dot_product_attention(
+                q_lab_c.to(dtype=work_dt),
+                k_sw_e.to(dtype=work_dt),
+                v_sw_e.to(dtype=work_dt),
+                attn_mask=blk_mask,
+                scale=scaling,
+            ).to(dtype=dt)
         else:
-            top_blk, blk_valid = _select_with_optional_lock(q_lab_c)
-            halo = int(getattr(layer_cache.config, "seam_halo", 0))
-            blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
-                top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=False
-            )
-            q_g_all = q_lab_c.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h).transpose(2, 3)
-
-            arena = layer_cache.active_cold_arena(content_frame=False)
-            if can_use_triton_fold_kivi3(arena, dev, d_h, rebase=False):
-                out_u_g, lse_u_g = triton_unfolded_kivi3_attention(
-                    q_g=q_g_all,
-                    arena=arena,
-                    blk_ids=blk_ids,
-                    in_blk=in_blk,
-                    keep_mask=keep_m,
-                    scaling=scaling,
+            sc_sw = torch.matmul(q_lab_c.float(), k_sw_e.float().transpose(-2, -1)) * scaling
+            if L_c > 1:
+                tail_start = L_sw - L_c
+                causal_triu = torch.triu(
+                    torch.full((L_c, L_c), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
                 )
-                out_unf = out_u_g.transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
-                lse_unf = lse_u_g.transpose(2, 3).reshape(B_batch, n_q, L_c)
+                sc_sw[:, :, :, tail_start:] = sc_sw[:, :, :, tail_start:] + causal_triu
+
+            if n_b == 0 or k_base == 0:
+                probs = F.softmax(sc_sw, dim=-1)
+                out = torch.matmul(probs, v_sw_e.float()).to(dtype=dt)
             else:
-                out_unf, lse_unf = _micro_tiled_unfolded_fallback(
-                    layer_cache=layer_cache,
-                    arena_content_frame=False,
-                    q_g_all=q_g_all,
-                    blk_ids=blk_ids,
-                    in_blk=in_blk,
-                    keep_m=keep_m,
-                    scaling=scaling,
-                    work_dt=work_dt,
+                top_blk, blk_valid = _select_with_optional_lock(q_lab_c)
+                halo = int(getattr(layer_cache.config, "seam_halo", 0))
+                blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
+                    top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=False
                 )
+                q_g_all = q_lab_c.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h).transpose(2, 3)
 
-            out = _merge_local_and_unfolded_lse(
-                sc_sw, v_sw_e, out_unf, lse_unf, work_dt=work_dt, out_dt=dt
-            )
+                arena = layer_cache.active_cold_arena(content_frame=False)
+                if can_use_triton_fold_kivi3(arena, dev, d_h, rebase=False):
+                    out_u_g, lse_u_g = triton_unfolded_kivi3_attention(
+                        q_g=q_g_all,
+                        arena=arena,
+                        blk_ids=blk_ids,
+                        in_blk=in_blk,
+                        keep_mask=keep_m,
+                        scaling=scaling,
+                    )
+                    out_unf = out_u_g.transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
+                    lse_unf = lse_u_g.transpose(2, 3).reshape(B_batch, n_q, L_c)
+                else:
+                    out_unf, lse_unf = _micro_tiled_unfolded_fallback(
+                        layer_cache=layer_cache,
+                        arena_content_frame=False,
+                        q_g_all=q_g_all,
+                        blk_ids=blk_ids,
+                        in_blk=in_blk,
+                        keep_m=keep_m,
+                        scaling=scaling,
+                        work_dt=work_dt,
+                    )
+
+                out = _merge_local_and_unfolded_lse(
+                    sc_sw, v_sw_e, out_unf, lse_unf, work_dt=work_dt, out_dt=dt
+                )
 
         layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
         return out
@@ -602,89 +629,107 @@ def _step_chunk_attention(
     k_loc_e = k_loc.repeat_interleave(n_groups, dim=1)
     v_loc_e = v_loc.float().repeat_interleave(n_groups, dim=1)
 
-    sc_loc = torch.matmul(q_re, k_loc_e.transpose(-2, -1)) * scaling
-    if L_c > 1:
-        tail_start = L_loc - L_c
-        causal_triu = torch.triu(
-            torch.full((L_c, L_c), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
+    W_cfg_r = layer_cache.config.window_size
+    B_cfg_r = layer_cache.config.block_size
+    if U_len == 0 and (W_prev + L_c) > (W_cfg_r + B_cfg_r):
+        # Un-chopped fast bulk k=0 SDPA with exact block-sliding causal window mask (positions strictly bounded!)
+        q_i = torch.arange(L_c, device=dev)
+        evict_off = torch.div(W_prev + q_i - W_cfg_r, B_cfg_r, rounding_mode="floor").clamp_min(0) * B_cfg_r
+        k_j = torch.arange(L_loc, device=dev).unsqueeze(0)
+        blk_mask = (k_j <= (S_len + W_prev + q_i.unsqueeze(1))) & (
+            (k_j < S_len) | (k_j >= (S_len + evict_off.unsqueeze(1)))
         )
-        sc_loc[:, :, :, tail_start:] = sc_loc[:, :, :, tail_start:] + causal_triu
-
-    if U_len == 0:
-        probs = F.softmax(sc_loc, dim=-1)
-        out = torch.matmul(probs, v_loc_e).to(dtype=dt)
+        out = F.scaled_dot_product_attention(
+            q_re.to(dtype=work_dt),
+            k_loc_e.to(dtype=work_dt),
+            v_loc_e.to(dtype=work_dt),
+            attn_mask=blk_mask,
+            scale=scaling,
+        ).to(dtype=dt)
     else:
-        top_blk, blk_valid = _select_with_optional_lock(q_re)
-        halo = int(getattr(layer_cache.config, "seam_halo", 0))
-        blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
-            top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=True
-        )
-        U_actual = int(blk_ids.shape[-1])
-
-        if halo > 0 or blk_valid is not None:
-            # Exact gap-free chronological positions per (b, h, q): only unique valid tokens advance position!
-            pos_u_i = S_len + (keep_m.long().cumsum(dim=-1) - 1).clamp_min(0)
-            n_unique = keep_m.sum(dim=-1).to(torch.float32)
-            pos_tbl = torch.arange(S_len + U_actual + 1, device=dev, dtype=torch.float32)
-            cs_tbl_f32, sn_tbl_f32 = rope_cos_sin(inv_f, pos_tbl)
-
-            q_idx = torch.arange(L_c, device=dev, dtype=torch.float32).view(1, 1, L_c)
-            pos_q = S_len + n_unique + float(W_prev) + q_idx
-            cs_q, sn_q = rope_cos_sin(inv_f, pos_q)
-            q_pre_g = q_pre_c.float().reshape(B_batch, n_kv, n_groups, L_c, d_h)
-            q_re_g = apply_rope(q_pre_g, cs_q.unsqueeze(2), sn_q.unsqueeze(2))
-
-            # Sinks (fixed at 0..S_len-1) use the exact per-(b, h, q_i) rotated query q_re_g.
-            sc_loc_parts: list[torch.Tensor] = []
-            if S_len > 0:
-                sc_sink_g = torch.matmul(
-                    q_re_g.reshape(B_batch, n_kv, n_groups * L_c, d_h),
-                    k_loc_parts[0].transpose(-2, -1),
-                ).reshape(B_batch, n_kv, n_groups, L_c, S_len) * scaling
-                sc_loc_parts.append(sc_sink_g.reshape(B_batch, n_q, L_c, S_len))
-            sc_loc_parts.append(sc_loc[:, :, :, S_len:])
-            sc_loc = torch.cat(sc_loc_parts, dim=-1) if len(sc_loc_parts) > 1 else sc_loc_parts[0]
-            q_g_all = q_re_g.to(dtype=work_dt).transpose(2, 3)  # [B, n_kv, L_c, n_groups, d_h]
-        else:
-            pos_u_1d = torch.arange(S_len, S_len + U_actual, device=dev, dtype=torch.long)
-            pos_u_i = pos_u_1d.view(1, 1, 1, U_actual).expand(B_batch, n_kv, L_c, U_actual)
-            pos_tbl = torch.arange(S_len + U_actual + 1, device=dev, dtype=torch.float32)
-            cs_tbl_f32, sn_tbl_f32 = rope_cos_sin(inv_f, pos_tbl)
-            q_g_all = q_re.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h).transpose(2, 3)
-
-        arena = layer_cache.active_cold_arena(content_frame=True)
-        if can_use_triton_fold_kivi3(arena, dev, d_h, rot_d=rot_d, rebase=True):
-            out_u_g, lse_u_g = triton_unfolded_kivi3_attention(
-                q_g=q_g_all,
-                arena=arena,
-                blk_ids=blk_ids,
-                in_blk=in_blk,
-                keep_mask=keep_m,
-                scaling=scaling,
-                pos_u=pos_u_i,
-                cos_tbl=cs_tbl_f32,
-                sin_tbl=sn_tbl_f32,
+        sc_loc = torch.matmul(q_re, k_loc_e.transpose(-2, -1)) * scaling
+        if L_c > 1:
+            tail_start = L_loc - L_c
+            causal_triu = torch.triu(
+                torch.full((L_c, L_c), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
             )
-            out_unf = out_u_g.transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
-            lse_unf = lse_u_g.transpose(2, 3).reshape(B_batch, n_q, L_c)
-        else:
-            out_unf, lse_unf = _micro_tiled_unfolded_fallback(
-                layer_cache=layer_cache,
-                arena_content_frame=True,
-                q_g_all=q_g_all,
-                blk_ids=blk_ids,
-                in_blk=in_blk,
-                keep_m=keep_m,
-                scaling=scaling,
-                work_dt=work_dt,
-                pos_u_i=pos_u_i,
-                cs_tbl=cs_tbl_f32.to(dtype=work_dt),
-                sn_tbl=sn_tbl_f32.to(dtype=work_dt),
-            )
+            sc_loc[:, :, :, tail_start:] = sc_loc[:, :, :, tail_start:] + causal_triu
 
-        out = _merge_local_and_unfolded_lse(
-            sc_loc, v_loc_e, out_unf, lse_unf, work_dt=work_dt, out_dt=dt
-        )
+        if U_len == 0:
+            probs = F.softmax(sc_loc, dim=-1)
+            out = torch.matmul(probs, v_loc_e).to(dtype=dt)
+        else:
+            top_blk, blk_valid = _select_with_optional_lock(q_re)
+            halo = int(getattr(layer_cache.config, "seam_halo", 0))
+            blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
+                top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=True
+            )
+            U_actual = int(blk_ids.shape[-1])
+
+            if halo > 0 or blk_valid is not None:
+                # Exact gap-free chronological positions per (b, h, q): only unique valid tokens advance position!
+                pos_u_i = S_len + (keep_m.long().cumsum(dim=-1) - 1).clamp_min(0)
+                n_unique = keep_m.sum(dim=-1).to(torch.float32)
+                pos_tbl = torch.arange(S_len + U_actual + 1, device=dev, dtype=torch.float32)
+                cs_tbl_f32, sn_tbl_f32 = rope_cos_sin(inv_f, pos_tbl)
+
+                q_idx = torch.arange(L_c, device=dev, dtype=torch.float32).view(1, 1, L_c)
+                pos_q = S_len + n_unique + float(W_prev) + q_idx
+                cs_q, sn_q = rope_cos_sin(inv_f, pos_q)
+                q_pre_g = q_pre_c.float().reshape(B_batch, n_kv, n_groups, L_c, d_h)
+                q_re_g = apply_rope(q_pre_g, cs_q.unsqueeze(2), sn_q.unsqueeze(2))
+
+                # Sinks (fixed at 0..S_len-1) use the exact per-(b, h, q_i) rotated query q_re_g.
+                sc_loc_parts: list[torch.Tensor] = []
+                if S_len > 0:
+                    sc_sink_g = torch.matmul(
+                        q_re_g.reshape(B_batch, n_kv, n_groups * L_c, d_h),
+                        k_loc_parts[0].transpose(-2, -1),
+                    ).reshape(B_batch, n_kv, n_groups, L_c, S_len) * scaling
+                    sc_loc_parts.append(sc_sink_g.reshape(B_batch, n_q, L_c, S_len))
+                sc_loc_parts.append(sc_loc[:, :, :, S_len:])
+                sc_loc = torch.cat(sc_loc_parts, dim=-1) if len(sc_loc_parts) > 1 else sc_loc_parts[0]
+                q_g_all = q_re_g.to(dtype=work_dt).transpose(2, 3)  # [B, n_kv, L_c, n_groups, d_h]
+            else:
+                pos_u_1d = torch.arange(S_len, S_len + U_actual, device=dev, dtype=torch.long)
+                pos_u_i = pos_u_1d.view(1, 1, 1, U_actual).expand(B_batch, n_kv, L_c, U_actual)
+                pos_tbl = torch.arange(S_len + U_actual + 1, device=dev, dtype=torch.float32)
+                cs_tbl_f32, sn_tbl_f32 = rope_cos_sin(inv_f, pos_tbl)
+                q_g_all = q_re.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h).transpose(2, 3)
+
+            arena = layer_cache.active_cold_arena(content_frame=True)
+            if can_use_triton_fold_kivi3(arena, dev, d_h, rot_d=rot_d, rebase=True):
+                out_u_g, lse_u_g = triton_unfolded_kivi3_attention(
+                    q_g=q_g_all,
+                    arena=arena,
+                    blk_ids=blk_ids,
+                    in_blk=in_blk,
+                    keep_mask=keep_m,
+                    scaling=scaling,
+                    pos_u=pos_u_i,
+                    cos_tbl=cs_tbl_f32,
+                    sin_tbl=sn_tbl_f32,
+                )
+                out_unf = out_u_g.transpose(2, 3).reshape(B_batch, n_q, L_c, d_h)
+                lse_unf = lse_u_g.transpose(2, 3).reshape(B_batch, n_q, L_c)
+            else:
+                out_unf, lse_unf = _micro_tiled_unfolded_fallback(
+                    layer_cache=layer_cache,
+                    arena_content_frame=True,
+                    q_g_all=q_g_all,
+                    blk_ids=blk_ids,
+                    in_blk=in_blk,
+                    keep_m=keep_m,
+                    scaling=scaling,
+                    work_dt=work_dt,
+                    pos_u_i=pos_u_i,
+                    cs_tbl=cs_tbl_f32.to(dtype=work_dt),
+                    sn_tbl=sn_tbl_f32.to(dtype=work_dt),
+                )
+
+            out = _merge_local_and_unfolded_lse(
+                sc_loc, v_loc_e, out_unf, lse_unf, work_dt=work_dt, out_dt=dt
+            )
 
     layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
     return out

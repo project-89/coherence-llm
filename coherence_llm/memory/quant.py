@@ -470,6 +470,157 @@ class PackedKIVIArena:
             self.v_scale[idx].copy_(blk.v_scale)
         self.count += 1
 
+    def append_blocks_batch(
+        self,
+        k_blocks: torch.Tensor,
+        v_blocks: torch.Tensor,
+        *,
+        block_size: int,
+        n_bits: int | None = 3,
+        group_size: int = 64,
+        offload_to_cpu: bool = True,
+        bit_pack: bool = True,
+    ) -> None:
+        """Vectorized pack + append of ``N`` contiguous ``block_size``-token blocks in one GPU pass.
+
+        Bit-exact equivalent to calling ``pack_kivi_groupwise`` + ``append`` ``N`` times, while
+        eliminating ``N``x Python/CUDA dispatch overhead during bulk prefill archiving.
+        """
+        if k_blocks.ndim != 4 or v_blocks.ndim != 4:
+            raise ValueError(f"Expected 4D [B, n_kv, N*B_blk, d_h] tensors, got {k_blocks.shape} and {v_blocks.shape}")
+        B_batch, n_kv, T_tot, d_h = k_blocks.shape
+        d_v = int(v_blocks.shape[-1])
+        B_blk = int(block_size)
+        if T_tot == 0:
+            return
+        if T_tot % B_blk != 0:
+            raise ValueError(f"T_tot={T_tot} must be a multiple of block_size={B_blk}")
+        n_new = T_tot // B_blk
+        if n_new == 1:
+            self.append(
+                pack_kivi_groupwise(
+                    k_blocks,
+                    v_blocks,
+                    n_bits=n_bits,
+                    group_size=group_size,
+                    offload_to_cpu=offload_to_cpu,
+                    bit_pack=bit_pack,
+                )
+            )
+            return
+
+        target_dev = torch.device("cpu") if offload_to_cpu else k_blocks.device
+        # [B, n_kv, N, B_blk, d] -> [N, B, n_kv, B_blk, d]
+        k_nb = k_blocks.detach().reshape(B_batch, n_kv, n_new, B_blk, d_h).permute(2, 0, 1, 3, 4)
+        v_nb = v_blocks.detach().reshape(B_batch, n_kv, n_new, B_blk, d_v).permute(2, 0, 1, 3, 4)
+
+        if n_bits is None or n_bits >= 16:
+            k_ex = k_nb.to(device=target_dev)
+            v_ex = v_nb.to(device=target_dev)
+            sample = PackedKIVIBlock(
+                n_bits=n_bits,
+                group_size=group_size,
+                n_tokens=B_blk,
+                k_exact=k_ex[0],
+                v_exact=v_ex[0],
+                bit_packed=False,
+                head_dim=d_h,
+                v_head_dim=d_v,
+            )
+            if self.count == 0:
+                self.n_bits = sample.n_bits
+                self.group_size = sample.group_size
+                self.n_tokens = sample.n_tokens
+                self.k_pad = 0
+                self.bit_packed = False
+                self.head_dim = d_h
+                self.v_head_dim = d_v
+            else:
+                if sample.n_bits != self.n_bits or d_h != self.head_dim or d_v != self.v_head_dim:
+                    raise ValueError("PackedKIVIArena metadata mismatch in append_blocks_batch")
+            if self.count + n_new > self.capacity:
+                self._grow(self.count + n_new, sample)
+            assert self.k_exact is not None and self.v_exact is not None
+            self.k_exact[self.count : self.count + n_new].copy_(k_ex)
+            self.v_exact[self.count : self.count + n_new].copy_(v_ex)
+            self.count += n_new
+            return
+
+        if not (1 <= n_bits <= 8):
+            raise ValueError(f"n_bits must be in [1, 8] or None/16, got {n_bits}")
+
+        qlevels = float((1 << n_bits) - 1)
+        g_eff = min(group_size, B_blk)
+        pad = (g_eff - (B_blk % g_eff)) % g_eff
+        kf = k_nb.float()
+        if pad > 0:
+            kf = torch.cat([kf, kf[:, :, :, -1:, :].expand(n_new, B_batch, n_kv, pad, d_h)], dim=3)
+        n_g = (B_blk + pad) // g_eff
+        kf_g = kf.reshape(n_new, B_batch, n_kv, n_g, g_eff, d_h)
+        kmin = kf_g.amin(dim=4, keepdim=True)
+        kmax = kf_g.amax(dim=4, keepdim=True)
+        ksc = (kmax - kmin).clamp_min(1e-8) / qlevels
+        k_codes = torch.round((kf_g - kmin) / ksc).clamp(0.0, qlevels).to(torch.uint8)
+
+        vf = v_nb.float()
+        vmin = vf.amin(dim=-1, keepdim=True)
+        vmax = vf.amax(dim=-1, keepdim=True)
+        vsc = (vmax - vmin).clamp_min(1e-8) / qlevels
+        v_codes = torch.round((vf - vmin) / vsc).clamp(0.0, qlevels).to(torch.uint8)
+
+        do_bp = bool(bit_pack and n_bits in (1, 2, 3, 4))
+        if self.count > 0 and n_bits in (1, 2, 3, 4):
+            do_bp = self.bit_packed
+        if do_bp:
+            k_codes = bitpack_last_dim(k_codes, n_bits)
+            v_codes = bitpack_last_dim(v_codes, n_bits)
+
+        k_codes_d = k_codes.to(device=target_dev)
+        k_min_d = kmin.to(device=target_dev, dtype=torch.float16)
+        k_scale_d = ksc.to(device=target_dev, dtype=torch.float16)
+        v_codes_d = v_codes.to(device=target_dev)
+        v_min_d = vmin.to(device=target_dev, dtype=torch.float16)
+        v_scale_d = vsc.to(device=target_dev, dtype=torch.float16)
+
+        sample = PackedKIVIBlock(
+            n_bits=n_bits,
+            group_size=g_eff,
+            n_tokens=B_blk,
+            k_codes=k_codes_d[0],
+            k_min=k_min_d[0],
+            k_scale=k_scale_d[0],
+            v_codes=v_codes_d[0],
+            v_min=v_min_d[0],
+            v_scale=v_scale_d[0],
+            k_pad=pad,
+            bit_packed=do_bp,
+            head_dim=d_h,
+            v_head_dim=d_v,
+        )
+        if self.count == 0:
+            self.n_bits = n_bits
+            self.group_size = g_eff
+            self.n_tokens = B_blk
+            self.k_pad = pad
+            self.bit_packed = do_bp
+            self.head_dim = d_h
+            self.v_head_dim = d_v
+        else:
+            if n_bits != self.n_bits or d_h != self.head_dim or d_v != self.v_head_dim:
+                raise ValueError("PackedKIVIArena metadata mismatch in append_blocks_batch")
+        if self.count + n_new > self.capacity:
+            self._grow(self.count + n_new, sample)
+        assert self.k_codes is not None and self.k_min is not None and self.k_scale is not None
+        assert self.v_codes is not None and self.v_min is not None and self.v_scale is not None
+        s0, s1 = self.count, self.count + n_new
+        self.k_codes[s0:s1].copy_(k_codes_d)
+        self.k_min[s0:s1].copy_(k_min_d)
+        self.k_scale[s0:s1].copy_(k_scale_d)
+        self.v_codes[s0:s1].copy_(v_codes_d)
+        self.v_min[s0:s1].copy_(v_min_d)
+        self.v_scale[s0:s1].copy_(v_scale_d)
+        self.count += n_new
+
     def batch_repeat_interleave(self, repeats: int) -> None:
         """Repeat all archived blocks along the batch axis (``dim=1``)."""
         if repeats == 1 or self.count == 0:
