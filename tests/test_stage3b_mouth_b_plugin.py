@@ -286,6 +286,18 @@ def test_apache2_license_firewall_single_owner_no_clr_and_zero_path_leaks() -> N
             c0 = native_mirror.sync_visibility_from_core(bridge)
             _req(native_mirror.visibility_counts() == c0 and c0[VISIBILITY_HOT] == 3, f"Initial sync mismatch: {c0}")
 
+            # `Astra R2 P1-03 Path B`: Calling `ingest_page(..., page_id=0)` (and raw-handle resync)
+            # MUST NOT clobber the bound bridge owner (`lifetime=9101`, `_leaf_id=3`) needed by `patch_via_core`!
+            labeled_pid = native_mirror.ingest_page("label:alpha->beta", session=0, page_id=0)
+            _req(labeled_pid == 0, f"ingest_page returned wrong page_id: {labeled_pid}")
+            _req(
+                native_mirror.get_by_key("u12_live", 0) is not None
+                and native_mirror.get_by_key("u12_live", 0).text == "label:alpha->beta",  # type: ignore[union-attr]
+                "ingest_page metadata annotation failed",
+            )
+            native_mirror.sync_visibility_from_core(bridge._org)
+            _req(native_mirror.visibility_counts() == c0, "Raw-handle resync altered counts")
+
             # Transient glare window for consolidation (7 zeros + query)
             v_a = bridge._site_vector(0)
             zeros = [0.0] * dim
@@ -318,6 +330,34 @@ def test_apache2_license_firewall_single_owner_no_clr_and_zero_path_leaks() -> N
                 and c2[VISIBILITY_COLD_AUDIT] >= 1
                 and c2[VISIBILITY_HOT] >= 1,
                 f"Post-patch native==mirror parity failed: {c2} vs {native_mirror.visibility_counts()}",
+            )
+
+            # `Astra R2 P1-03 Path A`: Binding sync via raw handle with explicit `lineage="userA"`
+            # MUST adopt `"userA"` as the active bound lineage so a follow-up `sync_visibility_from_core()`
+            # with no `lineage` arg reuses `"userA"` with ZERO page doubling!
+            raw_mirror = LivingReadWriteFoldCore()
+            c_user_a1 = raw_mirror.sync_visibility_from_core(bridge._org, lineage="userA")
+            _req(
+                raw_mirror.lineage == "userA"
+                and raw_mirror.visibility_counts() == c2
+                and c_user_a1 == c2,
+                f"Initial raw binding sync lineage/count mismatch: lin={raw_mirror.lineage}, counts={raw_mirror.visibility_counts()} vs {c2}",
+            )
+            c_user_a2 = raw_mirror.sync_visibility_from_core()
+            _req(
+                raw_mirror.lineage == "userA"
+                and raw_mirror.visibility_counts() == c2
+                and c_user_a2 == c2
+                and len(raw_mirror.pages) == sum(c2.values())
+                and raw_mirror.get_by_key("default", 0) is None
+                and raw_mirror.get_by_key("userA", 0) is not None,
+                f"Follow-up sync_visibility_from_core() doubled or drifted counts: lin={raw_mirror.lineage}, counts={raw_mirror.visibility_counts()}, pages={len(raw_mirror.pages)} vs {c2}",
+            )
+            _req(
+                len(raw_mirror.hot_pages()) == c2[VISIBILITY_HOT]
+                and len(raw_mirror.cold_audit_pages()) == c2[VISIBILITY_COLD_AUDIT]
+                and len(raw_mirror.retired_pages()) == c2[VISIBILITY_RETIRED],
+                "Scoped tier page lists diverged from native U12 counts",
             )
 
             # Local Python tier mutations MUST fail closed (`RuntimeError`) so mirror NEVER diverges!

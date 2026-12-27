@@ -222,8 +222,19 @@ class LivingReadWriteFoldCore:
             raise RuntimeError("No compiled coherence-core handle provided or bound.")
         if bind:
             if core_org is not None:
-                self._core_owner = core_org
+                # Preserve a richer bound bridge/organism owner (holding `_lifetime`/`_leaf_id`)
+                # whenever syncing against the exact same underlying native handle (`P1-03`).
+                same_native_raw_resync = (
+                    self._core_owner is not None
+                    and self._core_org is native
+                    and core_org is native
+                    and self._core_owner is not native
+                )
+                if not same_native_raw_resync:
+                    self._core_owner = core_org
             self._core_org = native
+            if lineage is not None:
+                self.lineage = str(lineage)
         eff_lineage = self.lineage if lineage is None else str(lineage)
         counts = {VISIBILITY_HOT: 0, VISIBILITY_COLD_AUDIT: 0, VISIBILITY_RETIRED: 0}
         fold_c = native.fold_counts()
@@ -387,7 +398,7 @@ class LivingReadWriteFoldCore:
         pg = self._page_for_id(page_id, lineage=eff_lin)
         if pg is None:
             if self._core_org is not None:
-                self.sync_visibility_from_core(self._core_org, lineage=eff_lin)
+                self.sync_visibility_from_core(self._core_org, lineage=eff_lin, bind=False)
                 pg = self._page_for_id(page_id, lineage=eff_lin)
             if pg is None:
                 raise KeyError(f"Unknown ArchivePageKey(lineage={eff_lin!r}, page_id={int(page_id)})")
@@ -413,7 +424,7 @@ class LivingReadWriteFoldCore:
                     "Native-bound ingest_page requires explicit compiled page_id; sync from U12 "
                     "and annotate via `attach_page_metadata(...)` (`P1-03`)."
                 )
-            self.sync_visibility_from_core(self._core_org, lineage=self.lineage)
+            self.sync_visibility_from_core(self._core_org, lineage=self.lineage, bind=False)
             pg = self.attach_page_metadata(
                 int(page_id), text=text, session=session, metadata=metadata, lineage=self.lineage
             )
@@ -607,18 +618,26 @@ class LivingReadWriteFoldCore:
         self.cool_events.append({"session": int(session), "cooled_pages": cooled})
         return cooled
 
-    def hot_pages(self) -> list[LivingFoldPage]:
-        return [p for p in self.pages if p.tier == "hot"]
+    def _scoped_pages(self, lineage: str | None = None) -> list[LivingFoldPage]:
+        if lineage is not None:
+            eff_lin = str(lineage)
+            return [p for p in self.pages if p.lineage == eff_lin]
+        if self.is_native_bound:
+            return [p for p in self.pages if p.lineage == self.lineage]
+        return list(self.pages)
 
-    def cold_audit_pages(self) -> list[LivingFoldPage]:
-        return [p for p in self.pages if p.tier == "cold_audit"]
+    def hot_pages(self, *, lineage: str | None = None) -> list[LivingFoldPage]:
+        return [p for p in self._scoped_pages(lineage) if p.tier == "hot"]
 
-    def retired_pages(self) -> list[LivingFoldPage]:
-        return [p for p in self.pages if p.tier == "retired"]
+    def cold_audit_pages(self, *, lineage: str | None = None) -> list[LivingFoldPage]:
+        return [p for p in self._scoped_pages(lineage) if p.tier == "cold_audit"]
 
-    def visibility_counts(self) -> dict[str, int]:
+    def retired_pages(self, *, lineage: str | None = None) -> list[LivingFoldPage]:
+        return [p for p in self._scoped_pages(lineage) if p.tier == "retired"]
+
+    def visibility_counts(self, *, lineage: str | None = None) -> dict[str, int]:
         counts = {VISIBILITY_HOT: 0, VISIBILITY_COLD_AUDIT: 0, VISIBILITY_RETIRED: 0}
-        for pg in self.pages:
+        for pg in self._scoped_pages(lineage):
             counts[pg.semantic_visibility] += 1
         return counts
 
