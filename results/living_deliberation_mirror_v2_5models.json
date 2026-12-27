@@ -1,0 +1,727 @@
+{
+  "schema_version": "living_deliberation_mirror_v2",
+  "device": "Apple Silicon (mps)",
+  "torch_version": "2.15.0",
+  "seed": 20261240,
+  "n_worlds": 6,
+  "models": [
+    {
+      "model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+      "num_layers": 24,
+      "discovery": {
+        "q2_layers": [
+          3,
+          9,
+          11
+        ],
+        "q3_layers": [
+          13,
+          14,
+          19,
+          20,
+          21,
+          23
+        ],
+        "q2_hits": [
+          4,
+          4,
+          4
+        ],
+        "q2_scores": [
+          1.979,
+          2.583,
+          2.997
+        ],
+        "q3_scores": [
+          0.7,
+          0.43,
+          0.257,
+          0.737,
+          0.241,
+          0.25
+        ],
+        "discover_sec": 1.46
+      },
+      "overall_bracket_certainty_auroc": 0.736,
+      "conditions": {
+        "adv_negation_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 66.67,
+            "SinglePass_MirrorQ3": 50.0,
+            "Delib_MirrorBracket": 66.67,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 66.67,
+            "SinglePass_MirrorQ3": 50.0,
+            "Delib_MirrorBracket": 66.67,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 669.0,
+            "SinglePass_C": 1147.7,
+            "SinglePass_MirrorQ3": 1377.4,
+            "Delib_MirrorBracket": 2387.7,
+            "Random_Bracket": 1012.4
+          },
+          "mean_silent_passes": 13.33,
+          "bracket_certainty_auroc": 0.4688
+        },
+        "status_switch_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 25.0,
+            "SinglePass_MirrorQ3": 25.0,
+            "Delib_MirrorBracket": 50.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 25.0,
+            "SinglePass_MirrorQ3": 25.0,
+            "Delib_MirrorBracket": 50.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 445.1,
+            "SinglePass_C": 1147.3,
+            "SinglePass_MirrorQ3": 1381.5,
+            "Delib_MirrorBracket": 2331.4,
+            "Random_Bracket": 950.0
+          },
+          "mean_silent_passes": 12.0,
+          "bracket_certainty_auroc": 0.8333
+        },
+        "adv_negation_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 16.67,
+            "Delib_MirrorBracket": 25.0,
+            "Random_Bracket": 0.0
+          },
+          "route_pct": {
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 16.67,
+            "Delib_MirrorBracket": 25.0,
+            "Random_Bracket": 0.0
+          },
+          "median_ms": {
+            "Dense": 813.2,
+            "SinglePass_C": 1272.6,
+            "SinglePass_MirrorQ3": 1635.7,
+            "Delib_MirrorBracket": 4190.3,
+            "Random_Bracket": 987.7
+          },
+          "mean_silent_passes": 26.17,
+          "bracket_certainty_auroc": 1.0
+        },
+        "status_switch_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 16.67,
+            "Delib_MirrorBracket": 75.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 16.67,
+            "Delib_MirrorBracket": 75.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 570.8,
+            "SinglePass_C": 1352.1,
+            "SinglePass_MirrorQ3": 1714.3,
+            "Delib_MirrorBracket": 4207.3,
+            "Random_Bracket": 1017.9
+          },
+          "mean_silent_passes": 26.5,
+          "bracket_certainty_auroc": 0.7778
+        }
+      },
+      "elapsed_sec": 376.9
+    },
+    {
+      "model_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "num_layers": 24,
+      "discovery": {
+        "q2_layers": [
+          4,
+          7,
+          11,
+          12
+        ],
+        "q3_layers": [
+          18,
+          19,
+          20,
+          22
+        ],
+        "q2_hits": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "q2_scores": [
+          3.343,
+          3.478,
+          2.973,
+          3.028
+        ],
+        "q3_scores": [
+          1.496,
+          1.316,
+          0.624,
+          1.381
+        ],
+        "discover_sec": 3.17
+      },
+      "overall_bracket_certainty_auroc": 0.7036,
+      "conditions": {
+        "adv_negation_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 75.0,
+            "SinglePass_MirrorQ3": 91.67,
+            "Delib_MirrorBracket": 91.67,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 83.33,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 1506.8,
+            "SinglePass_C": 2210.0,
+            "SinglePass_MirrorQ3": 3061.5,
+            "Delib_MirrorBracket": 5870.5,
+            "Random_Bracket": 1406.3
+          },
+          "mean_silent_passes": 12.0,
+          "bracket_certainty_auroc": 1.0
+        },
+        "status_switch_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 50.0,
+            "SinglePass_C": 0.0,
+            "SinglePass_MirrorQ3": 16.67,
+            "Delib_MirrorBracket": 0.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 0.0,
+            "SinglePass_MirrorQ3": 16.67,
+            "Delib_MirrorBracket": 0.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 1860.7,
+            "SinglePass_C": 2275.1,
+            "SinglePass_MirrorQ3": 3076.4,
+            "Delib_MirrorBracket": 6021.9,
+            "Random_Bracket": 1417.0
+          },
+          "mean_silent_passes": 12.0,
+          "bracket_certainty_auroc": null
+        },
+        "adv_negation_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 16.67,
+            "SinglePass_C": 33.33,
+            "SinglePass_MirrorQ3": 50.0,
+            "Delib_MirrorBracket": 75.0,
+            "Random_Bracket": 0.0
+          },
+          "route_pct": {
+            "SinglePass_C": 33.33,
+            "SinglePass_MirrorQ3": 50.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 0.0
+          },
+          "median_ms": {
+            "Dense": 2221.9,
+            "SinglePass_C": 3202.8,
+            "SinglePass_MirrorQ3": 4568.4,
+            "Delib_MirrorBracket": 11868.0,
+            "Random_Bracket": 1488.3
+          },
+          "mean_silent_passes": 26.0,
+          "bracket_certainty_auroc": 0.5556
+        },
+        "status_switch_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 16.67,
+            "SinglePass_C": 25.0,
+            "SinglePass_MirrorQ3": 16.67,
+            "Delib_MirrorBracket": 0.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 25.0,
+            "SinglePass_MirrorQ3": 16.67,
+            "Delib_MirrorBracket": 0.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 2671.8,
+            "SinglePass_C": 3177.8,
+            "SinglePass_MirrorQ3": 4672.5,
+            "Delib_MirrorBracket": 11750.7,
+            "Random_Bracket": 1473.1
+          },
+          "mean_silent_passes": 26.0,
+          "bracket_certainty_auroc": null
+        }
+      },
+      "elapsed_sec": 917.7
+    },
+    {
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "num_layers": 36,
+      "discovery": {
+        "q2_layers": [
+          5,
+          10,
+          17,
+          20
+        ],
+        "q3_layers": [
+          18,
+          27,
+          29,
+          31,
+          32,
+          33
+        ],
+        "q2_hits": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "q2_scores": [
+          3.013,
+          1.376,
+          2.918,
+          2.747
+        ],
+        "q3_scores": [
+          1.054,
+          1.778,
+          1.389,
+          1.312,
+          1.57,
+          1.345
+        ],
+        "discover_sec": 7.17
+      },
+      "overall_bracket_certainty_auroc": 0.9031,
+      "conditions": {
+        "adv_negation_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 50.0,
+            "SinglePass_C": 58.33,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 83.33,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 58.33,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 83.33,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 3486.2,
+            "SinglePass_C": 3767.3,
+            "SinglePass_MirrorQ3": 5448.9,
+            "Delib_MirrorBracket": 10842.0,
+            "Random_Bracket": 2353.7
+          },
+          "mean_silent_passes": 12.0,
+          "bracket_certainty_auroc": 0.8
+        },
+        "status_switch_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 75.0,
+            "SinglePass_C": 100.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 100.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 3520.3,
+            "SinglePass_C": 3796.2,
+            "SinglePass_MirrorQ3": 5417.5,
+            "Delib_MirrorBracket": 10719.1,
+            "Random_Bracket": 2287.3
+          },
+          "mean_silent_passes": 12.33,
+          "bracket_certainty_auroc": null
+        },
+        "adv_negation_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 83.33,
+            "SinglePass_C": 75.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 50.0,
+            "Random_Bracket": 0.0
+          },
+          "route_pct": {
+            "SinglePass_C": 75.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 50.0,
+            "Random_Bracket": 0.0
+          },
+          "median_ms": {
+            "Dense": 9237.0,
+            "SinglePass_C": 10513.9,
+            "SinglePass_MirrorQ3": 16329.3,
+            "Delib_MirrorBracket": 46120.9,
+            "Random_Bracket": 4467.8
+          },
+          "mean_silent_passes": 26.17,
+          "bracket_certainty_auroc": 0.7778
+        },
+        "status_switch_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 50.0,
+            "SinglePass_C": 100.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 100.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 9848.8,
+            "SinglePass_C": 10381.2,
+            "SinglePass_MirrorQ3": 15970.2,
+            "Delib_MirrorBracket": 45092.9,
+            "Random_Bracket": 4745.5
+          },
+          "mean_silent_passes": 26.0,
+          "bracket_certainty_auroc": null
+        }
+      },
+      "elapsed_sec": 2531.4
+    },
+    {
+      "model_id": "Qwen/Qwen2.5-7B-Instruct",
+      "num_layers": 28,
+      "discovery": {
+        "q2_layers": [
+          2,
+          8,
+          14,
+          15
+        ],
+        "q3_layers": [
+          19,
+          20,
+          22,
+          24,
+          25,
+          26
+        ],
+        "q2_hits": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "q2_scores": [
+          3.111,
+          2.808,
+          2.533,
+          2.532
+        ],
+        "q3_scores": [
+          1.193,
+          0.836,
+          0.742,
+          0.765,
+          0.83,
+          1.422
+        ],
+        "discover_sec": 29.55
+      },
+      "overall_bracket_certainty_auroc": null,
+      "conditions": {
+        "adv_negation_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 91.67,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 91.67,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 7155.8,
+            "SinglePass_C": 8115.0,
+            "SinglePass_MirrorQ3": 11372.8,
+            "Delib_MirrorBracket": 23380.8,
+            "Random_Bracket": 4638.8
+          },
+          "mean_silent_passes": 12.0,
+          "bracket_certainty_auroc": null
+        },
+        "status_switch_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 100.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 100.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 7048.8,
+            "SinglePass_C": 7811.6,
+            "SinglePass_MirrorQ3": 11268.3,
+            "Delib_MirrorBracket": 22755.2,
+            "Random_Bracket": 4251.3
+          },
+          "mean_silent_passes": 12.33,
+          "bracket_certainty_auroc": null
+        },
+        "adv_negation_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 75.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 0.0
+          },
+          "route_pct": {
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 75.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 0.0
+          },
+          "median_ms": {
+            "Dense": 9479.8,
+            "SinglePass_C": 10196.0,
+            "SinglePass_MirrorQ3": 16279.9,
+            "Delib_MirrorBracket": 44766.5,
+            "Random_Bracket": 4458.4
+          },
+          "mean_silent_passes": 26.17,
+          "bracket_certainty_auroc": null
+        },
+        "status_switch_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 75.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 75.0,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 9406.7,
+            "SinglePass_C": 9974.0,
+            "SinglePass_MirrorQ3": 15780.7,
+            "Delib_MirrorBracket": 43455.0,
+            "Random_Bracket": 4026.2
+          },
+          "mean_silent_passes": 26.0,
+          "bracket_certainty_auroc": null
+        }
+      },
+      "elapsed_sec": 3547.3
+    },
+    {
+      "model_id": "allenai/OLMo-2-1124-7B-Instruct",
+      "num_layers": 32,
+      "discovery": {
+        "q2_layers": [
+          6,
+          9,
+          16,
+          18
+        ],
+        "q3_layers": [
+          20,
+          21,
+          23,
+          24,
+          25,
+          26
+        ],
+        "q2_hits": [
+          3,
+          3,
+          4,
+          4
+        ],
+        "q2_scores": [
+          1.474,
+          1.354,
+          2.561,
+          3.442
+        ],
+        "q3_scores": [
+          2.52,
+          1.853,
+          1.805,
+          1.757,
+          2.206,
+          2.343
+        ],
+        "discover_sec": 15.98
+      },
+      "overall_bracket_certainty_auroc": 0.7937,
+      "conditions": {
+        "adv_negation_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 0.0,
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 75.0,
+            "Delib_MirrorBracket": 91.67,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 16.67,
+            "SinglePass_MirrorQ3": 75.0,
+            "Delib_MirrorBracket": 91.67,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 6587.7,
+            "SinglePass_C": 6572.7,
+            "SinglePass_MirrorQ3": 9523.1,
+            "Delib_MirrorBracket": 20583.7,
+            "Random_Bracket": 3094.8
+          },
+          "mean_silent_passes": 12.0,
+          "bracket_certainty_auroc": 0.9091
+        },
+        "status_switch_18": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 100.0,
+            "SinglePass_C": 83.33,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 83.33,
+            "SinglePass_MirrorQ3": 100.0,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 5375.0,
+            "SinglePass_C": 6370.0,
+            "SinglePass_MirrorQ3": 9386.5,
+            "Delib_MirrorBracket": 20023.9,
+            "Random_Bracket": 3005.7
+          },
+          "mean_silent_passes": 12.0,
+          "bracket_certainty_auroc": null
+        },
+        "adv_negation_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 8.33,
+            "SinglePass_C": 50.0,
+            "SinglePass_MirrorQ3": 0.0,
+            "Delib_MirrorBracket": 41.67,
+            "Random_Bracket": 0.0
+          },
+          "route_pct": {
+            "SinglePass_C": 50.0,
+            "SinglePass_MirrorQ3": 0.0,
+            "Delib_MirrorBracket": 41.67,
+            "Random_Bracket": 0.0
+          },
+          "median_ms": {
+            "Dense": 8289.3,
+            "SinglePass_C": 8850.3,
+            "SinglePass_MirrorQ3": 14196.3,
+            "Delib_MirrorBracket": 40936.5,
+            "Random_Bracket": 3100.9
+          },
+          "mean_silent_passes": 26.17,
+          "bracket_certainty_auroc": 0.7429
+        },
+        "status_switch_36": {
+          "n_histories": 12,
+          "strict_pct": {
+            "Dense": 58.33,
+            "SinglePass_C": 100.0,
+            "SinglePass_MirrorQ3": 91.67,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "route_pct": {
+            "SinglePass_C": 100.0,
+            "SinglePass_MirrorQ3": 91.67,
+            "Delib_MirrorBracket": 100.0,
+            "Random_Bracket": 8.33
+          },
+          "median_ms": {
+            "Dense": 14195.2,
+            "SinglePass_C": 15835.6,
+            "SinglePass_MirrorQ3": 23560.4,
+            "Delib_MirrorBracket": 69838.8,
+            "Random_Bracket": 5917.6
+          },
+          "mean_silent_passes": 26.17,
+          "bracket_certainty_auroc": null
+        }
+      },
+      "elapsed_sec": 3485.3
+    }
+  ]
+}

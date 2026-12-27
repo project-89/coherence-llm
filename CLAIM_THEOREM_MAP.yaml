@@ -487,3 +487,95 @@ mechanisms:
       - results/gate4_resonant_repair_qwen3_8b_20261124.json
     tests:
       - tests/test_heal.py::test_chord_kl_zero_drift_monotonic_healing_and_rollback
+
+  - id: foldcore-archive-protocol5
+    status: "MEASURED (Audited)"
+    provenance: "Frozen EXP33 and EXP33B, coherence-compression 34386168c273a2083072fbe02b10c837df2c91e5, registry M13"
+    name: Pure-Physics FoldCoreArchive (Protocol 5 / Organ 12 ARCHIVE)
+    axis: non_transformer_episodic_memory_and_portable_vaults
+    tier: MEASURED_SHIPPED_DUAL_FAMILY_AUDITED
+    version: "0.2.2"
+    substrates_validated: [LivingMindS4Body_d435, LivingMindS5Body_d436, WikiText2_SPPMI_S63]
+    key_metrics:
+      ast_purity_violations: 0
+      unfold_max_abs_diff: 0.0
+      i_outer_and_wire_om_drift: 0.0
+      exp33_kill_gates: "17/17"
+      exp33_holm10: "10/10 (6/6 substantive + 4/4 mechanism/sim)"
+      exp33b_kill_gates: "16/16"
+      exp33b_holm4: "4/4 (3/3 substantive + 1/1 sim)"
+      gate3_default_centered_only_wt2: "0.8227 vs MeanPool 0.8219 (NI cleared, 1.016x RAM)"
+      gate3_default_centered_only_p256: "0.7578 vs MeanPool 0.7109 (+4.69pp, p_holm_4=0.000214)"
+      opt_in_causal_sm_v2_wt2: "0.8453 vs MeanPool 0.8219 (+2.34pp, matches offline O(D^3) eigh 0.8430)"
+      opt_in_causal_sm_v2_p256: "0.7523 vs v0.1.0 0.1297 (+62.27pp; resident cache 297,472 B)"
+      portable_vault_o64_equivariance: "100% (567/567 centered_only, 583/583 CausalSM v2)"
+      verified_pool_oblivious_byzantine_max_weight: 0.0
+    known_limits:
+      - Disjoint static grounded probes defeat oblivious Byzantine vaults only; fail against adaptive probe-aware adversaries (0.4385 vs EqualPool 0.4760)
+      - platonic-vault-v1 uses an unkeyed SHA-256 integrity digest (accidental corruption detection, not cryptographic authentication)
+      - CausalSM v2 remains 2.66pp below offline O(D^3) eigh coherence_capital on synthetic P=256 4-domain stress (0.7523 vs 0.7789)
+    symbols:
+      - coherence_llm.foldcore_archive.FoldCoreArchive
+      - coherence_llm.foldcore_archive.FoldCoreArchiveConfig
+      - coherence_llm.foldcore_archive.FoldCoreArchiveProtocol
+      - coherence_llm.foldcore_archive.LivingMindArchiveAdapter
+      - coherence_llm.foldcore_archive.verified_hybrid_vault_pool
+    formal_backing:
+      status: ALGEBRAIC_BRIDGE_ONLY
+      notes: >
+        The algebraic laws concern the ordered operator product. The metrics above
+        belong to the archived experiments. The port has separate differential
+        checks, without a new blind performance study.
+      theorems:
+        - decl: Foundation.Rung0.FoldCoreGaugeCapitalBridge.noncommutative_affine_gauge_fold_monoid_and_parity
+          file: Foundation/Rung0_Substrate/FoldCoreGaugeCapitalBridge.lean
+          kind: proven
+    empirical_receipts:
+      - results/exp33_foldcore_archive_protocol5_confirmatory_20seed_20261202.json
+      - results/exp33_foldcore_archive_protocol5_smoke_20261202.json
+      - results/exp33b_protocol5_v020_gate3_confirmatory_20seed_20261202.json
+      - results/exp33b_protocol5_v020_gate3_smoke_20261202.json
+      - results/foldcore_parity.json
+    tests:
+      - tests/test_foldcore_zone1_purity.py::test_zone1_cold_import_and_public_api
+      - tests/test_foldcore_archive_parity.py::test_frozen_legacy_bytes_and_selection
+      - tests/test_foldcore_archive_parity.py::test_mirrored_receipts
+      - tests/test_foldcore_archive_protocol5.py::test_tv07_exact_unfold_sha256_and_eviction_barrier
+      - tests/test_foldcore_archive_protocol5.py::test_tv11_64k_rope_content_frame_rebasing
+      - tests/test_foldcore_archive_protocol5.py::test_tv12_gate18_portable_vault_and_soft_hybrid_pool
+      - tests/test_foldcore_archive_protocol5.py::test_tv13_live_readonly_docking_d435_body
+      - tests/test_foldcore_archive_v020_gate3.py::test_tv16_fail_closed_vault_import_codec_refold_and_verified_pool
+      - tests/test_foldcore_archive_v020_gate3.py::test_tv17_stage_s5_d436_live_body_and_wire_om_docking
+
+  - id: ordered-affine-page-transport
+    name: Ordered path packets and opt-in singleton reference
+    status: PRELIMINARY / EXPLORATORY
+    symbols:
+      - coherence_llm.foldcore_archive.AffineGaugePacket
+      - coherence_llm.foldcore_archive.PathManifest
+      - coherence_llm.foldcore_archive.spherical_transport
+      - coherence_llm.foldcore_archive.fold_packets
+      - coherence_llm.foldcore_archive.relative_loop
+    formal_backing:
+      status: ALGEBRAIC_BRIDGE_ONLY
+      notes: >
+        Core 4072ca68fe PathArchive, PathLift and PathMemory specialize the affine
+        law and unit sphere turns. PathClock separates dwell from transport.
+        No theorem certifies the codec, radar or Python implementation.
+      theorems:
+        - decl: Foundation.Rung0.FoldCoreGaugeCapitalBridge.noncommutative_affine_gauge_fold_monoid_and_parity
+          file: Foundation/Rung0_Substrate/FoldCoreGaugeCapitalBridge.lean
+          kind: proven
+    empirical_receipts:
+      - results/foldcore_path_check.json
+    known_limits:
+      - The neutral reference also fired on weak admitted cues. No gain over direct familiarity is established.
+      - Independent coverage evidence and clock history cannot be recovered from geometry alone.
+    tests:
+      - tests/test_path_transport.py::test_replay_pages_local_charts_and_relative_loop
+      - tests/test_path_transport.py::test_path_memory_equal_lag_and_trace_distinct_action
+      - tests/test_path_transport.py::test_offset_integrity_and_atomicity
+      - tests/test_path_transport.py::test_manifest_requires_full_extent_exact_adjacency_and_live_digest
+      - tests/test_foldcore_archive_singleton.py::test_reference_is_opt_in_and_never_a_candidate
+      - tests/test_path_llm.py::test_bin_paths_merge_and_invalidate_on_edit
+      - tests/test_path_llm.py::test_vault_paths_float64_integrity_and_frame_direction

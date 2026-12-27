@@ -1,0 +1,397 @@
+{
+  "schema_version": "living_readwrite_foldcore_v1",
+  "device": "Apple Silicon (mps)",
+  "torch_version": "2.15.0",
+  "seed": 20261250,
+  "n_worlds": 4,
+  "models": [
+    {
+      "model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+      "num_layers": 24,
+      "discovery": {
+        "q2_layers": [
+          3,
+          9,
+          11
+        ],
+        "q3_layers": [
+          13,
+          14,
+          19,
+          20,
+          21,
+          23
+        ],
+        "q2_hits": [
+          4,
+          4,
+          4
+        ],
+        "q2_scores": [
+          1.979,
+          2.583,
+          2.997
+        ],
+        "q3_scores": [
+          0.7,
+          0.43,
+          0.257,
+          0.737,
+          0.241,
+          0.25
+        ],
+        "discover_sec": 1.4
+      },
+      "total_queries": 8,
+      "counts": {
+        "s1_3hop_dense": 2,
+        "s1_3hop_living": 7,
+        "s1_writes_accepted": 7,
+        "s1_writes_correct": 7,
+        "s2_5hop_dense": 0,
+        "s2_5hop_readonly_3hop": 0,
+        "s2_5hop_readonly_5hop": 8,
+        "s2_5hop_nosleep_3hop": 0,
+        "s2_5hop_ungated_poison": 1,
+        "s2_5hop_living_rw_sleep_3hop": 7,
+        "s3_revised_dense": 2,
+        "s3_revised_stale_nocool": 2,
+        "s3_revised_living_rw_unfold": 2,
+        "s3_cold_audit_recall": 7,
+        "total_queries": 8
+      },
+      "pct": {
+        "s1_3hop_dense": 25.0,
+        "s1_3hop_living": 87.5,
+        "s1_writes_accepted": 87.5,
+        "s1_writes_correct": 87.5,
+        "s2_5hop_dense": 0.0,
+        "s2_5hop_readonly_3hop": 0.0,
+        "s2_5hop_readonly_5hop": 100.0,
+        "s2_5hop_nosleep_3hop": 0.0,
+        "s2_5hop_ungated_poison": 12.5,
+        "s2_5hop_living_rw_sleep_3hop": 87.5,
+        "s3_revised_dense": 25.0,
+        "s3_revised_stale_nocool": 25.0,
+        "s3_revised_living_rw_unfold": 25.0,
+        "s3_cold_audit_recall": 87.5,
+        "s1_write_precision_pct": 100.0,
+        "mean_hot_pages_readonly": 48.0,
+        "mean_hot_pages_living_sleep": 44.5
+      },
+      "elapsed_sec": 112.5
+    },
+    {
+      "model_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "num_layers": 24,
+      "discovery": {
+        "q2_layers": [
+          4,
+          7,
+          11,
+          12
+        ],
+        "q3_layers": [
+          18,
+          19,
+          20,
+          22
+        ],
+        "q2_hits": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "q2_scores": [
+          3.343,
+          3.478,
+          2.973,
+          3.028
+        ],
+        "q3_scores": [
+          1.496,
+          1.316,
+          0.624,
+          1.381
+        ],
+        "discover_sec": 3.22
+      },
+      "total_queries": 8,
+      "counts": {
+        "s1_3hop_dense": 1,
+        "s1_3hop_living": 4,
+        "s1_writes_accepted": 5,
+        "s1_writes_correct": 4,
+        "s2_5hop_dense": 1,
+        "s2_5hop_readonly_3hop": 0,
+        "s2_5hop_readonly_5hop": 7,
+        "s2_5hop_nosleep_3hop": 0,
+        "s2_5hop_ungated_poison": 1,
+        "s2_5hop_living_rw_sleep_3hop": 3,
+        "s3_revised_dense": 3,
+        "s3_revised_stale_nocool": 7,
+        "s3_revised_living_rw_unfold": 1,
+        "s3_cold_audit_recall": 4,
+        "total_queries": 8
+      },
+      "pct": {
+        "s1_3hop_dense": 12.5,
+        "s1_3hop_living": 50.0,
+        "s1_writes_accepted": 62.5,
+        "s1_writes_correct": 50.0,
+        "s2_5hop_dense": 12.5,
+        "s2_5hop_readonly_3hop": 0.0,
+        "s2_5hop_readonly_5hop": 87.5,
+        "s2_5hop_nosleep_3hop": 0.0,
+        "s2_5hop_ungated_poison": 12.5,
+        "s2_5hop_living_rw_sleep_3hop": 37.5,
+        "s3_revised_dense": 37.5,
+        "s3_revised_stale_nocool": 87.5,
+        "s3_revised_living_rw_unfold": 12.5,
+        "s3_cold_audit_recall": 50.0,
+        "s1_write_precision_pct": 80.0,
+        "mean_hot_pages_readonly": 48.0,
+        "mean_hot_pages_living_sleep": 45.5
+      },
+      "elapsed_sec": 307.9
+    },
+    {
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "num_layers": 36,
+      "discovery": {
+        "q2_layers": [
+          5,
+          10,
+          17,
+          20
+        ],
+        "q3_layers": [
+          18,
+          27,
+          29,
+          31,
+          32,
+          33
+        ],
+        "q2_hits": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "q2_scores": [
+          3.013,
+          1.376,
+          2.918,
+          2.747
+        ],
+        "q3_scores": [
+          1.054,
+          1.778,
+          1.389,
+          1.312,
+          1.57,
+          1.345
+        ],
+        "discover_sec": 6.33
+      },
+      "total_queries": 8,
+      "counts": {
+        "s1_3hop_dense": 4,
+        "s1_3hop_living": 8,
+        "s1_writes_accepted": 6,
+        "s1_writes_correct": 6,
+        "s2_5hop_dense": 0,
+        "s2_5hop_readonly_3hop": 0,
+        "s2_5hop_readonly_5hop": 1,
+        "s2_5hop_nosleep_3hop": 0,
+        "s2_5hop_ungated_poison": 0,
+        "s2_5hop_living_rw_sleep_3hop": 0,
+        "s3_revised_dense": 6,
+        "s3_revised_stale_nocool": 5,
+        "s3_revised_living_rw_unfold": 5,
+        "s3_cold_audit_recall": 6,
+        "total_queries": 8
+      },
+      "pct": {
+        "s1_3hop_dense": 50.0,
+        "s1_3hop_living": 100.0,
+        "s1_writes_accepted": 75.0,
+        "s1_writes_correct": 75.0,
+        "s2_5hop_dense": 0.0,
+        "s2_5hop_readonly_3hop": 0.0,
+        "s2_5hop_readonly_5hop": 12.5,
+        "s2_5hop_nosleep_3hop": 0.0,
+        "s2_5hop_ungated_poison": 0.0,
+        "s2_5hop_living_rw_sleep_3hop": 0.0,
+        "s3_revised_dense": 75.0,
+        "s3_revised_stale_nocool": 62.5,
+        "s3_revised_living_rw_unfold": 62.5,
+        "s3_cold_audit_recall": 75.0,
+        "s1_write_precision_pct": 100.0,
+        "mean_hot_pages_readonly": 48.0,
+        "mean_hot_pages_living_sleep": 45.0
+      },
+      "elapsed_sec": 502.6
+    },
+    {
+      "model_id": "Qwen/Qwen2.5-7B-Instruct",
+      "num_layers": 28,
+      "discovery": {
+        "q2_layers": [
+          2,
+          8,
+          14,
+          15
+        ],
+        "q3_layers": [
+          19,
+          20,
+          22,
+          24,
+          25,
+          26
+        ],
+        "q2_hits": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "q2_scores": [
+          3.111,
+          2.808,
+          2.533,
+          2.532
+        ],
+        "q3_scores": [
+          1.193,
+          0.836,
+          0.742,
+          0.765,
+          0.83,
+          1.422
+        ],
+        "discover_sec": 15.7
+      },
+      "total_queries": 8,
+      "counts": {
+        "s1_3hop_dense": 5,
+        "s1_3hop_living": 5,
+        "s1_writes_accepted": 4,
+        "s1_writes_correct": 4,
+        "s2_5hop_dense": 1,
+        "s2_5hop_readonly_3hop": 0,
+        "s2_5hop_readonly_5hop": 8,
+        "s2_5hop_nosleep_3hop": 0,
+        "s2_5hop_ungated_poison": 4,
+        "s2_5hop_living_rw_sleep_3hop": 4,
+        "s3_revised_dense": 6,
+        "s3_revised_stale_nocool": 8,
+        "s3_revised_living_rw_unfold": 4,
+        "s3_cold_audit_recall": 4,
+        "total_queries": 8
+      },
+      "pct": {
+        "s1_3hop_dense": 62.5,
+        "s1_3hop_living": 62.5,
+        "s1_writes_accepted": 50.0,
+        "s1_writes_correct": 50.0,
+        "s2_5hop_dense": 12.5,
+        "s2_5hop_readonly_3hop": 0.0,
+        "s2_5hop_readonly_5hop": 100.0,
+        "s2_5hop_nosleep_3hop": 0.0,
+        "s2_5hop_ungated_poison": 50.0,
+        "s2_5hop_living_rw_sleep_3hop": 50.0,
+        "s3_revised_dense": 75.0,
+        "s3_revised_stale_nocool": 100.0,
+        "s3_revised_living_rw_unfold": 50.0,
+        "s3_cold_audit_recall": 50.0,
+        "s1_write_precision_pct": 100.0,
+        "mean_hot_pages_readonly": 48.0,
+        "mean_hot_pages_living_sleep": 46.0
+      },
+      "elapsed_sec": 1250.8
+    },
+    {
+      "model_id": "allenai/OLMo-2-1124-7B-Instruct",
+      "num_layers": 32,
+      "discovery": {
+        "q2_layers": [
+          6,
+          9,
+          16,
+          18
+        ],
+        "q3_layers": [
+          20,
+          21,
+          23,
+          24,
+          25,
+          26
+        ],
+        "q2_hits": [
+          3,
+          3,
+          4,
+          4
+        ],
+        "q2_scores": [
+          1.474,
+          1.354,
+          2.561,
+          3.442
+        ],
+        "q3_scores": [
+          2.52,
+          1.853,
+          1.805,
+          1.757,
+          2.206,
+          2.343
+        ],
+        "discover_sec": 17.61
+      },
+      "total_queries": 8,
+      "counts": {
+        "s1_3hop_dense": 3,
+        "s1_3hop_living": 3,
+        "s1_writes_accepted": 1,
+        "s1_writes_correct": 1,
+        "s2_5hop_dense": 1,
+        "s2_5hop_readonly_3hop": 0,
+        "s2_5hop_readonly_5hop": 2,
+        "s2_5hop_nosleep_3hop": 0,
+        "s2_5hop_ungated_poison": 0,
+        "s2_5hop_living_rw_sleep_3hop": 0,
+        "s3_revised_dense": 0,
+        "s3_revised_stale_nocool": 2,
+        "s3_revised_living_rw_unfold": 3,
+        "s3_cold_audit_recall": 4,
+        "total_queries": 8
+      },
+      "pct": {
+        "s1_3hop_dense": 37.5,
+        "s1_3hop_living": 37.5,
+        "s1_writes_accepted": 12.5,
+        "s1_writes_correct": 12.5,
+        "s2_5hop_dense": 12.5,
+        "s2_5hop_readonly_3hop": 0.0,
+        "s2_5hop_readonly_5hop": 25.0,
+        "s2_5hop_nosleep_3hop": 0.0,
+        "s2_5hop_ungated_poison": 0.0,
+        "s2_5hop_living_rw_sleep_3hop": 0.0,
+        "s3_revised_dense": 0.0,
+        "s3_revised_stale_nocool": 25.0,
+        "s3_revised_living_rw_unfold": 37.5,
+        "s3_cold_audit_recall": 50.0,
+        "s1_write_precision_pct": 100.0,
+        "mean_hot_pages_readonly": 48.0,
+        "mean_hot_pages_living_sleep": 47.5
+      },
+      "elapsed_sec": 1284.6
+    }
+  ]
+}

@@ -38,11 +38,13 @@ import struct
 import types
 from typing import Any, Sequence
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers.cache_utils import Cache, CacheLayerMixin
 
+from coherence_llm.foldcore_archive import AffineGaugePacket, fold_packets
 from coherence_llm.memory.rope import apply_rope, invert_rope, rope_cos_sin
 from coherence_llm.model_adapter import (
     compute_rope_ir_mask,
@@ -106,11 +108,24 @@ class MonoidBin:
     sum_kv: torch.Tensor | None = None    # [B, n_kv, d_h] float32
     sum_kkT: torch.Tensor | None = None   # [B, n_kv, d_h, d_h] float32
     topology_revision: int = 0
+    # Optional raw action, independent of additive moments and attention.
+    path_packet: AffineGaugePacket | None = None
 
     def merge_(self, younger: "MonoidBin") -> None:
         """O(1) associative monoid merge of two equal-level adjacent bins."""
         if self.level != younger.level:
             raise ValueError(f"Cannot merge bins of different levels ({self.level} vs {younger.level})")
+        path = None
+        if (self.path_packet is not None and younger.path_packet is not None
+                and younger.pos_lo - self.pos_hi == 1):
+            # Products can drift outside the orthogonality tolerance even when
+            # both leaves were valid. Discard that action, never the KV rows.
+            try:
+                with np.errstate(over="raise", invalid="raise"):
+                    path = younger.path_packet.after(self.path_packet)
+            except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+                path = None
+        self.path_packet = path
         self.mass += younger.mass
         self.sum_k = self.sum_k + younger.sum_k
         self.sum_v = self.sum_v + younger.sum_v
@@ -131,6 +146,7 @@ class MonoidBin:
 class _BinSnapshot:
     level: int
     topology_revision: int
+    path_packet: AffineGaugePacket | None
     mass: int
     sum_k: torch.Tensor
     sum_v: torch.Tensor
@@ -192,6 +208,7 @@ class MonoidFoldLayer(CacheLayerMixin):
         self.k_win_pre: torch.Tensor | None = None
         self.v_win: torch.Tensor | None = None
         self.pos_win: torch.Tensor | None = None
+        self._window_packets: list[AffineGaugePacket | None] | None = None
 
         # Binary-counter octave-aged summary bins (oldest -> newest)
         self.bins: list[MonoidBin] = []
@@ -270,6 +287,7 @@ class MonoidFoldLayer(CacheLayerMixin):
         k0: torch.Tensor,
         v0: torch.Tensor,
         p0: float,
+        packet: AffineGaugePacket | None = None,
     ) -> None:
         kf = k0.detach().float()
         vf = v0.detach().float()
@@ -287,6 +305,7 @@ class MonoidFoldLayer(CacheLayerMixin):
             sum_pos=p0,
             pos_lo=p0,
             pos_hi=p0,
+            path_packet=packet,
             sum_k2=sum_k2,
             sum_kv=sum_kv,
             sum_kkT=sum_kkT,
@@ -313,6 +332,7 @@ class MonoidFoldLayer(CacheLayerMixin):
         kf_all = self.k_win_pre[:, :, :n_over, :].detach().float()
         vf_all = self.v_win[:, :, :n_over, :].detach().float()
         p_list = self.pos_win[:n_over].detach().cpu().tolist()
+        w_pkts = self._window_packets[:n_over] if self._window_packets is not None else None
         cursor = 0
         while cursor < n_over:
             rem = n_over - cursor
@@ -330,14 +350,31 @@ class MonoidFoldLayer(CacheLayerMixin):
                 sum_kv = (kc * vc).sum(dim=2)
                 if self.config.rung == "c3l-full":
                     sum_kkT = torch.einsum("bhld,bhle->bhde", kc, kc)
+            chunk_pos = p_list[cursor : cursor + step]
+            chunk_path: AffineGaugePacket | None = None
+            if w_pkts is not None:
+                chunk_pkts = w_pkts[cursor : cursor + step]
+                if all(p is not None for p in chunk_pkts) and all(
+                    chunk_pos[j + 1] - chunk_pos[j] == 1 for j in range(step - 1)
+                ):
+                    try:
+                        with np.errstate(over="raise", invalid="raise"):
+                            chunk_path = (
+                                chunk_pkts[0]
+                                if step == 1
+                                else fold_packets(chunk_pkts, self.head_dim)  # type: ignore[arg-type]
+                            )
+                    except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+                        chunk_path = None
             b = MonoidBin(
                 level=max_lvl,
                 mass=step,
                 sum_k=sum_k,
                 sum_v=sum_v,
-                sum_pos=float(sum(p_list[cursor : cursor + step])),
-                pos_lo=float(p_list[cursor]),
-                pos_hi=float(p_list[cursor + step - 1]),
+                sum_pos=float(sum(chunk_pos)),
+                pos_lo=float(chunk_pos[0]),
+                pos_hi=float(chunk_pos[-1]),
+                path_packet=chunk_path,
                 sum_k2=sum_k2,
                 sum_kv=sum_kv,
                 sum_kkT=sum_kkT,
@@ -347,6 +384,8 @@ class MonoidFoldLayer(CacheLayerMixin):
                 younger = self.bins.pop()
                 self.bins[-1].merge_(younger)
             cursor += step
+        if self._window_packets is not None:
+            del self._window_packets[:n_over]
         self.evicted_tokens += n_over
         self.k_win_pre = self.k_win_pre[:, :, n_over:, :].contiguous()
         self.v_win = self.v_win[:, :, n_over:, :].contiguous()
@@ -358,8 +397,22 @@ class MonoidFoldLayer(CacheLayerMixin):
         v_raw: torch.Tensor,
         *,
         positions: torch.Tensor | None = None,
+        path_packets: Sequence[AffineGaugePacket] | None = None,
     ) -> None:
-        """Append content-frame ``k_pre, v_raw`` of shape ``[B, n_kv, L, d_h]``."""
+        """Append K/V and optionally one chronological action per token, shared by heads.
+
+        Sinks stay outside the folded span. Missing actions invalidate a merged
+        product. No action is inferred from K/V or used as an attention weight.
+        """
+        if path_packets is not None:
+            if len(path_packets) != k_pre.shape[2] or any(
+                not isinstance(p, AffineGaugePacket) or len(p.z) != self.head_dim for p in path_packets
+            ):
+                raise ValueError("Expected one head-dimensional packet per token")
+            if positions is not None and (
+                positions.numel() != len(path_packets) or not bool(torch.isfinite(positions.float()).all())
+            ):
+                raise ValueError("Path packets require a finite position per token")
         if not self.is_initialized:
             self.lazy_initialization(k_pre)
         dev = k_pre.device
@@ -387,6 +440,12 @@ class MonoidFoldLayer(CacheLayerMixin):
             rem = take
 
         if rem < L_new:
+            if path_packets is not None:
+                if self._window_packets is None:
+                    self._window_packets = [None] * self.n_window
+                self._window_packets.extend(path_packets[rem:])
+            elif self._window_packets is not None:
+                self._window_packets.extend([None] * (L_new - rem))
             kw, vw, pw = k_pre[:, :, rem:, :], v_raw[:, :, rem:, :], pos[rem:]
             if self.k_win_pre is None:
                 self.k_win_pre, self.v_win, self.pos_win = kw, vw, pw
@@ -400,12 +459,35 @@ class MonoidFoldLayer(CacheLayerMixin):
         if self.is_global and self._strict_journal is None:
             self._drain_window_overflow()
 
+    def rebuild_path_packets(self, packets: Sequence[AffineGaugePacket]) -> None:
+        """Rebuild from all ordered evicted leaves after non-strict row surgery."""
+        retained = self.retained_rows()
+        if retained is None or self.n_unfolded or len(packets) != self.evicted_tokens:
+            raise ValueError("Need all evicted positions and packets with no active unfolds")
+        positions = retained[2].tolist()
+        if (len(positions) != len(packets) or not all(math.isfinite(p) for p in positions)
+                or any(b - a != 1 for a, b in zip(positions, positions[1:]))):
+            raise ValueError("Discontinuous evicted positions")
+        products = []
+        i = 0
+        for b in self.bins:
+            end = i + b.mass
+            if b.mass <= 0 or end > len(positions) or positions[i] != b.pos_lo or positions[end - 1] != b.pos_hi:
+                raise ValueError("Edited bin no longer covers its original rows")
+            products.append(fold_packets(packets[i:end], self.head_dim))
+            i = end
+        if i != len(positions):
+            raise ValueError("Missing evicted rows")
+        for b, product in zip(self.bins, products):
+            b.path_packet = product
+
     # ---- strict monoid-inverse unfold / refold ----------------------------
     @staticmethod
     def _capture_snapshot(b: MonoidBin) -> _BinSnapshot:
         return _BinSnapshot(
             level=b.level,
             topology_revision=b.topology_revision,
+            path_packet=b.path_packet,
             mass=b.mass,
             sum_k=b.sum_k.clone(),
             sum_v=b.sum_v.clone(),
@@ -421,6 +503,7 @@ class MonoidFoldLayer(CacheLayerMixin):
     def _restore_snapshot(b: MonoidBin, snap: _BinSnapshot) -> None:
         b.level = snap.level
         b.topology_revision = snap.topology_revision
+        b.path_packet = snap.path_packet
         b.mass = snap.mass
         b.sum_k = snap.sum_k.clone()
         b.sum_v = snap.sum_v.clone()
@@ -441,6 +524,8 @@ class MonoidFoldLayer(CacheLayerMixin):
     def _apply_row_surgery(b: MonoidBin, k_row: torch.Tensor, v_row: torch.Tensor, pos: float, sign: float) -> None:
         kf = k_row.detach().float()
         vf = v_row.detach().float()
+        # There is no additive subtraction rule for a noncommuting product.
+        b.path_packet = None
         b.mass += int(sign)
         b.sum_k = b.sum_k + sign * kf
         b.sum_v = b.sum_v + sign * vf
@@ -463,8 +548,10 @@ class MonoidFoldLayer(CacheLayerMixin):
         ret = self.retained_rows()
         if ret is None or not retained_indices:
             return 0
-        if strict and (self._strict_journal is not None or self.unf_pos is not None):
-            raise RuntimeError("Strict unfold requires an empty unfolded set and no active strict journal.")
+        if self._strict_journal is not None:
+            raise RuntimeError("Refold the active strict journal before another unfold.")
+        if strict and self.unf_pos is not None:
+            raise RuntimeError("Strict unfold requires an empty unfolded set.")
 
         rk, rv, rpos = ret
         n_ret = int(rpos.shape[0])
@@ -674,6 +761,12 @@ class MonoidFoldLayer(CacheLayerMixin):
             self._hash_tensor(h, b.sum_k2)
             self._hash_tensor(h, b.sum_kv)
             self._hash_tensor(h, b.sum_kkT)
+            if b.path_packet is not None:
+                h.update(b"bin-packet" + b.path_packet.R.tobytes() + b.path_packet.z.tobytes())
+        if self._window_packets is not None:
+            for i, packet in enumerate(self._window_packets):
+                if packet is not None:
+                    h.update(b"window-packet" + struct.pack("<Q", i) + packet.R.tobytes() + packet.z.tobytes())
         return h.hexdigest()
 
     # ---- attention readout (exact window + live O(log T) summary bins) ----

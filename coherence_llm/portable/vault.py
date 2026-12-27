@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from coherence_llm.foldcore_archive import AffineGaugePacket
 from coherence_llm.memory.fold_cache import FoldKVCache
 from coherence_llm.portable.chart import CrossModelAligner, l2_normalize
 
@@ -54,13 +55,20 @@ class PortableVault:
     layer_arrays: dict[int, np.ndarray]       # layer_idx -> float32 array [N_b, d_feat] or [n_kv, N_b, d_h]
     metadata: dict[str, Any] = field(default_factory=dict)
     sha256: str = ""
+    # Optional raw action per layer, stored separately from the float32 bank.
+    path_packets: dict[int, AffineGaugePacket] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        for li, packet in self.path_packets.items():
+            if type(li) is not int or li not in self.layer_arrays or not isinstance(packet, AffineGaugePacket):
+                raise ValueError("Path packet must belong to an existing layer")
+            if self.layer_arrays[li].shape[-1] != len(packet.z):
+                raise ValueError("Path dimension does not match layer coordinates")
         if not self.sha256:
             self.sha256 = self.compute_sha256()
 
     def _meta_core(self) -> dict[str, Any]:
-        return {
+        meta = {
             "schema": VAULT_SCHEMA,
             "source_model": self.source_model,
             "vault_kind": self.vault_kind,
@@ -68,9 +76,16 @@ class PortableVault:
             "layers": sorted(int(k) for k in self.layer_arrays.keys()),
             "metadata": self.metadata,
         }
+        if self.path_packets:
+            meta["path_layers"] = sorted(self.path_packets)
+        return meta
 
     def _packed_arrays(self) -> dict[str, np.ndarray]:
-        return {f"layer_{int(li)}": np.asarray(arr, dtype=np.float32) for li, arr in sorted(self.layer_arrays.items())}
+        arrays = {f"layer_{int(li)}": np.asarray(arr, dtype=np.float32) for li, arr in sorted(self.layer_arrays.items())}
+        for li, packet in self.path_packets.items():
+            arrays[f"path_R_{li}"] = packet.R
+            arrays[f"path_z_{li}"] = packet.z
+        return arrays
 
     def compute_sha256(self) -> str:
         return _compute_digest(self._meta_core(), self._packed_arrays())
@@ -87,6 +102,7 @@ class PortableVault:
         layers: list[int] | None = None,
         flatten_heads: bool = True,
         metadata: dict[str, Any] | None = None,
+        path_packets: dict[int, AffineGaugePacket] | None = None,
     ) -> "PortableVault":
         """Export archived content-frame M8 IR block centroids from a ``FoldKVCache``."""
         selected = layers if layers is not None else list(range(len(cache.layers)))
@@ -117,6 +133,7 @@ class PortableVault:
             vault_kind="ir_centroids",
             block_size=cache.fold_config.block_size,
             layer_arrays=out,
+            path_packets=dict(path_packets or {}),
             metadata=meta,
         )
 
@@ -128,6 +145,7 @@ class PortableVault:
         source_model: str = "unknown",
         block_size: int = 1,
         metadata: dict[str, Any] | None = None,
+        path_packets: dict[int, AffineGaugePacket] | None = None,
     ) -> "PortableVault":
         """Create a Gate 18B portable latent vault (e.g., DeepSeek MLA compressed KV latents)."""
         out: dict[int, np.ndarray] = {}
@@ -142,6 +160,7 @@ class PortableVault:
             vault_kind="mla_latents",
             block_size=block_size,
             layer_arrays=out,
+            path_packets=dict(path_packets or {}),
             metadata=dict(metadata or {}),
         )
 
@@ -152,6 +171,8 @@ class PortableVault:
         layer_idx: int,
     ) -> "PortableVault":
         """Project a layer's exported centroids into a target model's chart via ``CrossModelAligner``."""
+        if self.path_packets:
+            raise ValueError("Chart projection cannot preserve affine packets. Use a rigid matrix.")
         if layer_idx not in self.layer_arrays:
             raise KeyError(f"Layer {layer_idx} not present in vault (available: {sorted(self.layer_arrays)})")
         X_src = self.layer_arrays[layer_idx]
@@ -178,6 +199,12 @@ class PortableVault:
         target_model: str = "target",
     ) -> "PortableVault":
         """Transport per-layer latents using SO(D) Procrustes or Ridge affine maps (Gate 18B)."""
+        path_packets = {}
+        for li, packet in self.path_packets.items():
+            if li not in matrices_by_layer or (biases_by_layer is not None and li in biases_by_layer):
+                raise ValueError("Every path layer requires a rigid origin-preserving map")
+            # The bank uses row vectors Y = X M, hence the column frame is Q = Mᵀ.
+            path_packets[li] = packet.rebase(np.asarray(matrices_by_layer[li]).T)
         out: dict[int, np.ndarray] = {}
         for li, arr in self.layer_arrays.items():
             if li not in matrices_by_layer:
@@ -195,6 +222,7 @@ class PortableVault:
             vault_kind=self.vault_kind,
             block_size=self.block_size,
             layer_arrays=out,
+            path_packets=path_packets,
             metadata=meta,
         )
 
@@ -235,25 +263,49 @@ class PortableVault:
 
     @classmethod
     def load(cls, path: str | Path, *, verify: bool = True) -> "PortableVault":
-        z = np.load(Path(path), allow_pickle=False)
-        env = json.loads(str(z["manifest_json"].item()))
+        with np.load(Path(path), allow_pickle=False) as z:
+            env = json.loads(str(z["manifest_json"].item()))
+            arrays = {k: z[k] for k in z.files if k != "manifest_json"}
         meta = env["meta"]
         if meta.get("schema") != VAULT_SCHEMA:
             raise ValueError(f"Unsupported vault schema: {meta.get('schema')!r}")
         expected_sha = str(env["sha256"])
-        arrays = {k: np.asarray(z[k], dtype=np.float32) for k in z.files if k != "manifest_json"}
         actual_sha = _compute_digest(meta, arrays)
-        if verify and actual_sha != expected_sha:
+        if (verify or "path_layers" in meta) and actual_sha != expected_sha:
             raise ValueError(
                 f"PortableVault SHA-256 integrity check FAILED: expected {expected_sha[:16]}..., "
                 f"got {actual_sha[:16]}..."
             )
-        layer_arrays = {int(k.split("_", 1)[1]): arr for k, arr in arrays.items() if k.startswith("layer_")}
-        return cls(
+        path_layers = meta.get("path_layers", [])
+        if (not isinstance(path_layers, list) or any(type(li) is not int for li in path_layers)
+                or len(set(path_layers)) != len(path_layers)):
+            raise ValueError("Invalid path layer manifest")
+        layers = meta.get("layers")
+        if (not isinstance(layers, list) or any(type(li) is not int for li in layers)
+                or layers != sorted(set(layers))):
+            raise ValueError("Invalid layer manifest")
+        expected = {f"layer_{li}" for li in layers}
+        expected.update(f"path_{key}_{li}" for li in path_layers for key in ("R", "z"))
+        if set(arrays) != expected:
+            raise ValueError("Incomplete or unexpected vault arrays")
+        path_packets = {}
+        for li in path_layers:
+            r, offset = arrays[f"path_R_{li}"], arrays[f"path_z_{li}"]
+            if r.dtype != np.float64 or offset.dtype != np.float64:
+                raise ValueError("Path arrays require float64 precision")
+            path_packets[li] = AffineGaugePacket(r, offset)
+        layer_arrays = {li: arrays[f"layer_{li}"] for li in layers}
+        if any(arr.dtype != np.float32 for arr in layer_arrays.values()):
+            raise ValueError("Vault bank arrays require float32 precision")
+        vault = cls(
             source_model=str(meta["source_model"]),
             vault_kind=str(meta["vault_kind"]),
             block_size=int(meta["block_size"]),
             layer_arrays=layer_arrays,
             metadata=dict(meta.get("metadata", {})),
             sha256=expected_sha,
+            path_packets=path_packets,
         )
+        if vault._meta_core() != meta:
+            raise ValueError("Noncanonical vault metadata")
+        return vault

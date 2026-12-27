@@ -14,7 +14,7 @@ These four tracks are **modular and independent** — using long-context KV cach
 |---|---|---:|---|
 | **1. Long-Context KV Memory** *(Primary)* | Keeps active accelerator KV small while preserving exact long-range retrieval via reversible block unfolding (`FoldKVCache`, 3-bit KIVI cold + 4-bit slow-RoPE index) or flat $W + O(\log T)$ binary-counter folding (`MonoidFoldCache` + compiled C++/Metal `llama.cpp-fold`) | **No (`0` weights changed)** | `coherence_llm.memory`, [`project-89/llama.cpp-fold`](https://github.com/project-89/llama.cpp-fold) |
 | **2. Optional Zero-Training Compression & Repair** | Opt-in GQA KV-group mean-bias folding + physical compaction, fast-RoPE-only low-rank Q/K SVD (`SplitUV`), and zero-backprop closed-form ridge healing (`Tuning Fork`) | Yes *(opt-in only)* | `coherence_llm.optimize`, `coherence_llm.heal` |
-| **3. Cross-Model Portable Memory** | Transfers archived KV block indices across models (Base→Chat MLA latent transport; cross-tokenizer whitened orthogonal Procrustes alignment) | **No** | `coherence_llm.portable` |
+| **3. Cross-Model Portable Memory & Ordered Archive** | Transfers archived KV block indices across models (Base→Chat MLA latent transport; cross-tokenizer whitened orthogonal Procrustes alignment) plus pure-NumPy `FoldCoreArchive` (`O(D)` portable codec) & chronological `AffineGaugePacket` / `PathManifest` path transport | **No** | `coherence_llm.portable`, `coherence_llm.foldcore_archive` |
 | **4. Attention Diagnostics ("Lohe Anatomy")** | Measures per-head relative residual update `||w_h|| / ||x||`, spectral participation ratio, and key-persistence phase regimes (+ optional Video DiT exact dead-write pruning) | **No** | `coherence_llm.anatomy`, `modalities/video_dit/` |
 
 <details>
@@ -161,6 +161,18 @@ To directly close all three `v0.4` limits above — (1) resident RAM matching th
   2. **Survives & retrieves `100%` at `98,304 (3.0×)` after BOTH Quest and `exact_full_kv` OOM:** `foldkv_prod_v05_dense2_rebased_k16` held `100.0% (8/8)` verbatim passkey recall across `16K → 32K → 65K → 98K`, recovered `16K` `qa_multidoc` to `75.0%` (`4/4` semantic entities; `Tromsø` vs ASCII `Tromso`), and kept real `cold_resident == cold_packed` (`2,257 / 2,257 MiB` at `98K`).
   3. **Honest `131K (4.0×)` precision boundary & prefill note:** At `131,072` (`4,096` blocks, `k=16` = `0.58%` coverage), both arms survived comfortably (`7.34 GiB` / `9.01 GiB`, flat `300 ms` TTFT) while `exact_full_kv` crashed `[OOM]`, and both located the trial-0 needle block (`'258.'` of `'2588046'`), but exact recall dropped to `0/2` — marking the `k=16` single-pass precision frontier at `4×` native. Streaming prefill in `v0.5` (`343–363 s` at `65K`, `2.05×` faster than `v0.4`'s `745 s`) is still slower than `exact_full_kv` (`121 s`) up to `65K` before full KV OOMs at `98K`.
 
+### 2E. Standalone Pure-LLM Adaptive Tools (`coherence_llm.living` — 5-Model Receipts, Zero External Core)
+
+All six modules under `coherence_llm.living` run purely on standard HuggingFace transformers with **zero external organism binary** and **zero weight updates**:
+
+| Standalone Capability | Models Evaluated | Key Measured Result *(with Honest Limits)* | Raw Receipt |
+|---|---|---|---|
+| **C++17 Native Scan Kernel (`phase1_scan`)** | `Qwen2.5-0.5B-Instruct` (MPS) | **`8.83×` faster** than legacy Python (`220.9` vs `1,949.7 ms` median e2e; **`12/12`** exact token parity; `11/12` routing hits vs `0/12` dense) | [`living_reasoning_speedup_qwen05_mps.json`](results/living_reasoning_speedup_qwen05_mps.json) |
+| **Auto-Anatomy Band Discovery + Sink-Free Wavefront Relay** | `Qwen2.5-{0.5B,3B,7B}`, `SmolLM2-1.7B`, `OLMo-2-7B` | Zero-overlap band discovery (`1.3–16.2 s`); prose 3-hop relay (`HiddenHS`) jumps from `0%–33%` dense → **`50%–100%`** (`100%` `Qwen2.5-7B`, `83.3%` `OLMo-2-7B`; yoked random `0%–16.7%`) | [`living_scale_v2_auto_anatomy_sinkfree_5models.json`](results/living_scale_v2_auto_anatomy_sinkfree_5models.json) |
+| **Mirror-Symmetric Silent Deliberation (`deliberate_mirror_clean_desk`)** | `Qwen2.5-{0.5B,3B,7B}`, `SmolLM2-1.7B`, `OLMo-2-7B` | On 18-distractor adversarial negation (`adv_negation_18`), dense hits `0%` on `4/5` models (`50%` on `3B`); mirror deliberation reaches **`66.7%–100.0%`** (`100%` `Qwen2.5-7B`, `91.7%` `OLMo-2-7B` & `SmolLM2-1.7B`; random `8.3%`) | [`living_deliberation_mirror_v2_5models.json`](results/living_deliberation_mirror_v2_5models.json) |
+| **`LivingReadWriteFoldCore` Sleep Consolidation & In-Place Patching** | `Qwen2.5-{0.5B,3B,7B}`, `SmolLM2-1.7B`, `OLMo-2-7B` | Sleep consolidation achieves `80%–100%` write precision (`50%–87.5%` 5-hop sleep shortcut on `0.5B/1.7B/7B` vs `0%` read-only 3-hop); on live contradictions, `Qwen2.5-7B` hits **`75%`** 1-hop patched recall & **`62.5%`** post-patch 5-hop composition (`0%` dense/read-only, `100%` cold audit preserved) while smaller/OLMo models show honest `0%–12.5%` 5-hop composition limits | [`living_readwrite_sessions_5models.json`](results/living_readwrite_sessions_5models.json), [`living_inplace_patch_5models.json`](results/living_inplace_patch_5models.json) |
+| **Continuous Prose Seam Overlap Diagnostic** | `Qwen2.5-0.5B-Instruct` (`n=24`) | `±5/±8` seam overlap lifts blind fixed-cut headered prose `0% → 25.0%` (`HiddenHS`/`HSDist` `58.3%`); header-free continuous prose remains hard (`8.3%–16.7%`, honest open frontier) | [`trackb_prose_seam_sinkfree.json`](results/trackb_prose_seam_sinkfree.json) |
+
 ### 3. Companion Compiled C++/Metal/CUDA Runtime ([`project-89/llama.cpp-fold`](https://github.com/project-89/llama.cpp-fold)) — Verified Live to `1,048,576` (`1M`) Tokens
 
 Measured live on an **Apple M1 Max (`64 GB` Unified RAM, Metal)** running official `ggml-org/gemma-4-26B-A4B-it-GGUF` (`Q4_0`, `13.61 GiB`, `n_ctx_train=262,144`, `5/30` global + `25/30` native SWA layers, `W=256, -b 2048`; receipts: [`llamacpp_fold_1m_apple_silicon.json`](results/llamacpp_fold_1m_apple_silicon.json) & [`llamacpp_fold_pg19_ppl_1m_apple_silicon.json`](results/llamacpp_fold_pg19_ppl_1m_apple_silicon.json)):
@@ -189,6 +201,7 @@ Full model versions, weight quantizations, eval params, and hardware details liv
 | **26B & 30B MoE (`Gate 16B`)** | `google/gemma-4-26B-A4B`, `Qwen/Qwen3-30B-A3B` (**BF16 attn + INT4-g64 experts**) | NVIDIA L4 (`24 GB`), `16K`, `S=4, W=256, B=32, cold_bits=3` | Gemma 4 `k=4`: IR `50/50` vs 4-bit Quest `3/50` (`p=1.4e-14`); Qwen3-30B `k=4`: IR `27/30` vs 4-bit Quest `28/30` *(tie; `k=8` IR `28/30`, `15/20` decoy)* | [`gate16b_*.json`](results/gate16b_gemma4_and_qwen30b_opus_closure_20261125.json) |
 | **DeepSeek MLA + `64K` Re-Basing (`Gate 17A/D`)** | `deepseek-ai/DeepSeek-V2-Lite` (**BF16 attn + W4 experts**); `Qwen/Qwen3-8B` (**BF16**, `40K`-native) | NVIDIA L4 (`24 GB`), `16K` MLA (`554/576` IR dims); `65,540` tok re-basing (`n=12, k=8`) | MLA `k=4→16`: IR `23/30→28/30` (`dNLL +0.076`) vs 4-bit Quest `1/30→2/30`; **`64K` re-basing**: `12/12 (100%)` attending to `0.39%` of history (`pos < 2K`) vs `0/12` window-only (`p=4.9e-4`) | [`gate17_*.json`](results/gate17_frontier_mla_dense_and_spectroscopy_20261125.json) |
 | **Portable Cross-Model Memory (`Gate 18`)** | `DeepSeek-V2-Lite` Base→Chat; `Qwen3-8B` ↔ `DeepSeek-R1-Distill-Llama-8B` (**BF16**) | NVIDIA L4 (`24 GB`), `n=20` Base→Chat; `500` anchor / `200` held-out cross-tokenizer | Base→Chat MLA transfer `20/20` (incl. 3-bit KIVI, `R²=0.874`); Cross-tokenizer `Qwen3 ↔ Llama3`: **`198/200 (99.0%)` Top-1 (`100%` Top-4)** *(asymmetric Q→Chunk mean-pool null `0/30` disclosed)* | [`gate18_*.json`](results/gate18_platonic_portable_memory_20261125.json) |
+| **Pure-NumPy `FoldCoreArchive` & Ordered Path Transport** | Pure-NumPy Zone-1 (`0` torch/transformers cold imports) + `MonoidFoldLayer` / `PortableVault` | Protocol 5 differential parity (`EXP33`/`EXP33B`) + `PathManifest` / `AffineGaugePacket` checks | Exact `0.0` unfold drift, `100%` `O(64)` vault equivariance, chronological non-commuting path transport & float64 integrity ([`docs/foldcore_archive.md`](docs/foldcore_archive.md); *oblivious Byzantine only; neutral reference null disclosed*) | [`foldcore_parity.json`](results/foldcore_parity.json), [`foldcore_path_check.json`](results/foldcore_path_check.json) |
 
 ---
 
@@ -222,15 +235,15 @@ from coherence_llm import (
     LivingCache, PortableVault, optimize, heal,
 )
 
-# Track 1A: Paged Virtual-Memory KV (v0.4 depth-adaptive Pre-RoPE IR + ±8 seam halo + 3-bit KIVI + IVF/re-basing)
+# Track 1A: Paged Virtual-Memory KV (v0.5 bit-packed 3-bit arena + Triton/C++17 kernels + dense_first_layers + ±8 seam halo + IVF/re-basing)
 with attach_fold_memory(
-    model, block_size=32, k_unfold=16, cold_bits=3,
+    model, block_size=32, k_unfold=16, cold_bits=3, dense_first_layers=2,
     radar_mode="depth_adaptive_ir", seam_halo=8, index_mode="ivf", rebase_positions=True,
 ) as cache:
     out = model.generate(**inputs, past_key_values=cache, max_new_tokens=64)
     LivingCache.save(cache, "session.lcache")   # fail-closed SHA-256 zero-prefill session resume
 
-# Track 1B: Streaming Binary-Counter Monoid Folding (W + O(log T) vectorized chunk folding + optional FP16 unfold)
+# Track 1B: Streaming Binary-Counter Monoid Folding (W + O(log T) vectorized chunk folding + optional FP16 unfold & path packets)
 with attach_monoid_fold(model, exact_window=256, rung="c3l-gated", retain_evicted=True, auto_unfold_k=2) as mcache:
     out = model.generate(**inputs, past_key_values=mcache, max_new_tokens=64)
 
@@ -239,9 +252,10 @@ bands = discover_living_bands(model, tokenizer)
 spans = [(s, min(s + 32, doc_len)) for s in range(4, doc_len, 32)]
 res = run_wavefront_clean_desk(model, tokenizer, full_ids, spans, doc_start=4, pre_cut=doc_len, q2_layers=bands.q2_layers, n_hops=4, seam_overlap=8)
 
-# Track 3: Cross-Model Portable Memory (Gate 18)
+# Track 3: Cross-Model Portable Memory (Gate 18) & Ordered Path Archive (`foldcore_archive`)
 vault = PortableVault.from_cache(cache, source_model="Qwen/Qwen3-8B")
 vault.save("session_memory.npz")
+from coherence_llm.foldcore_archive import FoldCoreArchive, FoldCoreArchiveConfig, spherical_transport
 
 # Track 2 & 4 (Optional, opt-in): Attention Anatomy + Zero-Training Compression + Closed-Form Ridge Repair
 report = anatomy.scan(model, calib_texts, tokenizer=tokenizer)
@@ -258,6 +272,7 @@ coherence-llm info Qwen/Qwen3-8B             # Inspect RoPE UV/IR bands & virtua
 pytest tests                                 # Full CPU unit, HF parity, claim, Lean-link, demo, and zero-leak suite
 python examples/quickstart.py                # Self-contained synthetic CPU quickstart (<2s)
 python examples/demo_5min_fold_kv.py --model Qwen/Qwen2.5-3B-Instruct --lengths 1024,2048,4096
+python examples/bench_living_reasoning.py    # Benchmark C++17 native scan kernel vs legacy Python
 cargo test --manifest-path clr_runtime_rs/Cargo.toml --no-default-features --features cpu-only
 ```
 
@@ -270,10 +285,12 @@ coherence-llm/
 ├── README.md                  # Crisp 4-track engineering front door (this file)
 ├── docs/
 │   ├── METHODS_AND_BENCHMARKS.md  # Zero-jargon plain-ML guide, pruning methodology & full eval provenance matrix
+│   ├── foldcore_archive.md        # Pure-NumPy FoldCoreArchive & ordered affine path transport guide
 │   ├── LOHE_SOURCE_OF_TRUTH.md    # Archival single source of truth across Gates 1–19
 │   └── anatomy/                   # Deep technical attention/MLP anatomy notes
-├── coherence_llm/             # Audited plug-and-play Python library & CLI
-│   ├── memory/                # Engine A (FoldKVCache w/ depth_adaptive_ir + seam_halo, 3-bit KIVI, IVF, 64K re-basing, MLA, LivingCache) & Engine B (vectorized MonoidFoldCache)
+├── coherence_llm/             # Audited plug-and-play Python library & CLI (lazy Zone-1 cold imports)
+│   ├── memory/                # Engine A (v0.5 bit-packed FoldKVCache + Triton CUDA / C++17 kernels + dense_first_layers + IVF + re-basing, MLA, LivingCache) & Engine B (vectorized MonoidFoldCache w/ path_packets)
+│   ├── foldcore_archive/      # Zone-1 pure-NumPy FoldCoreArchive v0.2.2, O(D) portable vault codec & ordered AffineGaugePacket / PathManifest transport
 │   ├── living/                # Standalone pure-LLM adaptive tools (C++17 native scan kernel, band discovery, prose seams, wavefront relay, silent deliberation, LivingReadWriteFoldCore)
 │   ├── optimize/              # Optional SplitUV, mean-bias fold, physical GQA compact, imatrix, Casimir ASVD, RR-KV
 │   ├── heal/                  # Optional zero-backprop Tuning Fork & validation-gated Chord-KL Micro-TX

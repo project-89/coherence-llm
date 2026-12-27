@@ -22,68 +22,63 @@ Quick start::
     optimize.fold_heads_mean_bias(model, report, k_total=32)
 """
 
-__version__ = "0.4.0"
+from importlib import import_module
 
-from coherence_llm import anatomy, heal, living, memory, optimize, portable
-from coherence_llm.living import (
-    BandDiscoveryReport,
-    LivingFoldPage,
-    LivingReadWriteFoldCore,
-    LivingReasoningConfig,
-    LivingReasoningController,
-    MirrorDeliberationResult,
-    attach_living_reasoning,
-    build_retained_indices_with_seam,
-    deliberate_mirror_clean_desk,
-    discover_living_bands,
-    run_wavefront_clean_desk,
-)
-from coherence_llm.memory import (
-    FoldKVCache,
-    FoldKVConfig,
-    LivingCache,
-    MLAFoldConfig,
-    MLAFoldLayer,
-    MonoidFoldCache,
-    MonoidFoldConfig,
-    attach_fold_memory,
-    attach_monoid_fold,
-)
-from coherence_llm.model_adapter import ModelGeometrySpec, inspect_config, inspect_model
-from coherence_llm.portable import CrossModelAligner, OutOfSampleCRTChart, PortableVault
+__version__ = "0.5.0"
 
-__all__ = [
-    "__version__",
-    "anatomy",
-    "heal",
-    "living",
-    "memory",
-    "portable",
-    "optimize",
-    "BandDiscoveryReport",
-    "LivingFoldPage",
-    "LivingReadWriteFoldCore",
-    "LivingReasoningConfig",
-    "LivingReasoningController",
-    "MirrorDeliberationResult",
-    "attach_living_reasoning",
-    "build_retained_indices_with_seam",
-    "deliberate_mirror_clean_desk",
-    "discover_living_bands",
-    "run_wavefront_clean_desk",
-    "FoldKVConfig",
-    "FoldKVCache",
-    "attach_fold_memory",
-    "MonoidFoldConfig",
-    "MonoidFoldCache",
-    "attach_monoid_fold",
-    "MLAFoldConfig",
-    "MLAFoldLayer",
-    "LivingCache",
-    "OutOfSampleCRTChart",
-    "CrossModelAligner",
-    "PortableVault",
-    "ModelGeometrySpec",
-    "inspect_config",
-    "inspect_model",
-]
+# Keep eager torch/transformers/numpy imports out of cold top-level imports
+# (Zone-1 purity: `import coherence_llm` and `coherence_llm.foldcore_archive`
+# stay completely lightweight until heavy submodules are actually accessed).
+_EXPORTS = {
+    "anatomy": "anatomy",
+    "foldcore_archive": "foldcore_archive",
+    "heal": "heal",
+    "living": "living",
+    "memory": "memory",
+    "optimize": "optimize",
+    "portable": "portable",
+    # Standalone pure-LLM adaptive tools (`coherence_llm.living`)
+    "BandDiscoveryReport": "living",
+    "LivingFoldPage": "living",
+    "LivingReadWriteFoldCore": "living",
+    "LivingReasoningConfig": "living",
+    "LivingReasoningController": "living",
+    "MirrorDeliberationResult": "living",
+    "attach_living_reasoning": "living",
+    "build_retained_indices_with_seam": "living",
+    "deliberate_mirror_clean_desk": "living",
+    "discover_living_bands": "living",
+    "run_wavefront_clean_desk": "living",
+    # Reversible virtual-memory KV & monoid folding (`coherence_llm.memory`)
+    "FoldKVConfig": "memory",
+    "FoldKVCache": "memory",
+    "attach_fold_memory": "memory",
+    "MonoidFoldConfig": "memory",
+    "MonoidFoldCache": "memory",
+    "attach_monoid_fold": "memory",
+    "MLAFoldConfig": "memory",
+    "MLAFoldLayer": "memory",
+    "LivingCache": "memory",
+    # Portable memory & charts (`coherence_llm.portable`)
+    "OutOfSampleCRTChart": "portable",
+    "CrossModelAligner": "portable",
+    "PortableVault": "portable",
+    # Model geometry adapter (`coherence_llm.model_adapter`)
+    "ModelGeometrySpec": "model_adapter",
+    "inspect_config": "model_adapter",
+    "inspect_model": "model_adapter",
+}
+__all__ = ["__version__", *_EXPORTS]
+
+
+def __getattr__(name: str):
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = import_module(f".{_EXPORTS[name]}", __name__)
+    value = module if name == _EXPORTS[name] else getattr(module, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return list(dict.fromkeys([*globals(), *__all__]))

@@ -1,0 +1,1523 @@
+{
+  "core_reference": "4072ca68fed609c3ad631275e463f06c660c6fc1",
+  "counts": {
+    "exact": {
+      "familiar": 48,
+      "legacy": 0,
+      "reference": 48
+    },
+    "opposite": {
+      "familiar": 0,
+      "legacy": 0,
+      "reference": 0
+    },
+    "orthogonal": {
+      "familiar": 0,
+      "legacy": 0,
+      "reference": 0
+    },
+    "partial": {
+      "familiar": 48,
+      "legacy": 0,
+      "reference": 48
+    },
+    "weak": {
+      "familiar": 48,
+      "legacy": 0,
+      "reference": 48
+    }
+  },
+  "living_mind": "5ad3ed6c3dd40d20d7fbecb7eae57552947fe31d",
+  "numpy": "2.4.6",
+  "tier": "PRELIMINARY / EXPLORATORY",
+  "trials": [
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45000
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45000
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45001
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45001
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45002
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45002
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45003
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45003
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45004
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45004
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45005
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45005
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45006
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45006
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45007
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45007
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45008
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45008
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45009
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45009
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45010
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45010
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45011
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45011
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45012
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45012
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45013
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45013
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45014
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45014
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45015
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45015
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45016
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45016
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45017
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45017
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45018
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45018
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45019
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45019
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45020
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45020
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45021
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45021
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45022
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45022
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "cd",
+      "seed": 45023
+    },
+    {
+      "cues": {
+        "exact": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "opposite": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "orthogonal": {
+          "familiar": false,
+          "legacy": false,
+          "reference": false
+        },
+        "partial": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        },
+        "weak": {
+          "familiar": true,
+          "legacy": false,
+          "reference": true
+        }
+      },
+      "order": "dc",
+      "seed": 45023
+    }
+  ]
+}
