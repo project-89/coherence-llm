@@ -1,0 +1,1831 @@
+{
+  "benchmark": "ruler_inspired_extended_matched_budget_direct_production",
+  "model": "Qwen/Qwen3-1.7B-Base",
+  "model_revision": "",
+  "max_position_embeddings": 32768,
+  "rope_theta": null,
+  "num_layers": 28,
+  "num_q_heads": 16,
+  "num_kv_heads": 8,
+  "head_dim": 128,
+  "device": "Tesla T4",
+  "dtype": "torch.float16",
+  "torch_version": "2.14.1+cu130",
+  "transformers_version": "5.24.1",
+  "corpus_source": "real_file",
+  "corpus_sha256": "c78fc9ec94541f7497171b72fb30a2bc188aa18f4c3079c9613d0ae7fe0744a2",
+  "window_size": 256,
+  "block_size": 32,
+  "sink_tokens": 4,
+  "prefill_chunk": 256,
+  "n_trials_per_task": 2,
+  "seed": 2027,
+  "arms_order": [
+    "exact_full_kv",
+    "window_only_k0",
+    "foldkv_prod_v04_rebased_k16",
+    "foldkv_prod_v05_dense2_rebased_k16"
+  ],
+  "tasks_order": [
+    "niah_single"
+  ],
+  "by_length": {
+    "32768": {
+      "hist_len": 32768,
+      "native_ratio": 1.0,
+      "beyond_native": false,
+      "tasks": {
+        "niah_single": {
+          "exact_full_kv": {
+            "mean_recall": 1.0,
+            "exact_trials": 2,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 32508.0,
+            "mean_prefill_sec": 33.4,
+            "mean_ttft_ms": 255.6,
+            "mean_decode_tok_s": 8.8,
+            "peak_vram_mib": 7159.8,
+            "last_memory_stats": {
+              "seq_len": 32808,
+              "mode": "uncompressed_dynamic_cache"
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 32768,
+                "q_len": 32,
+                "targets": [
+                  "3393977"
+                ],
+                "generated_text": "3393977.",
+                "generated_ids": [
+                  18,
+                  18,
+                  24,
+                  18,
+                  24,
+                  22,
+                  22,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 32508.0,
+                "prefill_sec": 33.199,
+                "ttft_ms": 260.51,
+                "decode_tok_s": 8.55,
+                "peak_vram_mib": 7159.75,
+                "memory_stats": {
+                  "seq_len": 32808,
+                  "mode": "uncompressed_dynamic_cache"
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 32768,
+                "q_len": 32,
+                "targets": [
+                  "2020341"
+                ],
+                "generated_text": "2020341.",
+                "generated_ids": [
+                  17,
+                  15,
+                  17,
+                  15,
+                  18,
+                  19,
+                  16,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 32508.0,
+                "prefill_sec": 33.595,
+                "ttft_ms": 250.74,
+                "decode_tok_s": 9.12,
+                "peak_vram_mib": 7159.75,
+                "memory_stats": {
+                  "seq_len": 32808,
+                  "mode": "uncompressed_dynamic_cache"
+                }
+              }
+            ]
+          },
+          "window_only_k0": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 0.0,
+            "mean_prefill_sec": 78.31,
+            "mean_ttft_ms": 122.6,
+            "mean_decode_tok_s": 20.5,
+            "peak_vram_mib": 4325.7,
+            "last_memory_stats": {
+              "seq_len": 32803,
+              "archived_blocks_per_layer": 1016,
+              "resolved_radar_mode": "ir_centroid_clean",
+              "index_mode": "flat",
+              "rebase_positions": false,
+              "dense_first_layers": 0,
+              "native_bf16_mib": 3587.828125,
+              "hot_total_mib": 43.54833984375,
+              "hot_pre_resident_mib": 15.944717407226562,
+              "radar_index_mib": 11.72021484375,
+              "radar_resident_mib": 111.125,
+              "cold_packed_mib": 805.65625,
+              "cold_resident_mib": 805.65625,
+              "total_resident_mib": 964.5540924072266,
+              "hot_compression_ratio": 82.3872537477435,
+              "whole_cache_compression_ratio": 4.224927853557816
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 32768,
+                "q_len": 32,
+                "targets": [
+                  "3393977"
+                ],
+                "generated_text": "10.",
+                "generated_ids": [
+                  16,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 77.662,
+                "ttft_ms": 126.59,
+                "decode_tok_s": 20.41,
+                "peak_vram_mib": 4325.68,
+                "memory_stats": {
+                  "seq_len": 32803,
+                  "archived_blocks_per_layer": 1016,
+                  "resolved_radar_mode": "ir_centroid_clean",
+                  "index_mode": "flat",
+                  "rebase_positions": false,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 3587.828125,
+                  "hot_total_mib": 43.54833984375,
+                  "hot_pre_resident_mib": 15.944717407226562,
+                  "radar_index_mib": 11.72021484375,
+                  "radar_resident_mib": 111.125,
+                  "cold_packed_mib": 805.65625,
+                  "cold_resident_mib": 805.65625,
+                  "total_resident_mib": 964.5540924072266,
+                  "hot_compression_ratio": 82.3872537477435,
+                  "whole_cache_compression_ratio": 4.224927853557816
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 32768,
+                "q_len": 32,
+                "targets": [
+                  "2020341"
+                ],
+                "generated_text": "10.",
+                "generated_ids": [
+                  16,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 78.953,
+                "ttft_ms": 118.62,
+                "decode_tok_s": 20.67,
+                "peak_vram_mib": 4325.68,
+                "memory_stats": {
+                  "seq_len": 32803,
+                  "archived_blocks_per_layer": 1016,
+                  "resolved_radar_mode": "ir_centroid_clean",
+                  "index_mode": "flat",
+                  "rebase_positions": false,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 3587.828125,
+                  "hot_total_mib": 43.54833984375,
+                  "hot_pre_resident_mib": 15.944717407226562,
+                  "radar_index_mib": 11.72021484375,
+                  "radar_resident_mib": 111.125,
+                  "cold_packed_mib": 805.65625,
+                  "cold_resident_mib": 805.65625,
+                  "total_resident_mib": 964.5540924072266,
+                  "hot_compression_ratio": 82.3872537477435,
+                  "whole_cache_compression_ratio": 4.224927853557816
+                }
+              }
+            ]
+          },
+          "foldkv_prod_v04_rebased_k16": {
+            "mean_recall": 0.5,
+            "exact_trials": 1,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 746.9,
+            "mean_prefill_sec": 181.77,
+            "mean_ttft_ms": 331.8,
+            "mean_decode_tok_s": 5.9,
+            "peak_vram_mib": 4491.6,
+            "last_memory_stats": {
+              "seq_len": 32808,
+              "archived_blocks_per_layer": 1017,
+              "resolved_radar_mode": "depth_adaptive_ir",
+              "index_mode": "flat",
+              "rebase_positions": true,
+              "dense_first_layers": 0,
+              "native_bf16_mib": 3588.375,
+              "hot_total_mib": 44.796661376953125,
+              "hot_pre_resident_mib": 14.46527099609375,
+              "radar_index_mib": 15.921661376953125,
+              "radar_resident_mib": 190.6875,
+              "cold_packed_mib": 806.44921875,
+              "cold_resident_mib": 806.44921875,
+              "total_resident_mib": 1040.4769897460938,
+              "hot_compression_ratio": 80.10362579935786,
+              "whole_cache_compression_ratio": 4.215438904050656
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 32768,
+                "q_len": 32,
+                "targets": [
+                  "3393977"
+                ],
+                "generated_text": "339.",
+                "generated_ids": [
+                  18,
+                  18,
+                  24,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 746.26,
+                "prefill_sec": 181.647,
+                "ttft_ms": 274.64,
+                "decode_tok_s": 6.94,
+                "peak_vram_mib": 4491.63,
+                "memory_stats": {
+                  "seq_len": 32804,
+                  "archived_blocks_per_layer": 1017,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 3587.9375,
+                  "hot_total_mib": 44.359161376953125,
+                  "hot_pre_resident_mib": 14.24609375,
+                  "radar_index_mib": 15.921661376953125,
+                  "radar_resident_mib": 190.6875,
+                  "cold_packed_mib": 806.44921875,
+                  "cold_resident_mib": 806.44921875,
+                  "total_resident_mib": 1039.8203125,
+                  "hot_compression_ratio": 80.88379916632326,
+                  "whole_cache_compression_ratio": 4.217092336895679
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 32768,
+                "q_len": 32,
+                "targets": [
+                  "2020341"
+                ],
+                "generated_text": "2020341.",
+                "generated_ids": [
+                  17,
+                  15,
+                  17,
+                  15,
+                  18,
+                  19,
+                  16,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 747.44,
+                "prefill_sec": 181.894,
+                "ttft_ms": 389.03,
+                "decode_tok_s": 4.88,
+                "peak_vram_mib": 4491.63,
+                "memory_stats": {
+                  "seq_len": 32808,
+                  "archived_blocks_per_layer": 1017,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 3588.375,
+                  "hot_total_mib": 44.796661376953125,
+                  "hot_pre_resident_mib": 14.46527099609375,
+                  "radar_index_mib": 15.921661376953125,
+                  "radar_resident_mib": 190.6875,
+                  "cold_packed_mib": 806.44921875,
+                  "cold_resident_mib": 806.44921875,
+                  "total_resident_mib": 1040.4769897460938,
+                  "hot_compression_ratio": 80.10362579935786,
+                  "whole_cache_compression_ratio": 4.215438904050656
+                }
+              }
+            ]
+          },
+          "foldkv_prod_v05_dense2_rebased_k16": {
+            "mean_recall": 1.0,
+            "exact_trials": 2,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 745.5,
+            "mean_prefill_sec": 170.68,
+            "mean_ttft_ms": 283.0,
+            "mean_decode_tok_s": 7.1,
+            "peak_vram_mib": 4835.1,
+            "last_memory_stats": {
+              "seq_len": 32808,
+              "archived_blocks_per_layer": 1017,
+              "resolved_radar_mode": "depth_adaptive_ir",
+              "index_mode": "flat",
+              "rebase_positions": true,
+              "dense_first_layers": 2,
+              "native_bf16_mib": 3588.375,
+              "hot_total_mib": 297.3706970214844,
+              "hot_pre_resident_mib": 13.432037353515625,
+              "radar_index_mib": 14.245697021484375,
+              "radar_resident_mib": 166.8515625,
+              "cold_packed_mib": 748.845703125,
+              "cold_resident_mib": 748.845703125,
+              "total_resident_mib": 1212.2543029785156,
+              "hot_compression_ratio": 12.067009412634722,
+              "whole_cache_compression_ratio": 3.4298592523473914
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 32768,
+                "q_len": 32,
+                "targets": [
+                  "3393977"
+                ],
+                "generated_text": "3393977.",
+                "generated_ids": [
+                  18,
+                  18,
+                  24,
+                  18,
+                  24,
+                  22,
+                  22,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 743.72,
+                "prefill_sec": 171.363,
+                "ttft_ms": 280.9,
+                "decode_tok_s": 7.17,
+                "peak_vram_mib": 4835.11,
+                "memory_stats": {
+                  "seq_len": 32808,
+                  "archived_blocks_per_layer": 1017,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 2,
+                  "native_bf16_mib": 3588.375,
+                  "hot_total_mib": 297.3706970214844,
+                  "hot_pre_resident_mib": 13.432037353515625,
+                  "radar_index_mib": 14.245697021484375,
+                  "radar_resident_mib": 166.8515625,
+                  "cold_packed_mib": 748.845703125,
+                  "cold_resident_mib": 748.845703125,
+                  "total_resident_mib": 1212.2543029785156,
+                  "hot_compression_ratio": 12.067009412634722,
+                  "whole_cache_compression_ratio": 3.4298592523473914
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 32768,
+                "q_len": 32,
+                "targets": [
+                  "2020341"
+                ],
+                "generated_text": "2020341.",
+                "generated_ids": [
+                  17,
+                  15,
+                  17,
+                  15,
+                  18,
+                  19,
+                  16,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 747.33,
+                "prefill_sec": 169.991,
+                "ttft_ms": 285.1,
+                "decode_tok_s": 7.04,
+                "peak_vram_mib": 4835.11,
+                "memory_stats": {
+                  "seq_len": 32808,
+                  "archived_blocks_per_layer": 1017,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 2,
+                  "native_bf16_mib": 3588.375,
+                  "hot_total_mib": 297.3706970214844,
+                  "hot_pre_resident_mib": 13.432037353515625,
+                  "radar_index_mib": 14.245697021484375,
+                  "radar_resident_mib": 166.8515625,
+                  "cold_packed_mib": 748.845703125,
+                  "cold_resident_mib": 748.845703125,
+                  "total_resident_mib": 1212.2543029785156,
+                  "hot_compression_ratio": 12.067009412634722,
+                  "whole_cache_compression_ratio": 3.4298592523473914
+                }
+              }
+            ]
+          }
+        }
+      },
+      "macro_summary": {
+        "exact_full_kv": {
+          "macro_all_tasks": 1.0,
+          "macro_retrieval_qa": 1.0,
+          "mean_unique_unfolded_tokens": 32508.0,
+          "peak_vram_mib": 7159.8
+        },
+        "window_only_k0": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 0.0,
+          "peak_vram_mib": 4325.7
+        },
+        "foldkv_prod_v04_rebased_k16": {
+          "macro_all_tasks": 0.5,
+          "macro_retrieval_qa": 0.5,
+          "mean_unique_unfolded_tokens": 746.9,
+          "peak_vram_mib": 4491.6
+        },
+        "foldkv_prod_v05_dense2_rebased_k16": {
+          "macro_all_tasks": 1.0,
+          "macro_retrieval_qa": 1.0,
+          "mean_unique_unfolded_tokens": 745.5,
+          "peak_vram_mib": 4835.1
+        }
+      }
+    },
+    "65536": {
+      "hist_len": 65536,
+      "native_ratio": 2.0,
+      "beyond_native": true,
+      "tasks": {
+        "niah_single": {
+          "exact_full_kv": {
+            "mean_recall": 1.0,
+            "exact_trials": 2,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 65276.0,
+            "mean_prefill_sec": 120.54,
+            "mean_ttft_ms": 546.2,
+            "mean_decode_tok_s": 5.1,
+            "peak_vram_mib": 11024.0,
+            "last_memory_stats": {
+              "seq_len": 65575,
+              "mode": "uncompressed_dynamic_cache"
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 65536,
+                "q_len": 32,
+                "targets": [
+                  "4849680"
+                ],
+                "generated_text": "4849680.",
+                "generated_ids": [
+                  19,
+                  23,
+                  19,
+                  24,
+                  21,
+                  23,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 65276.0,
+                "prefill_sec": 120.659,
+                "ttft_ms": 545.29,
+                "decode_tok_s": 5.06,
+                "peak_vram_mib": 11024.0,
+                "memory_stats": {
+                  "seq_len": 65576,
+                  "mode": "uncompressed_dynamic_cache"
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 65536,
+                "q_len": 32,
+                "targets": [
+                  "4395570"
+                ],
+                "generated_text": "4395570.\n\n",
+                "generated_ids": [
+                  19,
+                  18,
+                  24,
+                  20,
+                  20,
+                  22,
+                  15,
+                  382
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 65276.0,
+                "prefill_sec": 120.412,
+                "ttft_ms": 547.18,
+                "decode_tok_s": 5.05,
+                "peak_vram_mib": 11024.0,
+                "memory_stats": {
+                  "seq_len": 65575,
+                  "mode": "uncompressed_dynamic_cache"
+                }
+              }
+            ]
+          },
+          "window_only_k0": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 0.0,
+            "mean_prefill_sec": 160.4,
+            "mean_ttft_ms": 117.0,
+            "mean_decode_tok_s": 20.4,
+            "peak_vram_mib": 5246.6,
+            "last_memory_stats": {
+              "seq_len": 65579,
+              "archived_blocks_per_layer": 2041,
+              "resolved_radar_mode": "ir_centroid_clean",
+              "index_mode": "flat",
+              "rebase_positions": false,
+              "dense_first_layers": 0,
+              "native_bf16_mib": 7172.703125,
+              "hot_total_mib": 52.74737548828125,
+              "hot_pre_resident_mib": 14.629653930664062,
+              "radar_index_mib": 23.54425048828125,
+              "radar_resident_mib": 223.234375,
+              "cold_packed_mib": 1618.44921875,
+              "cold_resident_mib": 1618.44921875,
+              "total_resident_mib": 1885.516372680664,
+              "hot_compression_ratio": 135.9821803189723,
+              "whole_cache_compression_ratio": 4.2919565236843145
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 65536,
+                "q_len": 32,
+                "targets": [
+                  "4849680"
+                ],
+                "generated_text": "10.",
+                "generated_ids": [
+                  16,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 159.521,
+                "ttft_ms": 117.07,
+                "decode_tok_s": 21.45,
+                "peak_vram_mib": 5246.56,
+                "memory_stats": {
+                  "seq_len": 65571,
+                  "archived_blocks_per_layer": 2040,
+                  "resolved_radar_mode": "ir_centroid_clean",
+                  "index_mode": "flat",
+                  "rebase_positions": false,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 7171.828125,
+                  "hot_total_mib": 55.36083984375,
+                  "hot_pre_resident_mib": 15.944717407226562,
+                  "radar_index_mib": 23.53271484375,
+                  "radar_resident_mib": 223.125,
+                  "cold_packed_mib": 1617.65625,
+                  "cold_resident_mib": 1617.65625,
+                  "total_resident_mib": 1888.5540924072266,
+                  "hot_compression_ratio": 129.54695313947028,
+                  "whole_cache_compression_ratio": 4.286763218700776
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 65536,
+                "q_len": 32,
+                "targets": [
+                  "4395570"
+                ],
+                "generated_text": "100.\n\nQuestion: What is the special magic number",
+                "generated_ids": [
+                  16,
+                  15,
+                  15,
+                  382,
+                  14582,
+                  25,
+                  3555,
+                  374,
+                  279,
+                  3281,
+                  10963,
+                  1372
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 161.288,
+                "ttft_ms": 116.84,
+                "decode_tok_s": 19.26,
+                "peak_vram_mib": 5246.56,
+                "memory_stats": {
+                  "seq_len": 65579,
+                  "archived_blocks_per_layer": 2041,
+                  "resolved_radar_mode": "ir_centroid_clean",
+                  "index_mode": "flat",
+                  "rebase_positions": false,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 7172.703125,
+                  "hot_total_mib": 52.74737548828125,
+                  "hot_pre_resident_mib": 14.629653930664062,
+                  "radar_index_mib": 23.54425048828125,
+                  "radar_resident_mib": 223.234375,
+                  "cold_packed_mib": 1618.44921875,
+                  "cold_resident_mib": 1618.44921875,
+                  "total_resident_mib": 1885.516372680664,
+                  "hot_compression_ratio": 135.9821803189723,
+                  "whole_cache_compression_ratio": 4.2919565236843145
+                }
+              }
+            ]
+          },
+          "foldkv_prod_v04_rebased_k16": {
+            "mean_recall": 1.0,
+            "exact_trials": 2,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 756.4,
+            "mean_prefill_sec": 363.45,
+            "mean_ttft_ms": 305.9,
+            "mean_decode_tok_s": 6.9,
+            "peak_vram_mib": 5481.6,
+            "last_memory_stats": {
+              "seq_len": 65575,
+              "archived_blocks_per_layer": 2041,
+              "resolved_radar_mode": "depth_adaptive_ir",
+              "index_mode": "flat",
+              "rebase_positions": true,
+              "dense_first_layers": 0,
+              "native_bf16_mib": 7172.265625,
+              "hot_total_mib": 60.718536376953125,
+              "hot_pre_resident_mib": 14.410476684570312,
+              "radar_index_mib": 31.952911376953125,
+              "radar_resident_mib": 382.6875,
+              "cold_packed_mib": 1618.44921875,
+              "cold_resident_mib": 1618.44921875,
+              "total_resident_mib": 2044.3128204345703,
+              "hot_compression_ratio": 118.12316391279764,
+              "whole_cache_compression_ratio": 4.271321672954435
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 65536,
+                "q_len": 32,
+                "targets": [
+                  "4849680"
+                ],
+                "generated_text": "4849680.",
+                "generated_ids": [
+                  19,
+                  23,
+                  19,
+                  24,
+                  21,
+                  23,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 760.68,
+                "prefill_sec": 365.352,
+                "ttft_ms": 343.69,
+                "decode_tok_s": 6.43,
+                "peak_vram_mib": 5481.64,
+                "memory_stats": {
+                  "seq_len": 65576,
+                  "archived_blocks_per_layer": 2041,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 7172.375,
+                  "hot_total_mib": 60.827911376953125,
+                  "hot_pre_resident_mib": 14.46527099609375,
+                  "radar_index_mib": 31.952911376953125,
+                  "radar_resident_mib": 382.6875,
+                  "cold_packed_mib": 1618.44921875,
+                  "cold_resident_mib": 1618.44921875,
+                  "total_resident_mib": 2044.4769897460938,
+                  "hot_compression_ratio": 117.91256411144039,
+                  "whole_cache_compression_ratio": 4.271108604604035
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 65536,
+                "q_len": 32,
+                "targets": [
+                  "4395570"
+                ],
+                "generated_text": "4395570.\n\n",
+                "generated_ids": [
+                  19,
+                  18,
+                  24,
+                  20,
+                  20,
+                  22,
+                  15,
+                  382
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 752.15,
+                "prefill_sec": 361.55,
+                "ttft_ms": 268.11,
+                "decode_tok_s": 7.36,
+                "peak_vram_mib": 5481.64,
+                "memory_stats": {
+                  "seq_len": 65575,
+                  "archived_blocks_per_layer": 2041,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 7172.265625,
+                  "hot_total_mib": 60.718536376953125,
+                  "hot_pre_resident_mib": 14.410476684570312,
+                  "radar_index_mib": 31.952911376953125,
+                  "radar_resident_mib": 382.6875,
+                  "cold_packed_mib": 1618.44921875,
+                  "cold_resident_mib": 1618.44921875,
+                  "total_resident_mib": 2044.3128204345703,
+                  "hot_compression_ratio": 118.12316391279764,
+                  "whole_cache_compression_ratio": 4.271321672954435
+                }
+              }
+            ]
+          },
+          "foldkv_prod_v05_dense2_rebased_k16": {
+            "mean_recall": 1.0,
+            "exact_trials": 2,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 754.9,
+            "mean_prefill_sec": 342.65,
+            "mean_ttft_ms": 281.0,
+            "mean_decode_tok_s": 6.7,
+            "peak_vram_mib": 6288.6,
+            "last_memory_stats": {
+              "seq_len": 65575,
+              "archived_blocks_per_layer": 2041,
+              "resolved_radar_mode": "depth_adaptive_ir",
+              "index_mode": "flat",
+              "rebase_positions": true,
+              "dense_first_layers": 2,
+              "native_bf16_mib": 7172.265625,
+              "hot_total_mib": 567.6050720214844,
+              "hot_pre_resident_mib": 13.381156921386719,
+              "radar_index_mib": 28.589447021484375,
+              "radar_resident_mib": 334.8515625,
+              "cold_packed_mib": 1502.845703125,
+              "cold_resident_mib": 1502.845703125,
+              "total_resident_mib": 2390.0940475463867,
+              "hot_compression_ratio": 12.63601397967868,
+              "whole_cache_compression_ratio": 3.4641082565667674
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 65536,
+                "q_len": 32,
+                "targets": [
+                  "4849680"
+                ],
+                "generated_text": "4849680.",
+                "generated_ids": [
+                  19,
+                  23,
+                  19,
+                  24,
+                  21,
+                  23,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 760.03,
+                "prefill_sec": 343.144,
+                "ttft_ms": 282.82,
+                "decode_tok_s": 6.8,
+                "peak_vram_mib": 6288.57,
+                "memory_stats": {
+                  "seq_len": 65576,
+                  "archived_blocks_per_layer": 2041,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 2,
+                  "native_bf16_mib": 7172.375,
+                  "hot_total_mib": 567.7144470214844,
+                  "hot_pre_resident_mib": 13.432037353515625,
+                  "radar_index_mib": 28.589447021484375,
+                  "radar_resident_mib": 334.8515625,
+                  "cold_packed_mib": 1502.845703125,
+                  "cold_resident_mib": 1502.845703125,
+                  "total_resident_mib": 2390.2543029785156,
+                  "hot_compression_ratio": 12.63377220296205,
+                  "whole_cache_compression_ratio": 3.4639780928327926
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 65536,
+                "q_len": 32,
+                "targets": [
+                  "4395570"
+                ],
+                "generated_text": "4395570.\n\n",
+                "generated_ids": [
+                  19,
+                  18,
+                  24,
+                  20,
+                  20,
+                  22,
+                  15,
+                  382
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 749.79,
+                "prefill_sec": 342.149,
+                "ttft_ms": 279.24,
+                "decode_tok_s": 6.69,
+                "peak_vram_mib": 6288.57,
+                "memory_stats": {
+                  "seq_len": 65575,
+                  "archived_blocks_per_layer": 2041,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 2,
+                  "native_bf16_mib": 7172.265625,
+                  "hot_total_mib": 567.6050720214844,
+                  "hot_pre_resident_mib": 13.381156921386719,
+                  "radar_index_mib": 28.589447021484375,
+                  "radar_resident_mib": 334.8515625,
+                  "cold_packed_mib": 1502.845703125,
+                  "cold_resident_mib": 1502.845703125,
+                  "total_resident_mib": 2390.0940475463867,
+                  "hot_compression_ratio": 12.63601397967868,
+                  "whole_cache_compression_ratio": 3.4641082565667674
+                }
+              }
+            ]
+          }
+        }
+      },
+      "macro_summary": {
+        "exact_full_kv": {
+          "macro_all_tasks": 1.0,
+          "macro_retrieval_qa": 1.0,
+          "mean_unique_unfolded_tokens": 65276.0,
+          "peak_vram_mib": 11024.0
+        },
+        "window_only_k0": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 0.0,
+          "peak_vram_mib": 5246.6
+        },
+        "foldkv_prod_v04_rebased_k16": {
+          "macro_all_tasks": 1.0,
+          "macro_retrieval_qa": 1.0,
+          "mean_unique_unfolded_tokens": 756.4,
+          "peak_vram_mib": 5481.6
+        },
+        "foldkv_prod_v05_dense2_rebased_k16": {
+          "macro_all_tasks": 1.0,
+          "macro_retrieval_qa": 1.0,
+          "mean_unique_unfolded_tokens": 754.9,
+          "peak_vram_mib": 6288.6
+        }
+      }
+    },
+    "98304": {
+      "hist_len": 98304,
+      "native_ratio": 3.0,
+      "beyond_native": true,
+      "tasks": {
+        "niah_single": {
+          "exact_full_kv": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 1,
+            "oom": true,
+            "mean_unique_unfolded_tokens": 0.0,
+            "mean_prefill_sec": 0.0,
+            "mean_ttft_ms": 0.0,
+            "mean_decode_tok_s": 0.0,
+            "peak_vram_mib": 11305.9,
+            "last_memory_stats": {},
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 98304,
+                "q_len": 32,
+                "targets": [
+                  "4268248"
+                ],
+                "generated_text": "",
+                "generated_ids": [],
+                "recall": 0.0,
+                "exact_match": false,
+                "oom": true,
+                "error": "CUDA out of memory. Tried to allocate 266.00 MiB. GPU 0 has a total capacity of 14.56 GiB of which 203.81 MiB is free. Including non-PyTorch memory, this process has 14.36 GiB memo",
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 0.0,
+                "ttft_ms": 0.0,
+                "decode_tok_s": 0.0,
+                "peak_vram_mib": 11305.94,
+                "memory_stats": {}
+              }
+            ]
+          },
+          "window_only_k0": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 0.0,
+            "mean_prefill_sec": 241.14,
+            "mean_ttft_ms": 117.2,
+            "mean_decode_tok_s": 21.6,
+            "peak_vram_mib": 6206.9,
+            "last_memory_stats": {
+              "seq_len": 98339,
+              "archived_blocks_per_layer": 3064,
+              "resolved_radar_mode": "ir_centroid_clean",
+              "index_mode": "flat",
+              "rebase_positions": false,
+              "dense_first_layers": 0,
+              "native_bf16_mib": 10755.828125,
+              "hot_total_mib": 67.17333984375,
+              "hot_pre_resident_mib": 15.944717407226562,
+              "radar_index_mib": 35.34521484375,
+              "radar_resident_mib": 335.125,
+              "cold_packed_mib": 2429.65625,
+              "cold_resident_mib": 2429.65625,
+              "total_resident_mib": 2812.5540924072266,
+              "hot_compression_ratio": 160.12049051035464,
+              "whole_cache_compression_ratio": 4.307794239843614
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 98304,
+                "q_len": 32,
+                "targets": [
+                  "4268248"
+                ],
+                "generated_text": "10.",
+                "generated_ids": [
+                  16,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 240.715,
+                "ttft_ms": 119.46,
+                "decode_tok_s": 21.44,
+                "peak_vram_mib": 6206.87,
+                "memory_stats": {
+                  "seq_len": 98339,
+                  "archived_blocks_per_layer": 3064,
+                  "resolved_radar_mode": "ir_centroid_clean",
+                  "index_mode": "flat",
+                  "rebase_positions": false,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 10755.828125,
+                  "hot_total_mib": 67.17333984375,
+                  "hot_pre_resident_mib": 15.944717407226562,
+                  "radar_index_mib": 35.34521484375,
+                  "radar_resident_mib": 335.125,
+                  "cold_packed_mib": 2429.65625,
+                  "cold_resident_mib": 2429.65625,
+                  "total_resident_mib": 2812.5540924072266,
+                  "hot_compression_ratio": 160.12049051035464,
+                  "whole_cache_compression_ratio": 4.307794239843614
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 98304,
+                "q_len": 32,
+                "targets": [
+                  "5179175"
+                ],
+                "generated_text": "10.",
+                "generated_ids": [
+                  16,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 241.568,
+                "ttft_ms": 114.99,
+                "decode_tok_s": 21.84,
+                "peak_vram_mib": 6206.87,
+                "memory_stats": {
+                  "seq_len": 98339,
+                  "archived_blocks_per_layer": 3064,
+                  "resolved_radar_mode": "ir_centroid_clean",
+                  "index_mode": "flat",
+                  "rebase_positions": false,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 10755.828125,
+                  "hot_total_mib": 67.17333984375,
+                  "hot_pre_resident_mib": 15.944717407226562,
+                  "radar_index_mib": 35.34521484375,
+                  "radar_resident_mib": 335.125,
+                  "cold_packed_mib": 2429.65625,
+                  "cold_resident_mib": 2429.65625,
+                  "total_resident_mib": 2812.5540924072266,
+                  "hot_compression_ratio": 160.12049051035464,
+                  "whole_cache_compression_ratio": 4.307794239843614
+                }
+              }
+            ]
+          },
+          "foldkv_prod_v04_rebased_k16": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 756.3,
+            "mean_prefill_sec": 562.79,
+            "mean_ttft_ms": 285.4,
+            "mean_decode_tok_s": 7.2,
+            "peak_vram_mib": 6507.0,
+            "last_memory_stats": {
+              "seq_len": 98340,
+              "archived_blocks_per_layer": 3065,
+              "resolved_radar_mode": "depth_adaptive_ir",
+              "index_mode": "flat",
+              "rebase_positions": true,
+              "dense_first_layers": 0,
+              "native_bf16_mib": 10755.9375,
+              "hot_total_mib": 76.42166137695312,
+              "hot_pre_resident_mib": 14.24609375,
+              "radar_index_mib": 47.984161376953125,
+              "radar_resident_mib": 574.6875,
+              "cold_packed_mib": 2430.44921875,
+              "cold_resident_mib": 2430.44921875,
+              "total_resident_mib": 3047.8203125,
+              "hot_compression_ratio": 140.74461751028778,
+              "whole_cache_compression_ratio": 4.2905829675022185
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 98304,
+                "q_len": 32,
+                "targets": [
+                  "4268248"
+                ],
+                "generated_text": "426824.",
+                "generated_ids": [
+                  19,
+                  17,
+                  21,
+                  23,
+                  17,
+                  19,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 757.59,
+                "prefill_sec": 561.201,
+                "ttft_ms": 285.68,
+                "decode_tok_s": 7.89,
+                "peak_vram_mib": 6507.02,
+                "memory_stats": {
+                  "seq_len": 98343,
+                  "archived_blocks_per_layer": 3065,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 10756.265625,
+                  "hot_total_mib": 76.74978637695312,
+                  "hot_pre_resident_mib": 14.410476684570312,
+                  "radar_index_mib": 47.984161376953125,
+                  "radar_resident_mib": 574.6875,
+                  "cold_packed_mib": 2430.44921875,
+                  "cold_resident_mib": 2430.44921875,
+                  "total_resident_mib": 3048.3128204345703,
+                  "hot_compression_ratio": 140.1471734679636,
+                  "whole_cache_compression_ratio": 4.290152318585238
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 98304,
+                "q_len": 32,
+                "targets": [
+                  "5179175"
+                ],
+                "generated_text": "100.",
+                "generated_ids": [
+                  16,
+                  15,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 755.06,
+                "prefill_sec": 564.369,
+                "ttft_ms": 285.08,
+                "decode_tok_s": 6.58,
+                "peak_vram_mib": 6507.02,
+                "memory_stats": {
+                  "seq_len": 98340,
+                  "archived_blocks_per_layer": 3065,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 10755.9375,
+                  "hot_total_mib": 76.42166137695312,
+                  "hot_pre_resident_mib": 14.24609375,
+                  "radar_index_mib": 47.984161376953125,
+                  "radar_resident_mib": 574.6875,
+                  "cold_packed_mib": 2430.44921875,
+                  "cold_resident_mib": 2430.44921875,
+                  "total_resident_mib": 3047.8203125,
+                  "hot_compression_ratio": 140.74461751028778,
+                  "whole_cache_compression_ratio": 4.2905829675022185
+                }
+              }
+            ]
+          },
+          "foldkv_prod_v05_dense2_rebased_k16": {
+            "mean_recall": 1.0,
+            "exact_trials": 2,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 756.0,
+            "mean_prefill_sec": 540.73,
+            "mean_ttft_ms": 319.5,
+            "mean_decode_tok_s": 6.2,
+            "peak_vram_mib": 7763.7,
+            "last_memory_stats": {
+              "seq_len": 98344,
+              "archived_blocks_per_layer": 3065,
+              "resolved_radar_mode": "depth_adaptive_ir",
+              "index_mode": "flat",
+              "rebase_positions": true,
+              "dense_first_layers": 2,
+              "native_bf16_mib": 10756.375,
+              "hot_total_mib": 838.0581970214844,
+              "hot_pre_resident_mib": 13.432037353515625,
+              "radar_index_mib": 42.933197021484375,
+              "radar_resident_mib": 502.8515625,
+              "cold_packed_mib": 2256.845703125,
+              "cold_resident_mib": 2256.845703125,
+              "total_resident_mib": 3568.2543029785156,
+              "hot_compression_ratio": 12.834878339271528,
+              "whole_cache_compression_ratio": 3.475511791978708
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 98304,
+                "q_len": 32,
+                "targets": [
+                  "4268248"
+                ],
+                "generated_text": "4268248.",
+                "generated_ids": [
+                  19,
+                  17,
+                  21,
+                  23,
+                  17,
+                  19,
+                  23,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 756.82,
+                "prefill_sec": 542.346,
+                "ttft_ms": 321.02,
+                "decode_tok_s": 6.11,
+                "peak_vram_mib": 7763.66,
+                "memory_stats": {
+                  "seq_len": 98344,
+                  "archived_blocks_per_layer": 3065,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 2,
+                  "native_bf16_mib": 10756.375,
+                  "hot_total_mib": 838.0581970214844,
+                  "hot_pre_resident_mib": 13.432037353515625,
+                  "radar_index_mib": 42.933197021484375,
+                  "radar_resident_mib": 502.8515625,
+                  "cold_packed_mib": 2256.845703125,
+                  "cold_resident_mib": 2256.845703125,
+                  "total_resident_mib": 3568.2543029785156,
+                  "hot_compression_ratio": 12.834878339271528,
+                  "whole_cache_compression_ratio": 3.475511791978708
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 98304,
+                "q_len": 32,
+                "targets": [
+                  "5179175"
+                ],
+                "generated_text": "5179175.",
+                "generated_ids": [
+                  20,
+                  16,
+                  22,
+                  24,
+                  16,
+                  22,
+                  20,
+                  13,
+                  151643
+                ],
+                "recall": 1.0,
+                "exact_match": true,
+                "mean_unique_unfolded_tokens": 755.28,
+                "prefill_sec": 539.108,
+                "ttft_ms": 318.03,
+                "decode_tok_s": 6.34,
+                "peak_vram_mib": 7763.66,
+                "memory_stats": {
+                  "seq_len": 98344,
+                  "archived_blocks_per_layer": 3065,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 2,
+                  "native_bf16_mib": 10756.375,
+                  "hot_total_mib": 838.0581970214844,
+                  "hot_pre_resident_mib": 13.432037353515625,
+                  "radar_index_mib": 42.933197021484375,
+                  "radar_resident_mib": 502.8515625,
+                  "cold_packed_mib": 2256.845703125,
+                  "cold_resident_mib": 2256.845703125,
+                  "total_resident_mib": 3568.2543029785156,
+                  "hot_compression_ratio": 12.834878339271528,
+                  "whole_cache_compression_ratio": 3.475511791978708
+                }
+              }
+            ]
+          }
+        }
+      },
+      "macro_summary": {
+        "exact_full_kv": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 0.0,
+          "peak_vram_mib": 11305.9
+        },
+        "window_only_k0": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 0.0,
+          "peak_vram_mib": 6206.9
+        },
+        "foldkv_prod_v04_rebased_k16": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 756.3,
+          "peak_vram_mib": 6507.0
+        },
+        "foldkv_prod_v05_dense2_rebased_k16": {
+          "macro_all_tasks": 1.0,
+          "macro_retrieval_qa": 1.0,
+          "mean_unique_unfolded_tokens": 756.0,
+          "peak_vram_mib": 7763.7
+        }
+      }
+    },
+    "131072": {
+      "hist_len": 131072,
+      "native_ratio": 4.0,
+      "beyond_native": true,
+      "tasks": {
+        "niah_single": {
+          "exact_full_kv": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 1,
+            "oom": true,
+            "mean_unique_unfolded_tokens": 0.0,
+            "mean_prefill_sec": 0.0,
+            "mean_ttft_ms": 0.0,
+            "mean_decode_tok_s": 0.0,
+            "peak_vram_mib": 11511.7,
+            "last_memory_stats": {},
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 131072,
+                "q_len": 32,
+                "targets": [
+                  "2588046"
+                ],
+                "generated_text": "",
+                "generated_ids": [],
+                "recall": 0.0,
+                "exact_match": false,
+                "oom": true,
+                "error": "CUDA out of memory. Tried to allocate 274.00 MiB. GPU 0 has a total capacity of 14.56 GiB of which 263.81 MiB is free. Including non-PyTorch memory, this process has 14.30 GiB memo",
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 0.0,
+                "ttft_ms": 0.0,
+                "decode_tok_s": 0.0,
+                "peak_vram_mib": 11511.69,
+                "memory_stats": {}
+              }
+            ]
+          },
+          "window_only_k0": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 0.0,
+            "mean_prefill_sec": 331.15,
+            "mean_ttft_ms": 152.1,
+            "mean_decode_tok_s": 11.6,
+            "peak_vram_mib": 7118.1,
+            "last_memory_stats": {
+              "seq_len": 131108,
+              "archived_blocks_per_layer": 4089,
+              "resolved_radar_mode": "ir_centroid_clean",
+              "index_mode": "flat",
+              "rebase_positions": false,
+              "dense_first_layers": 0,
+              "native_bf16_mib": 14339.9375,
+              "hot_total_mib": 75.60675048828125,
+              "hot_pre_resident_mib": 14.24609375,
+              "radar_index_mib": 47.16925048828125,
+              "radar_resident_mib": 447.234375,
+              "cold_packed_mib": 3242.44921875,
+              "cold_resident_mib": 3242.44921875,
+              "total_resident_mib": 3732.3671875,
+              "hot_compression_ratio": 189.66477738284274,
+              "whole_cache_compression_ratio": 4.321788912828974
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 131072,
+                "q_len": 32,
+                "targets": [
+                  "2588046"
+                ],
+                "generated_text": "100.",
+                "generated_ids": [
+                  16,
+                  15,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 328.594,
+                "ttft_ms": 154.86,
+                "decode_tok_s": 11.42,
+                "peak_vram_mib": 7118.12,
+                "memory_stats": {
+                  "seq_len": 131108,
+                  "archived_blocks_per_layer": 4089,
+                  "resolved_radar_mode": "ir_centroid_clean",
+                  "index_mode": "flat",
+                  "rebase_positions": false,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 14339.9375,
+                  "hot_total_mib": 75.60675048828125,
+                  "hot_pre_resident_mib": 14.24609375,
+                  "radar_index_mib": 47.16925048828125,
+                  "radar_resident_mib": 447.234375,
+                  "cold_packed_mib": 3242.44921875,
+                  "cold_resident_mib": 3242.44921875,
+                  "total_resident_mib": 3732.3671875,
+                  "hot_compression_ratio": 189.66477738284274,
+                  "whole_cache_compression_ratio": 4.321788912828974
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 131072,
+                "q_len": 32,
+                "targets": [
+                  "5137431"
+                ],
+                "generated_text": "100.",
+                "generated_ids": [
+                  16,
+                  15,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 0.0,
+                "prefill_sec": 333.711,
+                "ttft_ms": 149.37,
+                "decode_tok_s": 11.68,
+                "peak_vram_mib": 7118.12,
+                "memory_stats": {
+                  "seq_len": 131108,
+                  "archived_blocks_per_layer": 4089,
+                  "resolved_radar_mode": "ir_centroid_clean",
+                  "index_mode": "flat",
+                  "rebase_positions": false,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 14339.9375,
+                  "hot_total_mib": 75.60675048828125,
+                  "hot_pre_resident_mib": 14.24609375,
+                  "radar_index_mib": 47.16925048828125,
+                  "radar_resident_mib": 447.234375,
+                  "cold_packed_mib": 3242.44921875,
+                  "cold_resident_mib": 3242.44921875,
+                  "total_resident_mib": 3732.3671875,
+                  "hot_compression_ratio": 189.66477738284274,
+                  "whole_cache_compression_ratio": 4.321788912828974
+                }
+              }
+            ]
+          },
+          "foldkv_prod_v04_rebased_k16": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 756.1,
+            "mean_prefill_sec": 746.33,
+            "mean_ttft_ms": 299.7,
+            "mean_decode_tok_s": 6.1,
+            "peak_vram_mib": 7520.4,
+            "last_memory_stats": {
+              "seq_len": 131111,
+              "archived_blocks_per_layer": 4089,
+              "resolved_radar_mode": "depth_adaptive_ir",
+              "index_mode": "flat",
+              "rebase_positions": true,
+              "dense_first_layers": 0,
+              "native_bf16_mib": 14340.265625,
+              "hot_total_mib": 92.78103637695312,
+              "hot_pre_resident_mib": 14.410476684570312,
+              "radar_index_mib": 64.01541137695312,
+              "radar_resident_mib": 766.6875,
+              "cold_packed_mib": 3242.44921875,
+              "cold_resident_mib": 3242.44921875,
+              "total_resident_mib": 4052.3128204345703,
+              "hot_compression_ratio": 154.5603087115562,
+              "whole_cache_compression_ratio": 4.2996328673128295
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 131072,
+                "q_len": 32,
+                "targets": [
+                  "2588046"
+                ],
+                "generated_text": "258.",
+                "generated_ids": [
+                  17,
+                  20,
+                  23,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 756.46,
+                "prefill_sec": 743.941,
+                "ttft_ms": 296.85,
+                "decode_tok_s": 7.02,
+                "peak_vram_mib": 7520.44,
+                "memory_stats": {
+                  "seq_len": 131108,
+                  "archived_blocks_per_layer": 4089,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 14339.9375,
+                  "hot_total_mib": 92.45291137695312,
+                  "hot_pre_resident_mib": 14.24609375,
+                  "radar_index_mib": 64.01541137695312,
+                  "radar_resident_mib": 766.6875,
+                  "cold_packed_mib": 3242.44921875,
+                  "cold_resident_mib": 3242.44921875,
+                  "total_resident_mib": 4051.8203125,
+                  "hot_compression_ratio": 155.1053102214658,
+                  "whole_cache_compression_ratio": 4.2999575221279756
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 131072,
+                "q_len": 32,
+                "targets": [
+                  "5137431"
+                ],
+                "generated_text": "15,000.",
+                "generated_ids": [
+                  16,
+                  20,
+                  11,
+                  15,
+                  15,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 755.74,
+                "prefill_sec": 748.709,
+                "ttft_ms": 302.48,
+                "decode_tok_s": 5.25,
+                "peak_vram_mib": 7520.44,
+                "memory_stats": {
+                  "seq_len": 131111,
+                  "archived_blocks_per_layer": 4089,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 0,
+                  "native_bf16_mib": 14340.265625,
+                  "hot_total_mib": 92.78103637695312,
+                  "hot_pre_resident_mib": 14.410476684570312,
+                  "radar_index_mib": 64.01541137695312,
+                  "radar_resident_mib": 766.6875,
+                  "cold_packed_mib": 3242.44921875,
+                  "cold_resident_mib": 3242.44921875,
+                  "total_resident_mib": 4052.3128204345703,
+                  "hot_compression_ratio": 154.5603087115562,
+                  "whole_cache_compression_ratio": 4.2996328673128295
+                }
+              }
+            ]
+          },
+          "foldkv_prod_v05_dense2_rebased_k16": {
+            "mean_recall": 0.0,
+            "exact_trials": 0,
+            "n_trials": 2,
+            "oom": false,
+            "mean_unique_unfolded_tokens": 754.9,
+            "mean_prefill_sec": 713.17,
+            "mean_ttft_ms": 396.2,
+            "mean_decode_tok_s": 4.6,
+            "peak_vram_mib": 9227.1,
+            "last_memory_stats": {
+              "seq_len": 131111,
+              "archived_blocks_per_layer": 4089,
+              "resolved_radar_mode": "depth_adaptive_ir",
+              "index_mode": "flat",
+              "rebase_positions": true,
+              "dense_first_layers": 2,
+              "native_bf16_mib": 14340.265625,
+              "hot_total_mib": 1108.2925720214844,
+              "hot_pre_resident_mib": 13.381156921386719,
+              "radar_index_mib": 57.276947021484375,
+              "radar_resident_mib": 670.8515625,
+              "cold_packed_mib": 3010.845703125,
+              "cold_resident_mib": 3010.845703125,
+              "total_resident_mib": 4746.094047546387,
+              "hot_compression_ratio": 12.93906138777407,
+              "whole_cache_compression_ratio": 3.4813751486626248
+            },
+            "trials": [
+              {
+                "trial_idx": 0,
+                "target_slot": 0,
+                "hist_len": 131072,
+                "q_len": 32,
+                "targets": [
+                  "2588046"
+                ],
+                "generated_text": "258.",
+                "generated_ids": [
+                  17,
+                  20,
+                  23,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 754.57,
+                "prefill_sec": 715.791,
+                "ttft_ms": 425.9,
+                "decode_tok_s": 4.41,
+                "peak_vram_mib": 9227.14,
+                "memory_stats": {
+                  "seq_len": 131108,
+                  "archived_blocks_per_layer": 4089,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 2,
+                  "native_bf16_mib": 14339.9375,
+                  "hot_total_mib": 1107.9644470214844,
+                  "hot_pre_resident_mib": 13.228515625,
+                  "radar_index_mib": 57.276947021484375,
+                  "radar_resident_mib": 670.8515625,
+                  "cold_packed_mib": 3010.845703125,
+                  "cold_resident_mib": 3010.845703125,
+                  "total_resident_mib": 4745.61328125,
+                  "hot_compression_ratio": 12.942597155125084,
+                  "whole_cache_compression_ratio": 3.48157282740745
+                }
+              },
+              {
+                "trial_idx": 1,
+                "target_slot": 0,
+                "hist_len": 131072,
+                "q_len": 32,
+                "targets": [
+                  "5137431"
+                ],
+                "generated_text": "15,000.",
+                "generated_ids": [
+                  16,
+                  20,
+                  11,
+                  15,
+                  15,
+                  15,
+                  13,
+                  151643
+                ],
+                "recall": 0.0,
+                "exact_match": false,
+                "mean_unique_unfolded_tokens": 755.25,
+                "prefill_sec": 710.558,
+                "ttft_ms": 366.59,
+                "decode_tok_s": 4.83,
+                "peak_vram_mib": 9227.14,
+                "memory_stats": {
+                  "seq_len": 131111,
+                  "archived_blocks_per_layer": 4089,
+                  "resolved_radar_mode": "depth_adaptive_ir",
+                  "index_mode": "flat",
+                  "rebase_positions": true,
+                  "dense_first_layers": 2,
+                  "native_bf16_mib": 14340.265625,
+                  "hot_total_mib": 1108.2925720214844,
+                  "hot_pre_resident_mib": 13.381156921386719,
+                  "radar_index_mib": 57.276947021484375,
+                  "radar_resident_mib": 670.8515625,
+                  "cold_packed_mib": 3010.845703125,
+                  "cold_resident_mib": 3010.845703125,
+                  "total_resident_mib": 4746.094047546387,
+                  "hot_compression_ratio": 12.93906138777407,
+                  "whole_cache_compression_ratio": 3.4813751486626248
+                }
+              }
+            ]
+          }
+        }
+      },
+      "macro_summary": {
+        "exact_full_kv": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 0.0,
+          "peak_vram_mib": 11511.7
+        },
+        "window_only_k0": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 0.0,
+          "peak_vram_mib": 7118.1
+        },
+        "foldkv_prod_v04_rebased_k16": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 756.1,
+          "peak_vram_mib": 7520.4
+        },
+        "foldkv_prod_v05_dense2_rebased_k16": {
+          "macro_all_tasks": 0.0,
+          "macro_retrieval_qa": 0.0,
+          "mean_unique_unfolded_tokens": 754.9,
+          "peak_vram_mib": 9227.1
+        }
+      }
+    }
+  },
+  "elapsed_s": 9495.66
+}

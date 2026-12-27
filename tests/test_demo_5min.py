@@ -24,6 +24,8 @@ RECEIPT_RULER_PATH = REPO_ROOT / "results" / "honest_ruler_qwen25_7b_v04_before_
 RECEIPT_WAVEFRONT_VT_PATH = REPO_ROOT / "results" / "ruler_vt_wavefront_qwen25_7b_apple_silicon.json"
 RECEIPT_EXT_16K_PATH = REPO_ROOT / "results" / "ruler_extended_prod_qwen3_1p7b_base_16k_t4.json"
 RECEIPT_BEYOND_64K_PATH = REPO_ROOT / "results" / "ruler_beyond_native_niah_32k_64k_qwen3_1p7b_t4.json"
+RECEIPT_V05_16K_PATH = REPO_ROOT / "results" / "ruler_v05_triton_dense2_16k_qwen3_1p7b.json"
+RECEIPT_V05_131K_PATH = REPO_ROOT / "results" / "ruler_v05_triton_beyond_native_32k_131k_qwen3_1p7b.json"
 RECEIPT_7B_PATH = REPO_ROOT / "results" / "full_stack_7b_apple_silicon.json"
 
 
@@ -165,6 +167,32 @@ def test_llamacpp_1m_and_full_stack_7b_receipts_integrity() -> None:
     reb65 = d64["by_length"]["65536"]["tasks"]["niah_single"]["foldkv_prod_v04_rebased_k16"]
     assert reb65["mean_recall"] == 1.0 and reb65["exact_trials"] == 2
     assert reb65["last_memory_stats"]["whole_cache_compression_ratio"] > 4.0
+
+    assert RECEIPT_V05_16K_PATH.exists(), f"Missing v0.5 16K receipt: {RECEIPT_V05_16K_PATH}"
+    dv16 = json.loads(RECEIPT_V05_16K_PATH.read_text())
+    assert dv16["corpus_source"] == "real_file" and dv16["corpus_sha256"] == d16["corpus_sha256"]
+    v16_entry = dv16["by_length"]["16384"]
+    assert v16_entry["macro_summary"]["foldkv_prod_v05_dense2_rebased_k16"]["macro_all_tasks"] == 0.5
+    assert v16_entry["macro_summary"]["foldkv_prod_v05_dense2_lab_k16"]["macro_all_tasks"] == 0.5
+    qa_d2 = v16_entry["tasks"]["qa_multidoc"]["foldkv_prod_v05_dense2_rebased_k16"]
+    assert qa_d2["mean_recall"] == 0.75
+    assert abs(qa_d2["last_memory_stats"]["cold_resident_mib"] - qa_d2["last_memory_stats"]["cold_packed_mib"]) < 0.05
+
+    assert RECEIPT_V05_131K_PATH.exists(), f"Missing v0.5 32K-131K receipt: {RECEIPT_V05_131K_PATH}"
+    dv131 = json.loads(RECEIPT_V05_131K_PATH.read_text())
+    assert dv131["corpus_source"] == "real_file" and dv131["corpus_sha256"] == d16["corpus_sha256"]
+    assert set(dv131["by_length"].keys()) == {"32768", "65536", "98304", "131072"}
+    for L_str in ("32768", "65536", "98304", "131072"):
+        niah = dv131["by_length"][L_str]["tasks"]["niah_single"]
+        assert niah["window_only_k0"]["mean_recall"] == 0.0
+    for L_str in ("32768", "65536", "98304"):
+        d2 = dv131["by_length"][L_str]["tasks"]["niah_single"]["foldkv_prod_v05_dense2_rebased_k16"]
+        assert d2["oom"] is False and d2["mean_recall"] == 1.0 and d2["exact_trials"] == 2
+        assert abs(d2["last_memory_stats"]["cold_resident_mib"] - d2["last_memory_stats"]["cold_packed_mib"]) < 0.05
+    for L_str in ("98304", "131072"):
+        assert dv131["by_length"][L_str]["tasks"]["niah_single"]["exact_full_kv"]["oom"] is True
+    r131 = dv131["by_length"]["131072"]["tasks"]["niah_single"]["foldkv_prod_v04_rebased_k16"]
+    assert r131["oom"] is False and r131["peak_vram_mib"] < 8000.0 and r131["mean_ttft_ms"] < 350.0
 
 
 def test_qk_norm_supports_per_head_and_full_width_olmo2() -> None:
