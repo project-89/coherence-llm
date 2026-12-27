@@ -152,7 +152,7 @@ def _run_prefill_and_eval(
     with attach_fold_memory(model, config=fcfg) as cache:
         # Optional diagnostic / oracle wrapper around select_blocks_adaptive during question + decode!
         orig_selects: dict[int, Any] = {}
-        active_diag_flag = {"on": False}
+        active_diag_flag = {"mode": "off"}  # "off" | "question" | "decode"
 
         if oracle_force_blocks is not None or record_target_ranks is not None:
             tgt_set = set(oracle_force_blocks or record_target_ranks or [])
@@ -176,11 +176,12 @@ def _run_prefill_and_eval(
                         tb, bv = base_fn(
                             q_lab, q_pre=q_pre, scaling=scaling, k_unfold=k_unfold, allow_adaptive=allow_adaptive
                         )
-                        if not active_diag_flag["on"] or tb.shape[-1] == 0:
+                        if active_diag_flag["mode"] == "off" or tb.shape[-1] == 0:
                             return tb, bv
 
-                        # Record last-query-token inclusion of target blocks
-                        if record_target_ranks is not None and layer_i not in rank_diag:
+                        # Record the ACTUAL final question token by overwriting across question subchunks
+                        # and freezing once mode transitions to "decode" before greedy generation.
+                        if record_target_ranks is not None and active_diag_flag["mode"] == "question":
                             # Compute exact rank of target block(s) on the last query token
                             n_b = layer_obj.num_archived_blocks
                             B_b, n_q, L_q, d_h = q_lab.shape
@@ -248,6 +249,7 @@ def _run_prefill_and_eval(
                                 best_ranks.append(r_best)
                             rank_diag[layer_i] = {
                                 "use_env": bool(use_env),
+                                "n_b_at_question_end": int(n_b),
                                 "hit_heads_of_nkv": f"{hit_heads}/{n_kv}",
                                 "hit_frac": hit_heads / max(1, n_kv),
                                 "min_rank": int(min(best_ranks)),
@@ -310,7 +312,7 @@ def _run_prefill_and_eval(
         prefill_sec = time.perf_counter() - t_pre0
 
         # 2. Activate diagnostic/oracle strictly for question prompt + decode (OUTSIDE bulk_prefill!)
-        active_diag_flag["on"] = True
+        active_diag_flag["mode"] = "question"
         _gpu_sync(device)
         t_q0 = time.perf_counter()
         gen_ids: list[int] = []
@@ -329,6 +331,9 @@ def _run_prefill_and_eval(
         _gpu_sync(device)
         ttft_ms = (time.perf_counter() - t_q0) * 1000.0
         gen_ids.append(next_tok)
+
+        # Freeze question-end rank_diag while keeping optional oracle active for decode steps
+        active_diag_flag["mode"] = "decode"
 
         t_dec0 = time.perf_counter()
         cur_pos = len(hist_ids) + len(q_ids)

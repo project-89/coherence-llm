@@ -122,6 +122,12 @@ class LivingCache:
                     "radar_box_max": layer.radar_box_max.to_cpu_list(),
                     "radar_box_min_pre": layer.radar_box_min_pre.to_cpu_list(),
                     "radar_box_max_pre": layer.radar_box_max_pre.to_cpu_list(),
+                    "bath_sum_pre": _tensor_cpu(layer._bath_sum_pre),
+                    "bath_sum_lab": _tensor_cpu(layer._bath_sum_lab),
+                    "locked_top_blk": _tensor_cpu(layer._locked_top_blk),
+                    "locked_blk_valid": _tensor_cpu(layer._locked_blk_valid),
+                    "locked_remaining": int(layer._locked_remaining),
+                    "locked_n_b": int(layer._locked_n_b),
                     "block_mean_pos": list(layer.block_mean_pos),
                 }
             )
@@ -222,6 +228,10 @@ class LivingCache:
             layer.v_window = _to_device(ls["v_window"], dev)
             layer.k_window_pre = _to_device(ls["k_window_pre"], dev)
             layer.window_positions = _to_device(ls["window_positions"], torch.device("cpu"))
+            if layer.is_dense_override and layer.k_window is not None and layer.v_window is not None:
+                layer._dense_k_buf = layer.k_window
+                layer._dense_v_buf = layer.v_window
+                layer._dense_cap = int(layer.k_window.shape[2])
 
             layer.cold_blocks.clear()
             for b in ls["cold_blocks"]:
@@ -240,7 +250,15 @@ class LivingCache:
             layer.radar_box_max.load_from_list(ls["radar_box_max"], target_device=env_lab_dev)
             layer.radar_box_min_pre.load_from_list(ls.get("radar_box_min_pre", []), target_device=env_pre_dev)
             layer.radar_box_max_pre.load_from_list(ls.get("radar_box_max_pre", []), target_device=env_pre_dev)
-            layer._rebuild_bath_sums()
+            if "bath_sum_pre" in ls or "bath_sum_lab" in ls:
+                layer._bath_sum_pre = _to_device(ls.get("bath_sum_pre"), pre_dev)
+                layer._bath_sum_lab = _to_device(ls.get("bath_sum_lab"), lab_dev)
+            else:
+                layer._rebuild_bath_sums()
+            layer._locked_top_blk = _to_device(ls.get("locked_top_blk"), dev)
+            layer._locked_blk_valid = _to_device(ls.get("locked_blk_valid"), dev)
+            layer._locked_remaining = int(ls.get("locked_remaining", 0))
+            layer._locked_n_b = int(ls.get("locked_n_b", -1))
             layer.block_mean_pos = list(ls["block_mean_pos"])
 
         return cache

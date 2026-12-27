@@ -1058,4 +1058,114 @@ def test_v06_speed_and_pure_geometry_upgrades() -> None:
             model(input_ids=hist, past_key_values=c_tail, use_cache=True)
             assert c_tail.get_layer(0).last_unique_unfolded_tokens > 0.0
 
+    # 5. R1 audit regressions:
+    #    (a) LivingCache.save/load exact 0.0 resume mid-decode-lock (both raw dense & rebased_fp16 + unit_centered)
+    #    (b) batch_select_indices & batch_repeat_interleave exact 0.0 mid-decode-lock; crop() clears lock
+    #    (c) 1-token bulk_prefill chunk with prefill_k_unfold=1 NEVER locks or leaks into standalone 1-token query
+    #    (d) memory_stats exposes hot_kv_allocated_bytes / hot_kv_allocated_mib
+    for dmode in ("raw", "rebased_fp16"):
+        fcfg_r1 = FoldKVConfig(
+            block_size=8, sink_tokens=4, window_size=16, k_unfold=2,
+            dense_first_layers=1, dense_rope_mode=dmode, dense_rebased_k=4,
+            cold_bits=3, radar_mode="ir_centroid_clean", radar_center_bath="unit_centered",
+            adaptive_k_max=5, adaptive_k_temp=0.4, adaptive_k_calibrate="std", adaptive_k_prefill=False,
+            rebase_positions=True, rebase_sync_heads=True, decode_lock_chart=True, decode_lock_steps=6,
+        )
+        with attach_fold_memory(model, fcfg_r1) as c_live:
+            with torch.inference_mode():
+                model(input_ids=hist, past_key_values=c_live, use_cache=True)
+                # Populate active decode lock with 1 decode token
+                model(input_ids=q_tok[:, 0:1], past_key_values=c_live, use_cache=True)
+                assert c_live.get_layer(1)._locked_top_blk is not None
+                assert c_live.get_layer(1)._locked_remaining == 5
+                ms = c_live.memory_stats()
+                assert "hot_kv_allocated_bytes" in ms and ms["hot_kv_allocated_bytes"] > 0
+                assert "hot_kv_allocated_mib" in ms and ms["hot_kv_allocated_mib"] > 0.0
+                with tempfile.TemporaryDirectory() as td:
+                    p, _ = LivingCache.save(c_live, f"{td}/locked_{dmode}.lcache")
+                    c_rel = LivingCache.load(p, device="cpu", verify=True)
+                    c_bsel = LivingCache.load(p, device="cpu", verify=True)
+                    c_brep = LivingCache.load(p, device="cpu", verify=True)
+                    c_crop = LivingCache.load(p, device="cpu", verify=True)
+                # Exact 0.0 logits on next locked decode token after save/load
+                out_live = model(input_ids=q_tok[:, 1:2], past_key_values=c_live, use_cache=True).logits
+        with attach_fold_memory(model, c_rel):
+            with torch.inference_mode():
+                out_rel = model(input_ids=q_tok[:, 1:2], past_key_values=c_rel, use_cache=True).logits
+        assert float((out_live - out_rel).abs().max().item()) == 0.0
+
+        # Identity batch_select_indices preserves lock -> exact 0.0 logits drift
+        c_bsel.batch_select_indices(torch.tensor([0], dtype=torch.long))
+        with attach_fold_memory(model, c_bsel):
+            with torch.inference_mode():
+                out_bsel = model(input_ids=q_tok[:, 1:2], past_key_values=c_bsel, use_cache=True).logits
+        assert float((out_live - out_bsel).abs().max().item()) == 0.0
+
+        # batch_repeat_interleave(2) preserves lock across repeated rows -> exact 0.0 logits drift
+        c_brep.batch_repeat_interleave(2)
+        with attach_fold_memory(model, c_brep):
+            with torch.inference_mode():
+                out_brep = model(
+                    input_ids=q_tok[:, 1:2].repeat(2, 1), past_key_values=c_brep, use_cache=True
+                ).logits
+        # 1 ULP GEMV-vs-GEMM tolerance across batch=1 vs batch=2, plus exact row equality
+        assert float((out_live[0] - out_brep[0]).abs().max().item()) < 1e-6
+        assert float((out_brep[0] - out_brep[1]).abs().max().item()) == 0.0
+
+        # Truncating crop() clears active lock explicitly (rollback semantics)
+        c_crop.crop(c_crop.get_seq_length() - 1)
+        assert c_crop.get_layer(1)._locked_top_blk is None
+
+    # (c) Single-token final bulk chunk with prefill_k_unfold=1 must NOT lock or leak into standalone 1-token query!
+    fcfg_bulk1 = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=1,
+        cold_bits=3, radar_mode="ir_centroid_clean",
+        adaptive_k_max=5, adaptive_k_temp=0.4, adaptive_k_calibrate="std", adaptive_k_prefill=False,
+        rebase_positions=True, decode_lock_chart=True, decode_lock_steps=6,
+    )
+    fcfg_bulk1_nolock = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=1,
+        cold_bits=3, radar_mode="ir_centroid_clean",
+        adaptive_k_max=5, adaptive_k_temp=0.4, adaptive_k_calibrate="std", adaptive_k_prefill=False,
+        rebase_positions=True, decode_lock_chart=False,
+    )
+    with attach_fold_memory(model, fcfg_bulk1) as c_b1:
+        with torch.inference_mode():
+            with c_b1.bulk_prefill():
+                model(input_ids=hist[:, :-1], past_key_values=c_b1, use_cache=True)
+                model(input_ids=hist[:, -1:], past_key_values=c_b1, use_cache=True)
+            assert c_b1.get_layer(0)._locked_top_blk is None
+            out_b1 = model(input_ids=q_tok[:, 0:1], past_key_values=c_b1, use_cache=True).logits
+    with attach_fold_memory(model, fcfg_bulk1_nolock) as c_b1_ref:
+        with torch.inference_mode():
+            with c_b1_ref.bulk_prefill():
+                model(input_ids=hist[:, :-1], past_key_values=c_b1_ref, use_cache=True)
+                model(input_ids=hist[:, -1:], past_key_values=c_b1_ref, use_cache=True)
+            out_b1_ref = model(input_ids=q_tok[:, 0:1], past_key_values=c_b1_ref, use_cache=True).logits
+    assert float((out_b1 - out_b1_ref).abs().max().item()) == 0.0
+
+    # (e) Diagnostic rank_summary records the FINAL subchunk of a boundary-split question prompt (not the first!)
+    from gates.diag_beyond_native_131k import _run_prefill_and_eval
+
+    class _TinyTok:
+        eos_token_id = 0
+        def decode(self, ids, skip_special_tokens=True):
+            return "".join(str(int(i)) for i in ids)
+
+    # hist_len=140 with S=4, W=16, B=8 -> 15 archived blocks (120 tok) + 16 window -> 4 tokens to next archive!
+    # So a 12-token question splits into 8+4 across an archive boundary (n_b advances from 15 -> 16!).
+    diag_item = {
+        "idx": 0, "hist_ids": hist[0].tolist(), "q_ids": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        "targets": ["0"], "max_new_tokens": 3,
+    }
+    diag_cfg = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2, cold_bits=3,
+        radar_mode="ir_centroid_clean", rebase_positions=True,
+    )
+    diag_res = _run_prefill_and_eval(
+        model, _TinyTok(), diag_item, diag_cfg, device=torch.device("cpu"), prefill_chunk=32, record_target_ranks=[4],
+    )
+    # After 140 hist + first 8 of q_ids = 148 tokens (S=4 + 128 arch = 16 blocks + 16 win), final subchunk sees n_b=16!
+    assert diag_res["rank_summary"]["per_layer"]["0"]["n_b_at_question_end"] == 16
+
 

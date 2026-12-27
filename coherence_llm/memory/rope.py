@@ -63,9 +63,10 @@ def slow_clamp_rope_cos_sin(
     Fast/medium planes (``inv_freq * native_max_pos >= pi / 2``) keep exact raw positions ``p``.
     Slow planes that never completed a quarter-turn during pretraining (``inv_freq * native_max_pos < pi / 2``)
     preserve exact identity on ``p <= L_0 = 0.5 * native_max_pos`` and smoothly saturate via
-    ``p_eff(p) = L_0 + R_m * tanh((p - L_0) / R_m)`` so relative phase
-    ``inv_freq[m] * (p_eff(p_q) - p_eff(p_k)) < phi_max < pi / 2`` for ALL ``0 <= p_k <= p_q < inf``
-    (strictly positive cosine sector forever, streaming O(1) with zero cached-key re-rotation).
+    ``p_eff(p) = L_0 + R_m * tanh((p - L_0) / R_m)``. For practical native lengths (where
+    ``cap / inv_freq[m] - L_0 >= 1``), relative phase stays bounded by
+    ``inv_freq[m] * (p_eff(p_q) - p_eff(p_k)) <= cap <= 1.50 < pi / 2`` for all ``0 <= p_k <= p_q``
+    (including float32 saturation, keeping ``cos(Delta_phi) > 0`` with zero cached-key re-rotation).
     """
     inv_f = inv_freq.float()
     pos = positions.to(device=inv_f.device, dtype=torch.float32)

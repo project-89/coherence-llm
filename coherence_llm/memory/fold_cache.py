@@ -999,9 +999,11 @@ class FoldKVLayer(CacheLayerMixin):
         if blk_valid is not None:
             valid = valid & blk_valid.unsqueeze(-1)
 
-        # Fast O(k) zero-sort path: when valid blocks are strictly ascending and 2*h_eff <= B_blk,
-        # overlaps can ONLY occur between immediately adjacent block IDs (blk[j] == blk[j-1] + 1),
-        # eliminating 167-502 GB of int64 radix-sort at 131K with bit-exact ascending equivalence!
+        # Fast O(k) zero-sort path: requires strictly distinct ascending valid block IDs
+        # (with any False entries of blk_valid strictly at the trailing suffix, as produced by
+        # sorted topk) and 2*h_eff <= B_blk. Under that contract, overlaps can ONLY occur
+        # between immediately adjacent valid block IDs (blk[j] == blk[j-1] + 1), eliminating
+        # large int64 radix-sorts with bit-exact ascending equivalence to torch.sort.
         if blocks_sorted and (2 * h_eff <= B_blk):
             if k_eff > 1:
                 is_adj = torch.zeros((B_batch, n_kv, L_q, k_eff), dtype=torch.bool, device=dev)
@@ -1189,6 +1191,12 @@ class FoldKVLayer(CacheLayerMixin):
         return resolved
 
     def crop(self, maximum_length: int) -> None:
+        """Roll back the active window to ``maximum_length`` tokens.
+
+        Rollback semantics: strictly truncating ``total_tokens`` invalidates any active
+        ``decode_lock_chart`` state (since locked pages belonged to discarded decode steps);
+        a no-op crop (``resolved >= total_tokens``) leaves the active lock untouched.
+        """
         resolved = self._validate_crop_length(maximum_length)
         if resolved == 0:
             self.reset()
@@ -1257,7 +1265,10 @@ class FoldKVLayer(CacheLayerMixin):
         self._ivf_index = None
         self._ivf_built_blocks = 0
         self._ivf_anchor_blocks = 0
-        self.clear_decode_lock()
+        if self._locked_top_blk is not None:
+            self._locked_top_blk = self._locked_top_blk.repeat_interleave(repeats, dim=0).contiguous()
+        if self._locked_blk_valid is not None:
+            self._locked_blk_valid = self._locked_blk_valid.repeat_interleave(repeats, dim=0).contiguous()
         self.keys = None
         self.values = None
 
@@ -1296,7 +1307,14 @@ class FoldKVLayer(CacheLayerMixin):
         self._ivf_index = None
         self._ivf_built_blocks = 0
         self._ivf_anchor_blocks = 0
-        self.clear_decode_lock()
+        if self._locked_top_blk is not None:
+            self._locked_top_blk = self._locked_top_blk.index_select(
+                0, indices.to(device=self._locked_top_blk.device, dtype=torch.long)
+            ).contiguous()
+        if self._locked_blk_valid is not None:
+            self._locked_blk_valid = self._locked_blk_valid.index_select(
+                0, indices.to(device=self._locked_blk_valid.device, dtype=torch.long)
+            ).contiguous()
         self.keys = None
         self.values = None
 
@@ -1603,6 +1621,8 @@ class FoldKVCache(Cache):
             "last_adaptive_k_max": adapt_k_max,
             "last_radar_pr_mean": (sum(radar_pr_vals) / len(radar_pr_vals)) if radar_pr_vals else 0.0,
             "native_bf16_mib": agg["native_bf16_bytes"] / (1024.0**2),
+            "hot_kv_allocated_bytes": agg["hot_kv_allocated_bytes"],
+            "hot_kv_allocated_mib": agg["hot_kv_allocated_bytes"] / (1024.0**2),
             "hot_total_mib": hot_total / (1024.0**2),
             "hot_pre_resident_mib": agg["hot_pre_resident_bytes"] / (1024.0**2),
             "radar_index_mib": agg["radar_bytes"] / (1024.0**2),

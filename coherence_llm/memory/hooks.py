@@ -326,6 +326,8 @@ def _make_fold_attention_forward(
                 and int(layer_cache.config.adaptive_k_max) > layer_cache.base_k_unfold
                 and (bool(layer_cache.config.adaptive_k_prefill) or (not is_bulk_sub))
             )
+            if is_bulk_sub or k_unfold_sub is not None:
+                layer_cache.clear_decode_lock()
             out_c = _step_chunk_attention(
                 layer_cache=layer_cache,
                 q_lab_c=q_lab[:, :, c0:c1, :],
@@ -341,7 +343,7 @@ def _make_fold_attention_forward(
                 scaling=scaling,
                 allow_adaptive=allow_adapt_sub,
                 k_unfold_override=k_unfold_sub,
-                is_decode_step=(L_q == 1),
+                is_decode_step=(L_q == 1 and not is_bulk_sub),
             )
             out_parts.append(out_c)
             c0 = c1
@@ -457,10 +459,14 @@ def _step_chunk_attention(
     k_base = layer_cache.base_k_unfold if k_unfold_override is None else int(k_unfold_override)
 
     def _select_with_optional_lock(q_s: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
-        if (
+        can_lock = (
             is_decode_step
             and L_c == 1
+            and k_unfold_override is None
             and layer_cache.config.decode_lock_chart
+        )
+        if (
+            can_lock
             and layer_cache._locked_top_blk is not None
             and layer_cache._locked_remaining > 0
             and layer_cache._locked_n_b == n_b
@@ -471,7 +477,7 @@ def _step_chunk_attention(
         tb, bv = layer_cache.select_blocks_adaptive(
             q_s, q_pre=q_pre_c, scaling=scaling, k_unfold=k_unfold_override, allow_adaptive=allow_adaptive
         )
-        if is_decode_step and L_c == 1 and layer_cache.config.decode_lock_chart:
+        if can_lock:
             layer_cache._locked_top_blk = tb
             layer_cache._locked_blk_valid = bv
             layer_cache._locked_remaining = max(0, int(layer_cache.config.decode_lock_steps) - 1)
