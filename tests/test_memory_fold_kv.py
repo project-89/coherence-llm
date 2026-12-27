@@ -415,3 +415,159 @@ def test_v05_bitpack_arena_cpp_native_and_dense_first_layers() -> None:
             logits_rel = model(input_ids=q, past_key_values=c_reloaded, use_cache=True).logits
     assert float((logits_live - logits_rel).abs().max().item()) < 1e-5
 
+
+def test_v051_autodense_bands_and_pr_adaptive_k_causal_invariance() -> None:
+    """Verify auto-dense band selection, PR adaptive-k widening, exact causal/batch invariance, and LivingCache resume."""
+    import tempfile
+    import torch.nn.functional as F
+    from coherence_llm.living.anatomy_bands import BandDiscoveryReport
+    from coherence_llm.memory import LivingCache, select_dense_layers_from_bands
+
+    # 1. Pure-geometry dense-layer band selector strategies
+    rep = BandDiscoveryReport(
+        num_layers=28,
+        q2_layers=(2, 8, 14, 15),
+        q3_layers=(19, 20, 22, 24),
+        q2_hits=(4, 4, 4, 4),
+        q2_scores=(1.8, 3.4, 2.5, 2.1),
+        q3_scores=(1.2, 0.9, 0.8, 1.1),
+        head_agg="top2",
+        discover_sec=0.5,
+    )
+    assert select_dense_layers_from_bands(rep, max_dense_layers=2, strategy="anchor0_top_q2") == (0, 8)
+    assert select_dense_layers_from_bands(rep, max_dense_layers=2, strategy="top_q2") == (8, 14)
+    assert select_dense_layers_from_bands(rep, max_dense_layers=2, strategy="earliest_q2") == (0, 2)
+    assert select_dense_layers_from_bands(rep, max_dense_layers=0) == ()
+
+    # 2. Direct unit check of PR adaptive-k: sharp peak -> k_unfold, flat scores -> widens toward adaptive_k_max
+    cfg_pr = FoldKVConfig(
+        block_size=4, sink_tokens=2, window_size=4, k_unfold=2,
+        adaptive_k_max=6, adaptive_k_pr_gain=1.5, adaptive_k_temp=1.0,
+        cold_bits=None, radar_mode="ir_centroid_clean", rebase_positions=True,
+    )
+    cache_pr = FoldKVCache(num_layers=1, head_dim=8, config=cfg_pr)
+    ly = cache_pr.get_layer(0)
+    torch.manual_seed(7)
+    # Archive 8 distinct blocks so n_b = 8 > adaptive_k_max = 6
+    base_k = F.normalize(torch.randn(1, 2, 38, 8), dim=-1)
+    # Make block 0 point sharply along dim 0
+    base_k[:, :, 2:6, :] = 0.0
+    base_k[:, :, 2:6, 0] = 8.0
+    ly.append_tokens(base_k, torch.randn(1, 2, 38, 8), k_pre=base_k)
+    assert ly.num_archived_blocks >= 7
+
+    # Sharp query strongly aligned with block 0 -> low PR -> stays at k_unfold=2
+    q_sharp = torch.zeros(1, 2, 1, 8)
+    q_sharp[:, :, :, 0] = 6.0
+    tb_s, bv_s = ly.select_blocks_adaptive(q_sharp, q_pre=q_sharp, scaling=1.0)
+    assert bv_s is not None
+    assert int(bv_s.sum(dim=-1).max().item()) == 2, f"Expected sharp query to keep k=2, got {bv_s.sum(dim=-1)}"
+
+    # Flat/zero query -> uniform scores -> PR = 6 -> widens to adaptive_k_max=6
+    q_flat = torch.zeros(1, 2, 1, 8)
+    tb_f, bv_f = ly.select_blocks_adaptive(q_flat, q_pre=q_flat, scaling=1.0)
+    assert bv_f is not None
+    assert int(bv_f.sum(dim=-1).min().item()) == 6, f"Expected flat query to widen to k=6, got {bv_f.sum(dim=-1)}"
+
+    # 3. End-to-end tiny Qwen3 model:
+    #    (a) non-contiguous auto dense_layers=(0, 3) via band_report
+    #    (b) exact causal prefix invariance (chunk vs token-by-token) for BOTH lab & rebased AND halo=0 & halo=2
+    #    (c) exact batch-row independence (0.0 diff when row 0 runs solo vs batched with row 1)
+    #    (d) LivingCache save/load exact resume parity!
+    torch.manual_seed(123)
+    cfg_m = Qwen3Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    tiny_rep = BandDiscoveryReport(
+        num_layers=4, q2_layers=(1, 3), q3_layers=(2, 3),
+        q2_hits=(4, 4), q2_scores=(1.1, 2.9), q3_scores=(0.8, 1.2),
+        head_agg="top2", discover_sec=0.01,
+    )
+
+    hist = torch.randint(0, 128, (1, 76))  # 4 sinks + 7*8 archived + 16 window (no mid-chunk eviction on +6 query)
+    q_chunk = torch.randint(0, 128, (1, 6))
+
+    for rebase in (False, True):
+        for halo in (0, 2):
+            fcfg = FoldKVConfig(
+                block_size=8, sink_tokens=4, window_size=16, k_unfold=2,
+                adaptive_k_max=5, adaptive_k_pr_gain=1.5, adaptive_k_temp=1.0,
+                adaptive_k_prefill=True, cold_bits=3,
+                radar_mode="depth_adaptive_ir", seam_halo=halo, rebase_positions=rebase,
+            )
+            # Chunked suffix forward
+            with attach_fold_memory(
+                model, fcfg, auto_dense_layers=2, band_report=tiny_rep, dense_band_strategy="anchor0_top_q2"
+            ) as c_chunk:
+                assert c_chunk.get_layer(0).is_dense_override
+                assert not c_chunk.get_layer(1).is_dense_override
+                assert not c_chunk.get_layer(2).is_dense_override
+                assert c_chunk.get_layer(3).is_dense_override
+                with torch.inference_mode():
+                    model(input_ids=hist, past_key_values=c_chunk, use_cache=True)
+                    logits_chunk = model(input_ids=q_chunk, past_key_values=c_chunk, use_cache=True).logits
+                st = c_chunk.memory_stats()
+                assert st["dense_layers"] == [0, 3]
+                assert st["adaptive_k_max"] == 5
+                assert st["last_adaptive_k_mean"] >= 2.0
+
+            # Token-by-token suffix forward (must match chunked forward to FP32 roundoff!)
+            with attach_fold_memory(
+                model, fcfg, auto_dense_layers=2, band_report=tiny_rep, dense_band_strategy="anchor0_top_q2"
+            ) as c_tok:
+                with torch.inference_mode():
+                    model(input_ids=hist, past_key_values=c_tok, use_cache=True)
+                    tok_outs = []
+                    for ti in range(q_chunk.shape[1]):
+                        tok_outs.append(
+                            model(input_ids=q_chunk[:, ti : ti + 1], past_key_values=c_tok, use_cache=True).logits
+                        )
+                    logits_tok = torch.cat(tok_outs, dim=1)
+            diff = float((logits_chunk - logits_tok).abs().max().item())
+            assert diff < 1e-5, f"Adaptive-k causal invariance failed (rebase={rebase}, halo={halo}): diff={diff}"
+
+    # Batch-row independence check (batch=2 vs solo batch=1)
+    hist_b2 = torch.cat([hist, torch.randint(0, 128, (1, 76))], dim=0)
+    q_b2 = torch.cat([q_chunk, torch.randint(0, 128, (1, 6))], dim=0)
+    fcfg_b = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2,
+        adaptive_k_max=5, adaptive_k_pr_gain=1.5, adaptive_k_temp=1.0,
+        cold_bits=3, radar_mode="depth_adaptive_ir", seam_halo=2,
+        dense_layers=(0, 3), rebase_positions=True,
+    )
+    with attach_fold_memory(model, fcfg_b) as c_solo:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=c_solo, use_cache=True)
+            out_solo = model(input_ids=q_chunk, past_key_values=c_solo, use_cache=True).logits
+    with attach_fold_memory(model, fcfg_b) as c_bat:
+        with torch.inference_mode():
+            model(input_ids=hist_b2, past_key_values=c_bat, use_cache=True)
+            out_bat = model(input_ids=q_b2, past_key_values=c_bat, use_cache=True).logits
+    b_diff = float((out_solo - out_bat[:1]).abs().max().item())
+    assert b_diff < 1e-5, f"Adaptive-k batch independence failed: diff={b_diff}"
+
+    # LivingCache persistence check with non-contiguous dense_layers + adaptive_k_max
+    with attach_fold_memory(model, fcfg_b) as c_live:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=c_live, use_cache=True)
+        with tempfile.TemporaryDirectory() as td:
+            p, _ = LivingCache.save(c_live, f"{td}/adapt.lcache")
+            c_rel = LivingCache.load(p, device="cpu", verify=True)
+        with torch.inference_mode():
+            out_live = model(input_ids=q_chunk, past_key_values=c_live, use_cache=True).logits
+    assert c_rel.fold_config.dense_layers == (0, 3)
+    assert c_rel.fold_config.adaptive_k_max == 5
+    with attach_fold_memory(model, c_rel):
+        with torch.inference_mode():
+            out_rel = model(input_ids=q_chunk, past_key_values=c_rel, use_cache=True).logits
+    assert float((out_live - out_rel).abs().max().item()) < 1e-5
+
+

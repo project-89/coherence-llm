@@ -2,7 +2,12 @@
 and Real-Time Geometric Monoid / Binary-Counter Folding for Flat (W + O(log T)) Inference.
 """
 
-from coherence_llm.memory.fold_cache import FoldKVCache, FoldKVConfig, FoldKVLayer
+from coherence_llm.memory.fold_cache import (
+    FoldKVCache,
+    FoldKVConfig,
+    FoldKVLayer,
+    select_dense_layers_from_bands,
+)
 from coherence_llm.memory.hooks import FoldMemoryHandle, attach_fold_memory
 from coherence_llm.memory.ivf import SphericalIVFIndex, spherical_kmeans_per_head
 from coherence_llm.memory.living_cache import LIVING_CACHE_SCHEMA, LivingCache
@@ -32,6 +37,7 @@ __all__ = [
     "FoldKVConfig",
     "FoldKVLayer",
     "FoldKVCache",
+    "select_dense_layers_from_bands",
     "FoldMemoryHandle",
     "attach_fold_memory",
     "MonoidBin",

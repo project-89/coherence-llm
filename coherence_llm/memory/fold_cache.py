@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 import math
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 import torch
 import torch.nn as nn
@@ -139,14 +139,93 @@ class FoldKVConfig:
     envelope_bits: int = 4              # Clean floor/ceil quantization bits for Pre-RoPE IR Envelope (4 or 8)
     seam_halo: int = 0                  # Optional +-token boundary overlap halo unfolded around selected blocks (0 extra index bytes)
     dense_first_layers: int = 0         # Optional opt-in count of earliest layers kept dense/uncompressed (0 = fold all layers)
+    dense_layers: tuple[int, ...] = ()  # Optional explicit layer indices kept dense (e.g. from discover_living_bands)
+    adaptive_k_max: int = 0             # > k_unfold enables Participation-Ratio adaptive page widening (0 = fixed k_unfold)
+    adaptive_k_pr_gain: float = 1.5     # k_eff(b,h,q) = clip(ceil(gain * PR(p)), k_unfold, adaptive_k_max)
+    adaptive_k_temp: float = 1.0        # Softmax temperature on attention-scaled radar scores for PR(p)
+    adaptive_k_prefill: bool = True     # True = exact token-by-token causal invariance; False = decode-only (L_q==1) widening
     index_mode: str = "flat"            # "flat" | "ivf"
     ivf_clusters: int = 32
     ivf_nprobe: int = 6
     rebase_positions: bool = False      # Gate 17D 64K window-anchored content-frame position re-basing
     offload_cold_to_cpu: bool = True
 
+    def __post_init__(self) -> None:
+        if self.dense_layers:
+            cleaned = tuple(sorted(set(int(x) for x in self.dense_layers)))
+            if any(x < 0 for x in cleaned):
+                raise ValueError(f"dense_layers must contain non-negative indices, got {cleaned}")
+            self.dense_layers = cleaned
+        else:
+            self.dense_layers = ()
+        if self.dense_first_layers < 0:
+            raise ValueError(f"dense_first_layers must be >= 0, got {self.dense_first_layers}")
+        if self.adaptive_k_max < 0:
+            raise ValueError(f"adaptive_k_max must be >= 0, got {self.adaptive_k_max}")
+        if self.adaptive_k_pr_gain <= 0.0 or not math.isfinite(self.adaptive_k_pr_gain):
+            raise ValueError(f"adaptive_k_pr_gain must be finite and > 0, got {self.adaptive_k_pr_gain}")
+        if self.adaptive_k_temp <= 0.0 or not math.isfinite(self.adaptive_k_temp):
+            raise ValueError(f"adaptive_k_temp must be finite and > 0, got {self.adaptive_k_temp}")
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["dense_layers"] = list(self.dense_layers)
+        return d
+
+
+def select_dense_layers_from_bands(
+    report: Any,
+    *,
+    max_dense_layers: int = 2,
+    strategy: str = "anchor0_top_q2",
+) -> tuple[int, ...]:
+    """Select dense layer indices for ``FoldKVConfig(dense_layers=...)`` from a ``BandDiscoveryReport``.
+
+    Pure geometry (zero domain overlap): pairs Layer 0 lexical anchoring with the highest-scoring
+    entity-lock Q2 layers discovered by ``discover_living_bands(model, tokenizer)``.
+
+    Strategies:
+      - ``"anchor0_top_q2"`` (default): Anchor layer ``0`` + top ``max_dense_layers - 1`` Q2 layers by score.
+      - ``"top_q2"``: Top ``max_dense_layers`` Q2 layers strictly by descending unicity score (no Layer 0 anchor).
+      - ``"earliest_q2"``: Anchor layer ``0`` + earliest ``max_dense_layers - 1`` Q2 layers in depth order.
+    """
+    n_req = max(0, int(max_dense_layers))
+    num_layers = int(getattr(report, "num_layers", 0))
+    if n_req == 0 or num_layers <= 0:
+        return ()
+    n_req = min(n_req, num_layers)
+
+    q2_layers = tuple(int(x) for x in getattr(report, "q2_layers", ()))
+    q2_scores = tuple(float(s) for s in getattr(report, "q2_scores", (0.0,) * len(q2_layers)))
+    if len(q2_scores) != len(q2_layers):
+        q2_scores = (0.0,) * len(q2_layers)
+
+    if strategy not in ("anchor0_top_q2", "top_q2", "earliest_q2"):
+        raise ValueError(f"Unsupported dense band strategy: {strategy!r}")
+
+    chosen: list[int] = []
+    if strategy in ("anchor0_top_q2", "earliest_q2"):
+        chosen.append(0)
+
+    if strategy == "earliest_q2":
+        ordered_q2 = sorted(q2_layers)
+    else:
+        ordered_q2 = [li for li, _ in sorted(zip(q2_layers, q2_scores), key=lambda t: (-t[1], t[0]))]
+
+    for li in ordered_q2:
+        if len(chosen) >= n_req:
+            break
+        if 0 <= li < num_layers and li not in chosen:
+            chosen.append(li)
+
+    # Deterministic fallback if a tiny model had fewer Q2 candidates than requested
+    for li in range(num_layers):
+        if len(chosen) >= n_req:
+            break
+        if li not in chosen:
+            chosen.append(li)
+
+    return tuple(sorted(chosen))
 
 
 class FoldKVLayer(CacheLayerMixin):
@@ -215,6 +294,9 @@ class FoldKVLayer(CacheLayerMixin):
         self._ivf_built_blocks: int = 0
         self.last_ivf_scanned_nodes: float = 0.0
         self.last_unique_unfolded_tokens: float = 0.0
+        self.last_radar_pr_mean: float = 0.0
+        self.last_adaptive_k_mean: float = 0.0
+        self.last_adaptive_k_max: int = 0
 
         # Active unfolded slice (optional, used by standard Cache.update() without query hooks)
         self._active_unfolded_k: torch.Tensor | None = None
@@ -478,15 +560,21 @@ class FoldKVLayer(CacheLayerMixin):
         self._ivf_built_blocks = n_b
         return self._ivf_index
 
-    def select_blocks(
+    def select_blocks_adaptive(
         self,
         q_lab: torch.Tensor,
         *,
         q_pre: torch.Tensor | None = None,
         scaling: float = 1.0,
         k_unfold: int | None = None,
-    ) -> torch.Tensor:
-        """Score archived blocks using the audited radar and return top-k block indices."""
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Score archived blocks using the audited radar and optionally widen ``k`` via Participation Ratio.
+
+        Returns ``(top_blk, blk_valid)`` where ``top_blk`` has shape ``[B, n_kv, L_q, k_slice]``
+        and ``blk_valid`` is either ``None`` (fixed ``k_unfold``) or a per-``(b, h, q, rank)``
+        boolean mask of shape ``[B, n_kv, L_q, k_slice]`` ensuring exact causal prefix and batch
+        independence whenever ``adaptive_k_max > k_unfold``.
+        """
         n_b = self.num_archived_blocks
         B_batch, n_q, L_q, d_h = q_lab.shape
         dev = q_lab.device
@@ -498,10 +586,23 @@ class FoldKVLayer(CacheLayerMixin):
         k_eff = min(k_req, n_b)
 
         if k_eff == 0:
-            return torch.empty((B_batch, n_kv, L_q, 0), dtype=torch.long, device=dev)
+            self.last_radar_pr_mean = 0.0
+            self.last_adaptive_k_mean = 0.0
+            self.last_adaptive_k_max = 0
+            return torch.empty((B_batch, n_kv, L_q, 0), dtype=torch.long, device=dev), None
         if k_eff >= n_b:
+            self.last_radar_pr_mean = float(n_b)
+            self.last_adaptive_k_mean = float(n_b)
+            self.last_adaptive_k_max = n_b
             idx = torch.arange(n_b, device=dev, dtype=torch.long).view(1, 1, 1, n_b)
-            return idx.expand(B_batch, n_kv, L_q, n_b).contiguous()
+            return idx.expand(B_batch, n_kv, L_q, n_b).contiguous(), None
+
+        adapt_on = (
+            k_unfold is None
+            and int(self.config.adaptive_k_max) > k_req
+            and (bool(self.config.adaptive_k_prefill) or L_q == 1)
+        )
+        k_cap = min(max(k_req, int(self.config.adaptive_k_max)) if adapt_on else k_req, n_b)
 
         # Use native FP16 TensorCore GEMM on CUDA for radar search; FP32 on CPU/MPS
         rad_dt = torch.float16 if dev.type == "cuda" else torch.float32
@@ -562,15 +663,51 @@ class FoldKVLayer(CacheLayerMixin):
             cand_mask, scanned = ivf.probe(q_pre_g[0, :, :, :, ir_m].float(), n_probe=self.config.ivf_nprobe)
             self.last_ivf_scanned_nodes = scanned
             masked = blk_score.masked_fill(~cand_mask.unsqueeze(0), float("-inf"))
-            has_enough = (cand_mask.sum(dim=-1) >= k_eff).all()
+            has_enough = (cand_mask.sum(dim=-1) >= k_cap).all()
             if bool(has_enough.item()):
                 blk_score = masked
         else:
             self.last_ivf_scanned_nodes = float(n_b)
 
-        top_blk = torch.topk(blk_score, k=k_eff, dim=-1).indices
+        top_vals, top_blk = torch.topk(blk_score, k=k_cap, dim=-1)
+        if adapt_on and k_cap > k_eff:
+            # Pure Coherence Participation Ratio PR(p) = 1 / sum(p^2) in [1, k_cap] per (b, h, q)
+            shifted = (top_vals - top_vals[..., :1]) / float(self.config.adaptive_k_temp)
+            probs = F.softmax(shifted, dim=-1)
+            pr = 1.0 / (probs * probs).sum(dim=-1).clamp_min(1e-12)  # [B, n_kv, L_q]
+            k_per_q = torch.ceil(pr * float(self.config.adaptive_k_pr_gain)).to(torch.long).clamp(min=k_eff, max=k_cap)
+            k_slice = int(k_per_q.max().item())
+            top_blk = top_blk[..., :k_slice]
+            rank_idx = torch.arange(k_slice, device=dev, dtype=torch.long).view(1, 1, 1, k_slice)
+            blk_valid: torch.Tensor | None = rank_idx < k_per_q.unsqueeze(-1)
+            self.last_radar_pr_mean = float(pr.mean().item())
+            self.last_adaptive_k_mean = float(k_per_q.float().mean().item())
+            self.last_adaptive_k_max = k_slice
+            if self.config.rebase_positions:
+                # Sort ONLY valid blocks chronologically at the front; keep masked tail invalid.
+                sort_key = torch.where(blk_valid, top_blk, torch.full_like(top_blk, n_b + 1))
+                sorted_key, _ = torch.sort(sort_key, dim=-1)
+                blk_valid = sorted_key < n_b
+                top_blk = sorted_key.clamp(0, n_b - 1)
+            return top_blk, blk_valid
+
+        self.last_radar_pr_mean = 0.0
+        self.last_adaptive_k_mean = float(k_eff)
+        self.last_adaptive_k_max = k_eff
         if self.config.rebase_positions:
             top_blk = top_blk.sort(dim=-1).values
+        return top_blk, None
+
+    def select_blocks(
+        self,
+        q_lab: torch.Tensor,
+        *,
+        q_pre: torch.Tensor | None = None,
+        scaling: float = 1.0,
+        k_unfold: int | None = None,
+    ) -> torch.Tensor:
+        """Score archived blocks using the audited radar and return top-k block indices."""
+        top_blk, _ = self.select_blocks_adaptive(q_lab, q_pre=q_pre, scaling=scaling, k_unfold=k_unfold)
         return top_blk
 
     def build_token_gather_indices(
@@ -578,6 +715,7 @@ class FoldKVLayer(CacheLayerMixin):
         top_blk: torch.Tensor,
         *,
         halo: int = 0,
+        blk_valid: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute ascending deduplicated ``(blk_ids, in_blk, keep_mask)`` of shape ``[B, n_kv, L_q, U]``."""
         B_batch, n_kv, L_q, k_eff = top_blk.shape
@@ -596,8 +734,12 @@ class FoldKVLayer(CacheLayerMixin):
             offsets = torch.arange(B_blk, device=dev, dtype=torch.long)
             blk_ids = top_blk.unsqueeze(-1).expand(B_batch, n_kv, L_q, k_eff, B_blk).reshape(B_batch, n_kv, L_q, k_eff * B_blk)
             in_blk = offsets.view(1, 1, 1, 1, B_blk).expand(B_batch, n_kv, L_q, k_eff, B_blk).reshape(B_batch, n_kv, L_q, k_eff * B_blk)
-            keep = torch.ones((B_batch, n_kv, L_q, k_eff * B_blk), dtype=torch.bool, device=dev)
-            self.last_unique_unfolded_tokens = float(k_eff * B_blk)
+            if blk_valid is None:
+                keep = torch.ones((B_batch, n_kv, L_q, k_eff * B_blk), dtype=torch.bool, device=dev)
+                self.last_unique_unfolded_tokens = float(k_eff * B_blk)
+            else:
+                keep = blk_valid.unsqueeze(-1).expand(B_batch, n_kv, L_q, k_eff, B_blk).reshape(B_batch, n_kv, L_q, k_eff * B_blk)
+                self.last_unique_unfolded_tokens = float(keep.float().sum(dim=-1).mean().item())
             return blk_ids, in_blk, keep
 
         h_eff = min(int(halo), B_blk)
@@ -605,6 +747,8 @@ class FoldKVLayer(CacheLayerMixin):
         offsets = torch.arange(-h_eff, B_blk + h_eff, device=dev, dtype=torch.long)
         pos = top_blk.unsqueeze(-1) * B_blk + offsets.view(1, 1, 1, 1, span)
         valid = (pos >= 0) & (pos < n_arch)
+        if blk_valid is not None:
+            valid = valid & blk_valid.unsqueeze(-1)
         pos_flat = pos.reshape(B_batch, n_kv, L_q, k_eff * span)
         valid_flat = valid.reshape(B_batch, n_kv, L_q, k_eff * span)
 
@@ -883,7 +1027,7 @@ class FoldKVCache(Cache):
         self.resolved_radar_mode = resolved_radar
 
         glob_set = set(global_layer_indices) if global_layer_indices is not None else set(range(num_layers))
-        dense_cut = max(0, int(self.fold_config.dense_first_layers))
+        dense_set = set(range(max(0, int(self.fold_config.dense_first_layers)))) | set(self.fold_config.dense_layers)
         env_cut = (
             int(math.ceil(num_layers * max(0.0, min(1.0, float(self.fold_config.envelope_layer_frac))) - 1e-9))
             if resolved_radar == "depth_adaptive_ir"
@@ -898,12 +1042,13 @@ class FoldKVCache(Cache):
                 ir_mask=self.ir_mask,
                 radar_mode=resolved_radar,
                 is_global=(li in glob_set),
-                is_dense_override=(li < dense_cut),
+                is_dense_override=(li in dense_set),
                 use_ir_envelope=(resolved_radar == "depth_adaptive_ir" and li < env_cut),
                 envelope_bits=self.fold_config.envelope_bits,
             )
             for li in range(num_layers)
         ]
+        self.band_discovery_report: Any = None
         super().__init__(layers=layers)
 
     @classmethod
@@ -911,9 +1056,19 @@ class FoldKVCache(Cache):
         cls,
         model: nn.Module,
         config: FoldKVConfig | None = None,
+        *,
+        auto_dense_layers: int = 0,
+        tokenizer: Any = None,
+        band_report: Any = None,
+        dense_band_strategy: str = "anchor0_top_q2",
         **kwargs: Any,
     ) -> "FoldKVCache":
-        """Construct a properly configured ``FoldKVCache`` automatically from any HF CausalLM."""
+        """Construct a properly configured ``FoldKVCache`` automatically from any HF CausalLM.
+
+        Optionally set ``auto_dense_layers > 0`` (with ``tokenizer=...`` or a precomputed
+        ``band_report=...``) to select ``dense_layers`` automatically via task-disjoint
+        ``discover_living_bands(model, tokenizer)``.
+        """
         if config is None:
             cfg = FoldKVConfig(**kwargs)
         elif kwargs:
@@ -923,9 +1078,28 @@ class FoldKVCache(Cache):
         else:
             cfg = config
 
+        resolved_report = band_report
+        if int(auto_dense_layers) > 0:
+            if resolved_report is None:
+                if tokenizer is None:
+                    raise ValueError(
+                        "auto_dense_layers > 0 requires either tokenizer=... or a precomputed band_report=..."
+                    )
+                from coherence_llm.living.anatomy_bands import discover_living_bands
+
+                resolved_report = discover_living_bands(model, tokenizer)
+            auto_sel = select_dense_layers_from_bands(
+                resolved_report,
+                max_dense_layers=int(auto_dense_layers),
+                strategy=dense_band_strategy,
+            )
+            merged_cfg = cfg.to_dict()
+            merged_cfg["dense_layers"] = tuple(sorted(set(cfg.dense_layers) | set(auto_sel)))
+            cfg = FoldKVConfig(**merged_cfg)
+
         spec = inspect_model(model, block_size=cfg.block_size)
         inv_freq = extract_inv_freq(model)
-        return cls(
+        cache = cls(
             num_layers=spec.num_layers,
             head_dim=spec.head_dim,
             config=cfg,
@@ -935,6 +1109,8 @@ class FoldKVCache(Cache):
             global_layer_indices=spec.global_layer_indices,
             model_spec=spec,
         )
+        cache.band_discovery_report = resolved_report
+        return cache
 
     def get_layer(self, layer_idx: int) -> FoldKVLayer:
         return self.layers[layer_idx]  # type: ignore[return-value]
@@ -951,12 +1127,23 @@ class FoldKVCache(Cache):
             "native_bf16_bytes": 0,
         }
         archived_blocks = 0
+        dense_layer_ids: list[int] = []
+        adapt_k_vals: list[float] = []
+        adapt_k_max = 0
+        radar_pr_vals: list[float] = []
         for layer in self.layers:
             assert isinstance(layer, FoldKVLayer)
             m = layer.memory_bytes()
             for k in agg:
                 agg[k] += m[k]
             archived_blocks = max(archived_blocks, layer.num_archived_blocks)
+            if layer.is_dense_override:
+                dense_layer_ids.append(layer.layer_idx)
+            elif layer.last_adaptive_k_mean > 0.0:
+                adapt_k_vals.append(layer.last_adaptive_k_mean)
+                adapt_k_max = max(adapt_k_max, layer.last_adaptive_k_max)
+                if layer.last_radar_pr_mean > 0.0:
+                    radar_pr_vals.append(layer.last_radar_pr_mean)
 
         hot_total = agg["hot_kv_bytes"] + agg["radar_bytes"]
         whole_packed = hot_total + agg["cold_packed_bytes"]
@@ -974,6 +1161,11 @@ class FoldKVCache(Cache):
             "index_mode": self.fold_config.index_mode,
             "rebase_positions": self.fold_config.rebase_positions,
             "dense_first_layers": self.fold_config.dense_first_layers,
+            "dense_layers": dense_layer_ids,
+            "adaptive_k_max": self.fold_config.adaptive_k_max,
+            "last_adaptive_k_mean": (sum(adapt_k_vals) / len(adapt_k_vals)) if adapt_k_vals else 0.0,
+            "last_adaptive_k_max": adapt_k_max,
+            "last_radar_pr_mean": (sum(radar_pr_vals) / len(radar_pr_vals)) if radar_pr_vals else 0.0,
             "native_bf16_mib": agg["native_bf16_bytes"] / (1024.0**2),
             "hot_total_mib": hot_total / (1024.0**2),
             "hot_pre_resident_mib": agg["hot_pre_resident_bytes"] / (1024.0**2),

@@ -654,6 +654,7 @@ def run_arm_trial(
     block_size: int,
     sink_tokens: int,
     prefill_chunk: int,
+    band_report: Any = None,
 ) -> dict[str, Any]:
     hist_ids = item["hist_ids"]
     q_ids = item["q_ids"]
@@ -815,6 +816,43 @@ def run_arm_trial(
             envelope_layer_frac=1.0 / 3.0, envelope_bits=4, seam_halo=8,
             dense_first_layers=2, rebase_positions=True, offload_cold_to_cpu=offload_cpu,
         )
+    elif arm_name == "foldkv_prod_v05_autodense2_rebased_k16":
+        from coherence_llm.memory import select_dense_layers_from_bands
+
+        auto_dl = select_dense_layers_from_bands(band_report, max_dense_layers=2, strategy="anchor0_top_q2") if band_report is not None else (0, 1)
+        fcfg = FoldKVConfig(
+            block_size=block_size, sink_tokens=sink_tokens, window_size=window_size,
+            k_unfold=16, cold_bits=3, radar_mode="depth_adaptive_ir",
+            envelope_layer_frac=1.0 / 3.0, envelope_bits=4, seam_halo=8,
+            dense_layers=auto_dl, rebase_positions=True, offload_cold_to_cpu=offload_cpu,
+        )
+    elif arm_name == "foldkv_prod_v05_dense2_rebased_adapt48":
+        fcfg = FoldKVConfig(
+            block_size=block_size, sink_tokens=sink_tokens, window_size=window_size,
+            k_unfold=16, adaptive_k_max=48, adaptive_k_pr_gain=1.5, adaptive_k_temp=1.0,
+            adaptive_k_prefill=True, cold_bits=3, radar_mode="depth_adaptive_ir",
+            envelope_layer_frac=1.0 / 3.0, envelope_bits=4, seam_halo=8,
+            dense_first_layers=2, rebase_positions=True, offload_cold_to_cpu=offload_cpu,
+        )
+    elif arm_name == "foldkv_prod_v05_autodense2_rebased_adapt48":
+        from coherence_llm.memory import select_dense_layers_from_bands
+
+        auto_dl = select_dense_layers_from_bands(band_report, max_dense_layers=2, strategy="anchor0_top_q2") if band_report is not None else (0, 1)
+        fcfg = FoldKVConfig(
+            block_size=block_size, sink_tokens=sink_tokens, window_size=window_size,
+            k_unfold=16, adaptive_k_max=48, adaptive_k_pr_gain=1.5, adaptive_k_temp=1.0,
+            adaptive_k_prefill=True, cold_bits=3, radar_mode="depth_adaptive_ir",
+            envelope_layer_frac=1.0 / 3.0, envelope_bits=4, seam_halo=8,
+            dense_layers=auto_dl, rebase_positions=True, offload_cold_to_cpu=offload_cpu,
+        )
+    elif arm_name == "foldkv_prod_v05_allfold_rebased_adapt48":
+        fcfg = FoldKVConfig(
+            block_size=block_size, sink_tokens=sink_tokens, window_size=window_size,
+            k_unfold=16, adaptive_k_max=48, adaptive_k_pr_gain=1.5, adaptive_k_temp=1.0,
+            adaptive_k_prefill=True, cold_bits=3, radar_mode="depth_adaptive_ir",
+            envelope_layer_frac=1.0 / 3.0, envelope_bits=4, seam_halo=8,
+            dense_first_layers=0, rebase_positions=True, offload_cold_to_cpu=offload_cpu,
+        )
     elif arm_name == "foldkv_prod_v04_rebased_ivf_k16":
         fcfg = FoldKVConfig(
             block_size=block_size, sink_tokens=sink_tokens, window_size=window_size,
@@ -892,7 +930,14 @@ def _run_dry_run_tiny() -> int:
     assert q_diff < 1e-4, f"PublishedQuestHandle exact parity failed: {q_diff}"
     print(f"  [PASS] PublishedQuestHandle (k=all, dense layers 0-1) vs DynamicCache max logit diff = {q_diff:.2e}", flush=True)
 
-    # 2. Full 7-arm x 6-task smoke run at 384 (1.0x native) and 768 (2.0x beyond-native!)
+    # 2. Full 8-arm x 6-task smoke run at 384 (1.0x native) and 768 (2.0x beyond-native!)
+    from coherence_llm.living.anatomy_bands import BandDiscoveryReport
+
+    tiny_band_rep = BandDiscoveryReport(
+        num_layers=6, q2_layers=(1, 3), q3_layers=(4, 5),
+        q2_hits=(4, 4), q2_scores=(1.2, 2.7), q3_scores=(0.9, 1.1),
+        head_agg="top2", discover_sec=0.01,
+    )
     arms = [
         "exact_full_kv",
         "window_only_k0",
@@ -901,6 +946,7 @@ def _run_dry_run_tiny() -> int:
         "foldkv_prod_v04_lab_k16",
         "foldkv_prod_v04_rebased_k16",
         "foldkv_prod_v04_rebased_ivf_k16",
+        "foldkv_prod_v05_autodense2_rebased_adapt48",
     ]
     for L_h in (384, 768):
         tasks = build_extended_ruler_tasks(
@@ -912,11 +958,12 @@ def _run_dry_run_tiny() -> int:
                 out = run_arm_trial(
                     model, tok, items[0], arm_name=arm, device=dev,
                     window_size=32, block_size=16, sink_tokens=4, prefill_chunk=128,
+                    band_report=tiny_band_rep,
                 )
                 assert out["hist_len"] == L_h
                 assert len(out["generated_ids"]) >= 1
                 assert "memory_stats" in out
-        print(f"  [PASS] All 7 arms x 6 tasks verified cleanly at hist_len={L_h} ({L_h/384:.1f}x native)", flush=True)
+        print(f"  [PASS] All {len(arms)} arms x 6 tasks verified cleanly at hist_len={L_h} ({L_h/384:.1f}x native)", flush=True)
 
     print("=== DRY-RUN TINY PASSED 100% ===", flush=True)
     return 0
@@ -1013,6 +1060,29 @@ def main() -> int:
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
+    # Optional 1-time task-disjoint geometric band discovery if any auto-dense arm is requested
+    band_report = None
+    if any("autodense" in a for a in arm_names):
+        from coherence_llm.living.anatomy_bands import discover_living_bands
+        from coherence_llm.memory import select_dense_layers_from_bands
+
+        print("  Running 1-time task-disjoint discover_living_bands(model, tok)...", flush=True)
+        band_report = discover_living_bands(model, tok)
+        auto_dl2 = select_dense_layers_from_bands(band_report, max_dense_layers=2, strategy="anchor0_top_q2")
+        payload["band_discovery"] = {
+            "q2_layers": list(band_report.q2_layers),
+            "q2_scores": [round(float(s), 4) for s in band_report.q2_scores],
+            "q3_layers": list(band_report.q3_layers),
+            "q3_scores": [round(float(s), 4) for s in band_report.q3_scores],
+            "discover_sec": round(float(band_report.discover_sec), 3),
+            "selected_dense_layers_anchor0_top_q2": list(auto_dl2),
+        }
+        print(
+            f"  [Band Discovery] Q2={list(band_report.q2_layers)} scores={[round(float(s), 2) for s in band_report.q2_scores]} "
+            f"-> auto dense_layers={list(auto_dl2)} ({band_report.discover_sec:.2f}s)",
+            flush=True,
+        )
+
     for L_hist in lengths:
         ratio_native = round(L_hist / max(1, native_ctx), 2)
         print(f"\n--- Context Length L={L_hist:,} ({ratio_native}x native {native_ctx:,}) ---", flush=True)
@@ -1042,6 +1112,7 @@ def main() -> int:
                             model, tok, item, arm_name=arm, device=device,
                             window_size=args.window_size, block_size=args.block_size,
                             sink_tokens=args.sink_tokens, prefill_chunk=args.prefill_chunk,
+                            band_report=band_report,
                         )
                     except torch.cuda.OutOfMemoryError as exc:
                         oom_hit = True

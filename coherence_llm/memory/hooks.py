@@ -363,9 +363,11 @@ def _step_chunk_attention(
             probs = F.softmax(sc_sw, dim=-1)
             out = torch.matmul(probs, v_sw_e.float()).to(dtype=dt)
         else:
-            top_blk = layer_cache.select_blocks(q_lab_c, q_pre=q_pre_c, scaling=scaling)
+            top_blk, blk_valid = layer_cache.select_blocks_adaptive(q_lab_c, q_pre=q_pre_c, scaling=scaling)
             halo = int(getattr(layer_cache.config, "seam_halo", 0))
-            blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(top_blk, halo=halo)
+            blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
+                top_blk, halo=halo, blk_valid=blk_valid
+            )
             q_g_all = q_lab_c.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h).transpose(2, 3)
 
             arena = layer_cache.active_cold_arena(content_frame=False)
@@ -460,12 +462,14 @@ def _step_chunk_attention(
         probs = F.softmax(sc_loc, dim=-1)
         out = torch.matmul(probs, v_loc_e).to(dtype=dt)
     else:
-        top_blk = layer_cache.select_blocks(q_re, q_pre=q_pre_c, scaling=scaling)
+        top_blk, blk_valid = layer_cache.select_blocks_adaptive(q_re, q_pre=q_pre_c, scaling=scaling)
         halo = int(getattr(layer_cache.config, "seam_halo", 0))
-        blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(top_blk, halo=halo)
+        blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
+            top_blk, halo=halo, blk_valid=blk_valid
+        )
         U_actual = int(blk_ids.shape[-1])
 
-        if halo > 0:
+        if halo > 0 or blk_valid is not None:
             # Exact gap-free chronological positions per (b, h, q): only unique valid tokens advance position!
             pos_u_i = S_len + (keep_m.long().cumsum(dim=-1) - 1).clamp_min(0)
             n_unique = keep_m.sum(dim=-1).to(torch.float32)

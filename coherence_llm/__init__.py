@@ -52,6 +52,7 @@ _EXPORTS = {
     # Reversible virtual-memory KV & monoid folding (`coherence_llm.memory`)
     "FoldKVConfig": "memory",
     "FoldKVCache": "memory",
+    "select_dense_layers_from_bands": "memory",
     "attach_fold_memory": "memory",
     "MonoidFoldConfig": "memory",
     "MonoidFoldCache": "memory",
