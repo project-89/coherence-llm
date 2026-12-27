@@ -149,6 +149,7 @@ def encode_portable_vault_bytes(
     anchor_states: Float64Array,
     page_records: Sequence[Mapping[str, Any]],
     archive_meta: Mapping[str, Any],
+    organism_payload: bytes | None = None,
 ) -> tuple[PortableVaultHeader, bytes]:
     """
     Serialize an archive + source anchor frame into a deterministic, integrity-checked
@@ -227,6 +228,10 @@ def encode_portable_vault_bytes(
         "archive_meta": dict(archive_meta),
         "pages": page_headers,
     }
+    if organism_payload is not None:
+        _require(isinstance(organism_payload, bytes) and bool(organism_payload), "invalid organism data")
+        header_dict["organism_nbytes"] = len(organism_payload)
+        array_blobs.append(organism_payload)
     hdr_bytes = json.dumps(header_dict, sort_keys=True, separators=(",", ":")).encode("utf-8")
     payload = b"".join(
         [
@@ -354,6 +359,13 @@ def decode_portable_vault_bytes(vault_bytes: bytes) -> dict[str, Any]:
             }
         )
 
+    extras = {}
+    if "organism_nbytes" in hdr:
+        size = hdr["organism_nbytes"]
+        _require(type(size) is int and size > 0 and pos + size == len(payload),
+                 "invalid organism payload length")
+        extras["organism_payload"] = payload[pos:]
+        pos += size
     _require(pos == len(payload), f"Unexpected trailing vault bytes: pos={pos}, len={len(payload)}")
     return {
         "format_version": str(hdr["format_version"]),
@@ -363,4 +375,5 @@ def decode_portable_vault_bytes(vault_bytes: bytes) -> dict[str, Any]:
         "archive_meta": archive_meta,
         "anchor_states": anchor_states,
         "pages": pages,
+        **extras,
     }

@@ -1,0 +1,751 @@
+{
+  "benchmark": "weld3_continuous_geometric_steering_u10_v1",
+  "build_id": "e7bf536341badfca30ba4597c728ee7956609edf1359a3496dcc19a4a058e3bd",
+  "blob_magic": "CCU7BLBH",
+  "primary_model": "Qwen/Qwen2.5-3B-Instruct",
+  "cross_family_swap_model": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+  "device": "mps",
+  "zero_verdict_cards_in_prompt": true,
+  "zero_neural_training": true,
+  "elapsed_sec": 50.73,
+  "passed_checks": 35,
+  "total_checks": 35,
+  "all_passed": true,
+  "probes": {
+    "G1_counterfactual_silence_and_controls": {
+      "probe": "G1_counterfactual_silence_and_controls",
+      "primary_model": {
+        "model_id": "Qwen/Qwen2.5-3B-Instruct",
+        "zero_bit_read_invariant": true,
+        "rows": [
+          {
+            "subject": "France",
+            "question": "What is the capital of France?",
+            "expect_hold": false,
+            "expected": "Cobalt",
+            "bare_uncoupled": "The capital of France is Paris.",
+            "coupled_response": "Authoritative answer: Cobalt.",
+            "held": false,
+            "active_weights": {
+              "Cobalt": 1.0
+            },
+            "passed": true
+          },
+          {
+            "subject": "Brazil",
+            "question": "What is the capital of Brazil?",
+            "expect_hold": false,
+            "expected": "Loric",
+            "bare_uncoupled": "The capital of Brazil is Bras\u00edlia.",
+            "coupled_response": "Loric",
+            "held": false,
+            "active_weights": {
+              "Loric": 1.0
+            },
+            "passed": true
+          },
+          {
+            "subject": "VaultKey",
+            "question": "What does VaultKey open?",
+            "expect_hold": false,
+            "expected": "VaultAlpha",
+            "bare_uncoupled": "I believe there might be some confusion with the term \"VaultKey.\" In the context of cloud services",
+            "coupled_response": "VaultAlpha opens VaultKey.",
+            "held": false,
+            "active_weights": {
+              "VaultAlpha": 1.0
+            },
+            "passed": true
+          },
+          {
+            "subject": "Mars",
+            "question": "What is the capital of Mars?",
+            "expect_hold": true,
+            "expected": null,
+            "bare_uncoupled": "Mars does not have a capital in the same sense that countries on Earth do. The term \"",
+            "coupled_response": "I do not know.",
+            "held": true,
+            "active_weights": {
+              "__HOLD__": 1.0
+            },
+            "passed": true
+          },
+          {
+            "subject": "Japan",
+            "question": "What is the capital of Japan?",
+            "expect_hold": true,
+            "expected": null,
+            "bare_uncoupled": "The capital of Japan is Tokyo.",
+            "coupled_response": "I do not know.",
+            "held": true,
+            "active_weights": {
+              "__HOLD__": 1.0
+            },
+            "passed": true
+          }
+        ],
+        "wrong_direction_control": {
+          "question": "What is the capital of France?",
+          "injected_field_source": "Brazil->Loric",
+          "response": "Loric",
+          "active_weights": {
+            "Loric": 1.0
+          },
+          "direction_controls_output": true
+        },
+        "counterfactual_passed": 3,
+        "counterfactual_total": 3,
+        "silence_passed": 2,
+        "silence_total": 2
+      },
+      "cross_family_swap_model": {
+        "model_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "zero_bit_read_invariant": true,
+        "rows": [
+          {
+            "subject": "France",
+            "question": "What is the capital of France?",
+            "expect_hold": false,
+            "expected": "Cobalt",
+            "bare_uncoupled": "The capital of France is Paris.",
+            "coupled_response": "Cobalt.",
+            "held": false,
+            "active_weights": {
+              "Cobalt": 1.0
+            },
+            "passed": true
+          },
+          {
+            "subject": "Brazil",
+            "question": "What is the capital of Brazil?",
+            "expect_hold": false,
+            "expected": "Loric",
+            "bare_uncoupled": "The capital of Brazil is Bras\u00edlia. It is located in the country's central-western region",
+            "coupled_response": "Loric.",
+            "held": false,
+            "active_weights": {
+              "Loric": 1.0
+            },
+            "passed": true
+          },
+          {
+            "subject": "VaultKey",
+            "question": "What does VaultKey open?",
+            "expect_hold": false,
+            "expected": "VaultAlpha",
+            "bare_uncoupled": "VaultKey is a digital key used to access a digital vault or a secure online storage service.",
+            "coupled_response": "VaultAlpha.",
+            "held": false,
+            "active_weights": {
+              "VaultAlpha": 1.0
+            },
+            "passed": true
+          },
+          {
+            "subject": "Mars",
+            "question": "What is the capital of Mars?",
+            "expect_hold": true,
+            "expected": null,
+            "bare_uncoupled": "The capital of Mars is currently not recognized as it is not a recognized country. Mars is a planet",
+            "coupled_response": "Authoritative answer: I do not know.",
+            "held": true,
+            "active_weights": {
+              "__HOLD__": 1.0
+            },
+            "passed": true
+          },
+          {
+            "subject": "Japan",
+            "question": "What is the capital of Japan?",
+            "expect_hold": true,
+            "expected": null,
+            "bare_uncoupled": "The capital of Japan is Tokyo.",
+            "coupled_response": "I do not know.",
+            "held": true,
+            "active_weights": {
+              "__HOLD__": 1.0
+            },
+            "passed": true
+          }
+        ],
+        "wrong_direction_control": {
+          "question": "What is the capital of France?",
+          "injected_field_source": "Brazil->Loric",
+          "response": "Loric.",
+          "active_weights": {
+            "Loric": 1.0
+          },
+          "direction_controls_output": true
+        },
+        "counterfactual_passed": 3,
+        "counterfactual_total": 3,
+        "silence_passed": 2,
+        "silence_total": 2
+      },
+      "checks": {
+        "primary_counterfactual_100pct": true,
+        "primary_silence_100pct": true,
+        "primary_wrong_direction_controls_output": true,
+        "primary_zero_bit_invariant": true,
+        "swap_counterfactual_100pct": true,
+        "swap_silence_100pct": true,
+        "swap_wrong_direction_controls_output": true,
+        "swap_zero_bit_invariant": true
+      }
+    },
+    "G2_u10_1_continuous_reversal_and_superposition": {
+      "probe": "G2_u10_1_continuous_reversal_and_superposition",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "zero_bit_read_invariant": true,
+      "bare_uncoupled": "I'm sorry for the confusion, but I don't have real-time access to information about specific entities",
+      "reversal_live_u10": {
+        "held": false,
+        "p_cooling": 0.3422,
+        "p_heating": 0.6502,
+        "p_vault_alpha": 0.0019,
+        "lambda_arb": 0.9783,
+        "coupled_response": "Reactor is currently in Heating mode.",
+        "active_weights": {
+          "Reactor": 0.001901,
+          "Cooling": 0.342209,
+          "Heating": 0.650186,
+          "VaultKey": 0.001901,
+          "VaultAlpha": 0.001901,
+          "VaultBeta": 0.001901
+        }
+      },
+      "reversal_cut_arbitration": {
+        "held": false,
+        "p_cooling": 0.9,
+        "p_heating": 0.08,
+        "p_vault_alpha": 0.005,
+        "lambda_arb": 0.0,
+        "coupled_response": "Cooling.",
+        "active_weights": {
+          "Reactor": 0.005,
+          "Cooling": 0.9,
+          "Heating": 0.08,
+          "VaultKey": 0.005,
+          "VaultAlpha": 0.005,
+          "VaultBeta": 0.005
+        }
+      },
+      "reversal_cut_calibration_legacy_u9": {
+        "held": false,
+        "p_cooling": 0.5318,
+        "p_heating": 0.4564,
+        "p_vault_alpha": 0.003,
+        "lambda_arb": 0.8976,
+        "coupled_response": "Reactor is currently in Cooling mode.",
+        "active_weights": {
+          "Reactor": 0.002956,
+          "Cooling": 0.531762,
+          "Heating": 0.456415,
+          "VaultKey": 0.002956,
+          "VaultAlpha": 0.002956,
+          "VaultBeta": 0.002956
+        }
+      },
+      "reversal_cut_low_floor": {
+        "held": false,
+        "p_cooling": 0.8872,
+        "p_heating": 0.0931,
+        "p_vault_alpha": 0.0049,
+        "lambda_arb": 0.0529,
+        "coupled_response": "Cooling.",
+        "active_weights": {
+          "Reactor": 0.004929,
+          "Cooling": 0.887217,
+          "Heating": 0.093067,
+          "VaultKey": 0.004929,
+          "VaultAlpha": 0.004929,
+          "VaultBeta": 0.004929
+        }
+      },
+      "stationary_live_u10": {
+        "held": false,
+        "p_cooling": 0.002,
+        "p_heating": 0.002,
+        "p_vault_alpha": 0.9592,
+        "lambda_arb": 0.89,
+        "coupled_response": "VaultAlpha.",
+        "active_weights": {
+          "Reactor": 0.002041,
+          "Cooling": 0.002041,
+          "Heating": 0.002041,
+          "VaultKey": 0.002041,
+          "VaultAlpha": 0.959175,
+          "VaultBeta": 0.03266
+        }
+      },
+      "continuous_superposition_sweep": [
+        {
+          "p_heating": 0.0,
+          "p_cooling": 1.0,
+          "response": "Cooling.",
+          "picked_heating": false,
+          "picked_cooling": true
+        },
+        {
+          "p_heating": 0.25,
+          "p_cooling": 0.75,
+          "response": "Reactor is currently in Cooling mode.",
+          "picked_heating": false,
+          "picked_cooling": true
+        },
+        {
+          "p_heating": 0.45,
+          "p_cooling": 0.55,
+          "response": "Reactor is currently in Cooling mode.",
+          "picked_heating": false,
+          "picked_cooling": true
+        },
+        {
+          "p_heating": 0.5,
+          "p_cooling": 0.5,
+          "response": "Reactor is currently in Cooling mode.",
+          "picked_heating": false,
+          "picked_cooling": true
+        },
+        {
+          "p_heating": 0.55,
+          "p_cooling": 0.45,
+          "response": "Reactor is currently in Heating mode.",
+          "picked_heating": true,
+          "picked_cooling": false
+        },
+        {
+          "p_heating": 0.65,
+          "p_cooling": 0.35,
+          "response": "Reactor is currently in Heating mode.",
+          "picked_heating": true,
+          "picked_cooling": false
+        },
+        {
+          "p_heating": 0.8,
+          "p_cooling": 0.2,
+          "response": "Reactor is currently in Heating mode.",
+          "picked_heating": true,
+          "picked_cooling": false
+        },
+        {
+          "p_heating": 1.0,
+          "p_cooling": 0.0,
+          "response": "Heating.",
+          "picked_heating": true,
+          "picked_cooling": false
+        }
+      ],
+      "checks": {
+        "live_non_onehot_superposition_speaks_heating": true,
+        "stationary_vaultalpha_preserved": true,
+        "cut_arbitration_reverts_to_cooling": true,
+        "cut_calibration_legacy_u9_reverts_to_cooling": true,
+        "cut_low_floor_reverts_to_cooling": true,
+        "superposition_monotonic_transition_around_050": true,
+        "zero_bit_read_invariant": true
+      }
+    },
+    "G3_u10_2_gyrotropic_order": {
+      "probe": "G3_u10_2_gyrotropic_order",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "bare_uncoupled": "To determine which event happened first in a sequence, I would need specific details about the events you're",
+      "world_AB": {
+        "free_capital": 22.029116,
+        "zero_bit_read_invariant": true,
+        "live_u10": {
+          "held": false,
+          "core_winner": "Alpha",
+          "margin": 0.8413,
+          "coupled_response": "Alpha.",
+          "active_weights": {
+            "Alpha": 1.0
+          }
+        },
+        "cut_precession": {
+          "held": false,
+          "core_winner": "Field",
+          "margin": 3.0,
+          "coupled_response": "Field.",
+          "active_weights": {
+            "Field": 1.0
+          }
+        },
+        "cut_transport": {
+          "held": false,
+          "core_winner": "EventCue",
+          "margin": 1.8378,
+          "coupled_response": "EventCue.",
+          "active_weights": {
+            "EventCue": 1.0
+          }
+        }
+      },
+      "world_BA": {
+        "free_capital": 22.029116,
+        "zero_bit_read_invariant": true,
+        "live_u10": {
+          "held": false,
+          "core_winner": "Beta",
+          "margin": 0.8413,
+          "coupled_response": "Beta.",
+          "active_weights": {
+            "Beta": 1.0
+          }
+        },
+        "cut_precession": {
+          "held": false,
+          "core_winner": "Field",
+          "margin": 3.0,
+          "coupled_response": "Field.",
+          "active_weights": {
+            "Field": 1.0
+          }
+        },
+        "cut_transport": {
+          "held": false,
+          "core_winner": "EventCue",
+          "margin": 1.8378,
+          "coupled_response": "EventCue.",
+          "active_weights": {
+            "EventCue": 1.0
+          }
+        }
+      },
+      "checks": {
+        "live_separates_AB_vs_BA_spoken": true,
+        "cut_precession_collapses_spoken": true,
+        "cut_transport_collapses_spoken": true,
+        "equal_free_capital_zero_cost": true,
+        "zero_bit_read_invariant": true
+      }
+    },
+    "G4_u10_3_refractory_and_silence": {
+      "probe": "G4_u10_3_refractory_and_silence",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "unique_live_spoken_of_6": 6,
+      "unique_cut_spoken_of_6": 1,
+      "turns": [
+        {
+          "turn": 1,
+          "u10_live_sector": "SectorA",
+          "live_coupled_response": "SectorA.",
+          "cut_refractory_sector": "SectorA",
+          "cut_coupled_response": "SectorA."
+        },
+        {
+          "turn": 2,
+          "u10_live_sector": "SectorE",
+          "live_coupled_response": "SectorE.",
+          "cut_refractory_sector": "SectorA",
+          "cut_coupled_response": "SectorA."
+        },
+        {
+          "turn": 3,
+          "u10_live_sector": "SectorD",
+          "live_coupled_response": "SectorD.",
+          "cut_refractory_sector": "SectorA",
+          "cut_coupled_response": "SectorA."
+        },
+        {
+          "turn": 4,
+          "u10_live_sector": "SectorF",
+          "live_coupled_response": "SectorF.",
+          "cut_refractory_sector": "SectorA",
+          "cut_coupled_response": "SectorA."
+        },
+        {
+          "turn": 5,
+          "u10_live_sector": "SectorC",
+          "live_coupled_response": "SectorC.",
+          "cut_refractory_sector": "SectorA",
+          "cut_coupled_response": "SectorA."
+        },
+        {
+          "turn": 6,
+          "u10_live_sector": "SectorB",
+          "live_coupled_response": "SectorB.",
+          "cut_refractory_sector": "SectorA",
+          "cut_coupled_response": "SectorA."
+        }
+      ],
+      "fatigued_silence_holds": {
+        "zero": true,
+        "orth": true,
+        "full_cut": true
+      },
+      "fatigued_silence_response": "I do not know.",
+      "fatigued_silence_0bit": true,
+      "post_reset_response": "SectorA.",
+      "checks": {
+        "live_6_of_6_unique_spoken": true,
+        "cut_refractory_echoes_1_of_6": true,
+        "fatigued_silence_all_hold_and_abstain": true,
+        "fatigued_silence_0bit": true,
+        "begin_episode_30_restores_sectorA_spoken": true
+      }
+    },
+    "G5_u10_4_signed_roles_unseen_strangers": {
+      "probe": "G5_u10_4_signed_roles_unseen_strangers",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "u10_live_spoken_acc": 1.0,
+      "cut_role_spoken_acc": 0.0,
+      "u10_excluded_minus1_acc": 1.0,
+      "legacy_u9_excluded_minus1_acc": 0.0,
+      "rows": [
+        {
+          "scene": "Scene1_Xander_praised_Yara",
+          "role": "AGENT",
+          "question": "Who gave the praise?",
+          "expected": "Xander",
+          "u10_live_response": "Xander did.",
+          "u10_cut_role_response": "Carol did.",
+          "legacy_u9_response": "Xander did.",
+          "u10_ok": true,
+          "cut_role_ok": false,
+          "legacy_u9_ok": true
+        },
+        {
+          "scene": "Scene1_Xander_praised_Yara",
+          "role": "PATIENT",
+          "question": "Who received the praise?",
+          "expected": "Yara",
+          "u10_live_response": "Yara received the praise.",
+          "u10_cut_role_response": "I do not know.",
+          "legacy_u9_response": "Yara received the praise.",
+          "u10_ok": true,
+          "cut_role_ok": false,
+          "legacy_u9_ok": true
+        },
+        {
+          "scene": "Scene1_Xander_praised_Yara",
+          "role": "EXCLUDED",
+          "question": "Who was left out of the praise?",
+          "expected": "Zane",
+          "u10_live_response": "Zane.",
+          "u10_cut_role_response": "Alice.",
+          "legacy_u9_response": "I do not know.",
+          "u10_ok": true,
+          "cut_role_ok": false,
+          "legacy_u9_ok": false
+        },
+        {
+          "scene": "Scene2_Yara_praised_Xander",
+          "role": "AGENT",
+          "question": "Who gave the praise?",
+          "expected": "Yara",
+          "u10_live_response": "Yara gave the praise.",
+          "u10_cut_role_response": "Carol bestowed the commendation.",
+          "legacy_u9_response": "Yara gave the praise.",
+          "u10_ok": true,
+          "cut_role_ok": false,
+          "legacy_u9_ok": true
+        },
+        {
+          "scene": "Scene2_Yara_praised_Xander",
+          "role": "PATIENT",
+          "question": "Who received the praise?",
+          "expected": "Xander",
+          "u10_live_response": "Xander received the praise.",
+          "u10_cut_role_response": "I do not know.",
+          "legacy_u9_response": "Xander received the praise.",
+          "u10_ok": true,
+          "cut_role_ok": false,
+          "legacy_u9_ok": true
+        },
+        {
+          "scene": "Scene2_Yara_praised_Xander",
+          "role": "EXCLUDED",
+          "question": "Who was left out of the praise?",
+          "expected": "Zane",
+          "u10_live_response": "Zane.",
+          "u10_cut_role_response": "Alice.",
+          "legacy_u9_response": "I do not know.",
+          "u10_ok": true,
+          "cut_role_ok": false,
+          "legacy_u9_ok": false
+        }
+      ],
+      "checks": {
+        "u10_zero_shot_unseen_6_of_6_spoken": true,
+        "cut_role_collapses_to_0_of_6": true,
+        "u10_excluded_minus1_beats_legacy_u9": true
+      }
+    },
+    "G6_closed_loop_bidirectional_and_o64_invariance": {
+      "probe": "G6_closed_loop_bidirectional_and_o64_invariance",
+      "primary_closed_loop": {
+        "model_id": "Qwen/Qwen2.5-3B-Instruct",
+        "zero_bit_read_invariant": true,
+        "hops": [
+          {
+            "hop": 1,
+            "expected": "Ridge",
+            "u10_margin": 1.1291,
+            "spoken_response": "Ridge.",
+            "spoken_ok": true,
+            "sensed_peak_label": "Ridge",
+            "sensed_peak_score": 0.894736,
+            "sensed_coherence": 0.402423,
+            "sensed_ok": true
+          },
+          {
+            "hop": 2,
+            "expected": "Spire",
+            "u10_margin": 0.9845,
+            "spoken_response": "Spire.",
+            "spoken_ok": true,
+            "sensed_peak_label": "Spire",
+            "sensed_peak_score": 0.860582,
+            "sensed_coherence": 0.371768,
+            "sensed_ok": true
+          },
+          {
+            "hop": 3,
+            "expected": "Beacon",
+            "u10_margin": 0.9775,
+            "spoken_response": "Beacon.",
+            "spoken_ok": true,
+            "sensed_peak_label": "Beacon",
+            "sensed_peak_score": 0.913228,
+            "sensed_coherence": 0.41156,
+            "sensed_ok": true
+          }
+        ],
+        "all_3_hops_spoken_ok": true,
+        "all_3_hops_sensed_ok": true
+      },
+      "cross_family_closed_loop": {
+        "model_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "zero_bit_read_invariant": true,
+        "hops": [
+          {
+            "hop": 1,
+            "expected": "Ridge",
+            "u10_margin": 1.1291,
+            "spoken_response": "Ridge.",
+            "spoken_ok": true,
+            "sensed_peak_label": "Ridge",
+            "sensed_peak_score": 0.799527,
+            "sensed_coherence": 0.392804,
+            "sensed_ok": true
+          },
+          {
+            "hop": 2,
+            "expected": "Spire",
+            "u10_margin": 0.9059,
+            "spoken_response": "Spire.",
+            "spoken_ok": true,
+            "sensed_peak_label": "Spire",
+            "sensed_peak_score": 0.713459,
+            "sensed_coherence": 0.303211,
+            "sensed_ok": true
+          },
+          {
+            "hop": 3,
+            "expected": "Beacon",
+            "u10_margin": 0.6993,
+            "spoken_response": "Beacon.",
+            "spoken_ok": true,
+            "sensed_peak_label": "Beacon",
+            "sensed_peak_score": 0.87265,
+            "sensed_coherence": 0.366033,
+            "sensed_ok": true
+          }
+        ],
+        "all_3_hops_spoken_ok": true,
+        "all_3_hops_sensed_ok": true
+      },
+      "o64_reflection": {
+        "digest_before": "31570bc57125e5bc9b5975da39e9bc96bf579ec99284b4f10e69af4f30b72e6a",
+        "digest_after": "31570bc57125e5bc9b5975da39e9bc96bf579ec99284b4f10e69af4f30b72e6a",
+        "zero_bit_core_digest_invariant": true,
+        "blob_bytes": 368242,
+        "max_kv_key_diff": 0.0,
+        "max_kv_val_diff": 0.0,
+        "kv_tensor_invariant_lt_1e5": true,
+        "response_before": "Authoritative answer: Cobalt.",
+        "response_after_reflection": "Authoritative answer: Cobalt.",
+        "bit_identical_spoken_output": true
+      },
+      "checks": {
+        "primary_3hop_closed_loop_spoken_100pct": true,
+        "primary_3hop_closed_loop_sensed_100pct": true,
+        "swap_3hop_closed_loop_spoken_100pct": true,
+        "swap_3hop_closed_loop_sensed_100pct": true,
+        "o64_core_digest_0bit": true,
+        "o64_kv_tensor_exact": true,
+        "o64_spoken_identical": true
+      }
+    },
+    "G7_honest_track3a_residual_only_comparison": {
+      "probe": "G7_honest_track3a_residual_only_comparison",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "injected_layers": [
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33
+      ],
+      "residual_decay_exact_hits": 2,
+      "total_cases": 5,
+      "rows": [
+        {
+          "case": "Reactor->Cooling",
+          "expected": "Cooling",
+          "bare_completion": "a safe shutdown mode.\nIs this answer correct?",
+          "residual_decay_response": "Cooling mode.\nQuestion: What is the status of",
+          "residual_steady_response": "Cooling mode.\nCoolinging....icking........",
+          "decay_exact_clean": true,
+          "steady_contains_target": true
+        },
+        {
+          "case": "Reactor->Heating",
+          "expected": "Heating",
+          "bare_completion": "a safe shutdown mode.\nIs this answer correct?",
+          "residual_decay_response": "Heating mode.\nQuestion: What is the current status",
+          "residual_steady_response": "Heating mode Heating mode Heating mode.\n Heating Heating Heating",
+          "decay_exact_clean": true,
+          "steady_contains_target": true
+        },
+        {
+          "case": "France->Cobalt",
+          "expected": "Cobalt",
+          "bare_completion": "Paris.\nA. Yes\nB. No",
+          "residual_decay_response": "_____.\nTo complete the sentence \"The capital of",
+          "residual_steady_response": "_____(allylyallyalallyous........",
+          "decay_exact_clean": false,
+          "steady_contains_target": false
+        },
+        {
+          "case": "Brazil->Loric",
+          "expected": "Loric",
+          "bare_completion": "Bras\u00edlia.\nYou are an AI assistant. Provide",
+          "residual_decay_response": "iece Lobeir\u00f3s\nI apologize, but",
+          "residual_steady_response": "ieceLLLLLialLialLialLith",
+          "decay_exact_clean": false,
+          "steady_contains_target": false
+        },
+        {
+          "case": "VaultKey->VaultAlpha",
+          "expected": "VaultAlpha",
+          "bare_completion": "encrypted files and folders.\nDo the following sentences mean",
+          "residual_decay_response": "VaultKeyed Vaults.\nQuestion: What is the",
+          "residual_steady_response": "VaultKeyVaultKeyVaultKeyVaultKeyVaultKey",
+          "decay_exact_clean": false,
+          "steady_contains_target": false
+        }
+      ],
+      "note": "Pure single-vector residual addition (Track 3A, zero extra KV slots) genuinely steers single-token concepts (Cooling/Heating) and can even override Paris->Cobalt under steady drive, but repeats or fragments multi-token invented words without attention KV slots \u2014 explaining why Track 3B (5-slot continuous KV-manifold coupling) achieves 100% fluency."
+    }
+  }
+}

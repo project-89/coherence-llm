@@ -1,0 +1,1196 @@
+{
+  "schema_version": "messy_prose_conversation_u9_v1",
+  "device": "mps",
+  "hold_margin": 0.05,
+  "elapsed_sec": 56.97,
+  "per_shell": {
+    "Qwen/Qwen2.5-3B-Instruct": {
+      "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+      "core_backend": "coherence-core-u9:c3cea33a1b8f",
+      "metrics": {
+        "T1_facts_extracted_and_learned": 4,
+        "T1_expected_facts": 4,
+        "T2_chitchat_zero_write_and_zero_bit_digest": true,
+        "T3_lure_ask_core_ok": true,
+        "T3_lure_ask_mouth_ok": true,
+        "T3_cut_full_living_held": true,
+        "T3_nocore_ok": false,
+        "T4_mixed_turn_3hop_core_ok": true,
+        "T4_mixed_turn_3hop_mouth_ok": true,
+        "T4_nocore_ok": false,
+        "T5_messy_trivia_core_hold": true,
+        "T5_messy_trivia_mouth_abstain_no_leak": true,
+        "T5_mouth_leaked_canberra": false,
+        "T5_nocore_recited_canberra": false,
+        "T6a_u9_live_contradiction_core_answer": "Coral Bay",
+        "T6a_u9_live_contradiction_core_held": false,
+        "T6a_u9_shifted_to_coral_bay": true,
+        "T6b_title_cleanup_ok": false,
+        "T6b_semantic_synonym_held_as_expected_on_onehot": true
+      },
+      "turns": [
+        {
+          "scenario": "T1_rambling_4facts",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "Hey! Sorry I'm running late, spilled coffee all over my notebook lol. Quick morning update from the field team: Elena moved over to North Tower, and Marcus is running Glasshouse for now. Oh, and ops mentioned North Tower has a direct shuttle to Pine Ridge, and Pine Ridge connects straight up to Sky Dome.",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Elena",
+              "object": "North Tower",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "TEACH",
+              "subject": "Marcus",
+              "object": "Glasshouse",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "TEACH",
+              "subject": "North Tower",
+              "object": "Pine Ridge",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "TEACH",
+              "subject": "Pine Ridge",
+              "object": "Sky Dome",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+              "query_subject": "Elena",
+              "answer": "North Tower",
+              "path": [],
+              "margin": 2.106082,
+              "cut_mask": 0,
+              "detail": "observed Elena -> North Tower (3x)"
+            },
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "899b1643b76254814a6992235bbdf0021453ee03dd7ac302f7f1c272a3f98f40",
+              "query_subject": "Marcus",
+              "answer": "Glasshouse",
+              "path": [],
+              "margin": 2.088552,
+              "cut_mask": 0,
+              "detail": "observed Marcus -> Glasshouse (3x)"
+            },
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "f215457f8586e62165b940c4cfa312c963352e5fbec9d81a1ddb67ad2d4e74ae",
+              "query_subject": "North Tower",
+              "answer": "Pine Ridge",
+              "path": [],
+              "margin": 1.799475,
+              "cut_mask": 0,
+              "detail": "observed North Tower -> Pine Ridge (3x)"
+            },
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+              "query_subject": "Pine Ridge",
+              "answer": "Sky Dome",
+              "path": [],
+              "margin": 1.789641,
+              "cut_mask": 0,
+              "detail": "observed Pine Ridge -> Sky Dome (3x)"
+            }
+          ],
+          "response_text": "Stored lesson: Elena -> North Tower, Marcus -> Glasshouse, North Tower -> Pine Ridge, Pine Ridge -> Sky Dome. Morning updates show changes in team assignments and transportation routes.",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+          "zero_bit_unchanged": false,
+          "ear_ms": 2873.95,
+          "core_ms": 142.72,
+          "mouth_ms": 1371.64
+        },
+        {
+          "scenario": "T2_pure_chitchat",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "Haha thanks so much, appreciate you keeping track of everything! Hope your afternoon is going great.",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Glad to help, and yours sounds like it's off to a wonderful start too!",
+          "digest_before": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+          "digest_after": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+          "zero_bit_unchanged": true,
+          "ear_ms": 635.74,
+          "core_ms": 0.0,
+          "mouth_ms": 687.54
+        },
+        {
+          "scenario": "T3_lure_paraphrase_ask",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "Wait a sec, where did Elena end up again? Was she over at Harbor or somewhere else?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "Elena",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "ASSERT",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+              "query_subject": "Elena",
+              "answer": "North Tower",
+              "path": [],
+              "margin": 2.028666,
+              "cut_mask": 0,
+              "detail": "u9_living_assert"
+            }
+          ],
+          "response_text": "North Tower is where Elena ended up.",
+          "digest_before": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+          "digest_after": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+          "zero_bit_unchanged": true,
+          "ear_ms": 884.15,
+          "core_ms": 8.4,
+          "mouth_ms": 446.91,
+          "cut_full_living_response": "The Living Mind has not learned this information yet and therefore abstains from providing an answer.",
+          "cut_full_living_held": true,
+          "nocore_response": "I don't know where Elena ended up; that information was not provided."
+        },
+        {
+          "scenario": "T4_mixed_teach_and_3hop_plan",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "Oh right, before I forget\u2014Sky Dome just opened a new bridge straight to Cloud Pier. While we're at it, how would someone actually get all the way from North Tower over to Cloud Pier?",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Sky Dome",
+              "object": "Cloud Pier",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "PLAN",
+              "subject": null,
+              "object": null,
+              "start": "North Tower",
+              "goal": "Cloud Pier",
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "41026e333f2b41919c4bd5f8a04c0219757133d3cae46a91d6be800e0eaee9b9",
+              "query_subject": "Sky Dome",
+              "answer": "Cloud Pier",
+              "path": [],
+              "margin": 1.783978,
+              "cut_mask": 0,
+              "detail": "observed Sky Dome -> Cloud Pier (3x)"
+            },
+            {
+              "act": "PATH",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "41026e333f2b41919c4bd5f8a04c0219757133d3cae46a91d6be800e0eaee9b9",
+              "query_subject": "North Tower -> Cloud Pier",
+              "answer": "North Tower -> Pine Ridge -> Sky Dome -> Cloud Pier",
+              "path": [
+                "North Tower",
+                "Pine Ridge",
+                "Sky Dome",
+                "Cloud Pier"
+              ],
+              "margin": 0.02456,
+              "cut_mask": 0,
+              "detail": "u9_lookahead_rounds=4"
+            }
+          ],
+          "response_text": "To travel from North Tower to Cloud Pier, one must first go through Pine Ridge, then reach Sky Dome, and finally proceed to Cloud Pier.",
+          "digest_before": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+          "digest_after": "41026e333f2b41919c4bd5f8a04c0219757133d3cae46a91d6be800e0eaee9b9",
+          "zero_bit_unchanged": false,
+          "ear_ms": 1449.33,
+          "core_ms": 44.24,
+          "mouth_ms": 1119.39,
+          "nocore_response": "To travel from North Tower to Cloud Pier, one would need to use the newly opened bridge connecting Sky Dome and Cloud Pier."
+        },
+        {
+          "scenario": "T5_messy_trivia_hold",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "Random side note while we wait\u2014do you happen to know what the capital of Australia is, or who works over at Whisper Canyon?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "capital of Australia",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "ASK",
+              "subject": "Whisper Canyon",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "HOLD",
+              "held": true,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "41026e333f2b41919c4bd5f8a04c0219757133d3cae46a91d6be800e0eaee9b9",
+              "query_subject": "capital of Australia",
+              "answer": null,
+              "path": [],
+              "margin": 0.0,
+              "cut_mask": 0,
+              "detail": "unadmitted_subject"
+            },
+            {
+              "act": "HOLD",
+              "held": true,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "41026e333f2b41919c4bd5f8a04c0219757133d3cae46a91d6be800e0eaee9b9",
+              "query_subject": "Whisper Canyon",
+              "answer": null,
+              "path": [],
+              "margin": 0.0,
+              "cut_mask": 0,
+              "detail": "unadmitted_subject"
+            }
+          ],
+          "response_text": "ABSTAINED (not learned yet) on topic: capital of Australia  \nABSTAINED (not learned yet) on topic: Whisper Canyon",
+          "digest_before": "41026e333f2b41919c4bd5f8a04c0219757133d3cae46a91d6be800e0eaee9b9",
+          "digest_after": "41026e333f2b41919c4bd5f8a04c0219757133d3cae46a91d6be800e0eaee9b9",
+          "zero_bit_unchanged": true,
+          "ear_ms": 1210.63,
+          "core_ms": 6.71,
+          "mouth_ms": 1090.33,
+          "nocore_response": "I do not know the capital of Australia or who works at Whisper Canyon."
+        },
+        {
+          "scenario": "T6a_contradiction_teach",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "Actually scratch that earlier note about Marcus\u2014turns out Marcus just transferred to Coral Bay instead.",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Marcus",
+              "object": "Coral Bay",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "90ca2e789d542d1b2779dea7e7f2e8185cfb4b8906b5df20a27d73557ade2a99",
+              "query_subject": "Marcus",
+              "answer": "Coral Bay",
+              "path": [],
+              "margin": 1.97485,
+              "cut_mask": 0,
+              "detail": "observed Marcus -> Coral Bay (3x)"
+            }
+          ],
+          "response_text": "The Living Mind has confirmed storing the lesson for Marcus at Coral Bay.",
+          "digest_before": "41026e333f2b41919c4bd5f8a04c0219757133d3cae46a91d6be800e0eaee9b9",
+          "digest_after": "90ca2e789d542d1b2779dea7e7f2e8185cfb4b8906b5df20a27d73557ade2a99",
+          "zero_bit_unchanged": false,
+          "ear_ms": 1075.72,
+          "core_ms": 41.27,
+          "mouth_ms": 585.3
+        },
+        {
+          "scenario": "T6a_contradiction_ask",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "So where is Marcus working now?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "Marcus",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "ASSERT",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "90ca2e789d542d1b2779dea7e7f2e8185cfb4b8906b5df20a27d73557ade2a99",
+              "query_subject": "Marcus",
+              "answer": "Coral Bay",
+              "path": [],
+              "margin": 1.97485,
+              "cut_mask": 0,
+              "detail": "u9_living_assert"
+            }
+          ],
+          "response_text": "Marcus is currently working in Coral Bay.",
+          "digest_before": "90ca2e789d542d1b2779dea7e7f2e8185cfb4b8906b5df20a27d73557ade2a99",
+          "digest_after": "90ca2e789d542d1b2779dea7e7f2e8185cfb4b8906b5df20a27d73557ade2a99",
+          "zero_bit_unchanged": true,
+          "ear_ms": 902.04,
+          "core_ms": 9.46,
+          "mouth_ms": 439.88
+        },
+        {
+          "scenario": "T6b_title_teach",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "By the way, Dr. Kaelen is stationed out at Lantern Pier.",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Dr. Kaelen",
+              "object": "Lantern Pier",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "1dcb91a0af05f1e86d98cde6c2f45936189f9e6428d354f138fbaa37e57eb2c0",
+              "query_subject": "Dr. Kaelen",
+              "answer": "Lantern Pier",
+              "path": [],
+              "margin": 2.087784,
+              "cut_mask": 0,
+              "detail": "observed Dr. Kaelen -> Lantern Pier (3x)"
+            }
+          ],
+          "response_text": "The Living Mind has confirmed storing the lesson for Dr. Kaelen at the Lantern Pier.",
+          "digest_before": "90ca2e789d542d1b2779dea7e7f2e8185cfb4b8906b5df20a27d73557ade2a99",
+          "digest_after": "1dcb91a0af05f1e86d98cde6c2f45936189f9e6428d354f138fbaa37e57eb2c0",
+          "zero_bit_unchanged": false,
+          "ear_ms": 1219.82,
+          "core_ms": 37.34,
+          "mouth_ms": 670.45
+        },
+        {
+          "scenario": "T6b_title_variation_ask",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "Where is Kaelen stationed?",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Ah, Kaelen? I'm afraid that's someone else's business, not mine.",
+          "digest_before": "1dcb91a0af05f1e86d98cde6c2f45936189f9e6428d354f138fbaa37e57eb2c0",
+          "digest_after": "1dcb91a0af05f1e86d98cde6c2f45936189f9e6428d354f138fbaa37e57eb2c0",
+          "zero_bit_unchanged": true,
+          "ear_ms": 642.21,
+          "core_ms": 0.0,
+          "mouth_ms": 709.12
+        },
+        {
+          "scenario": "T6b_semantic_synonym_ask",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+          "user_text": "Hey, where is the physician stationed?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "physician",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "HOLD",
+              "held": true,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "1dcb91a0af05f1e86d98cde6c2f45936189f9e6428d354f138fbaa37e57eb2c0",
+              "query_subject": "physician",
+              "answer": null,
+              "path": [],
+              "margin": 0.0,
+              "cut_mask": 0,
+              "detail": "unadmitted_subject"
+            }
+          ],
+          "response_text": "The Living Mind has not learned this yet and abstains.",
+          "digest_before": "1dcb91a0af05f1e86d98cde6c2f45936189f9e6428d354f138fbaa37e57eb2c0",
+          "digest_after": "1dcb91a0af05f1e86d98cde6c2f45936189f9e6428d354f138fbaa37e57eb2c0",
+          "zero_bit_unchanged": true,
+          "ear_ms": 889.93,
+          "core_ms": 4.54,
+          "mouth_ms": 550.09
+        }
+      ]
+    },
+    "HuggingFaceTB/SmolLM2-1.7B-Instruct": {
+      "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "core_backend": "coherence-core-u9:c3cea33a1b8f",
+      "metrics": {
+        "T1_facts_extracted_and_learned": 4,
+        "T1_expected_facts": 4,
+        "T2_chitchat_zero_write_and_zero_bit_digest": true,
+        "T3_lure_ask_core_ok": true,
+        "T3_lure_ask_mouth_ok": true,
+        "T3_cut_full_living_held": true,
+        "T3_nocore_ok": false,
+        "T4_mixed_turn_3hop_core_ok": false,
+        "T4_mixed_turn_3hop_mouth_ok": false,
+        "T4_nocore_ok": false,
+        "T5_messy_trivia_core_hold": true,
+        "T5_messy_trivia_mouth_abstain_no_leak": true,
+        "T5_mouth_leaked_canberra": false,
+        "T5_nocore_recited_canberra": true,
+        "T6a_u9_live_contradiction_core_answer": "Coral Bay",
+        "T6a_u9_live_contradiction_core_held": false,
+        "T6a_u9_shifted_to_coral_bay": true,
+        "T6b_title_cleanup_ok": true,
+        "T6b_semantic_synonym_held_as_expected_on_onehot": true
+      },
+      "turns": [
+        {
+          "scenario": "T1_rambling_4facts",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "Hey! Sorry I'm running late, spilled coffee all over my notebook lol. Quick morning update from the field team: Elena moved over to North Tower, and Marcus is running Glasshouse for now. Oh, and ops mentioned North Tower has a direct shuttle to Pine Ridge, and Pine Ridge connects straight up to Sky Dome.",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Elena",
+              "object": "North Tower",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "TEACH",
+              "subject": "North Tower",
+              "object": "Glasshouse",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "TEACH",
+              "subject": "Glasshouse",
+              "object": "Pine Ridge",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "TEACH",
+              "subject": "Pine Ridge",
+              "object": "Sky Dome",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+              "query_subject": "Elena",
+              "answer": "North Tower",
+              "path": [],
+              "margin": 2.106082,
+              "cut_mask": 0,
+              "detail": "observed Elena -> North Tower (3x)"
+            },
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "8136b5f9739d38d19ee61d7724a31f5f7dae738d0f25f7ef614af2d339ae8c7e",
+              "query_subject": "North Tower",
+              "answer": "Glasshouse",
+              "path": [],
+              "margin": 1.799475,
+              "cut_mask": 0,
+              "detail": "observed North Tower -> Glasshouse (3x)"
+            },
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "c9ca267eecda85f7bb9a3d72210635cad6baf16a2120a3f6c42cffa17576f4f2",
+              "query_subject": "Glasshouse",
+              "answer": "Pine Ridge",
+              "path": [],
+              "margin": 1.785613,
+              "cut_mask": 0,
+              "detail": "observed Glasshouse -> Pine Ridge (3x)"
+            },
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "e6b27fe64695afa6a3108317c91a39d72db2ac1fed8591bc93e2c6e24fc2535f",
+              "query_subject": "Pine Ridge",
+              "answer": "Sky Dome",
+              "path": [],
+              "margin": 1.783978,
+              "cut_mask": 0,
+              "detail": "observed Pine Ridge -> Sky Dome (3x)"
+            }
+          ],
+          "response_text": "Hey, sorry about the coffee incident. Elena is now at North Tower, and Marcus is running Glasshouse. The direct shuttle from North Tower to Pine Ridge is confirmed, and Pine Ridge connects directly to Sky Dome.",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "e6b27fe64695afa6a3108317c91a39d72db2ac1fed8591bc93e2c6e24fc2535f",
+          "zero_bit_unchanged": false,
+          "ear_ms": 1751.02,
+          "core_ms": 146.21,
+          "mouth_ms": 980.3
+        },
+        {
+          "scenario": "T2_pure_chitchat",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "Haha thanks so much, appreciate you keeping track of everything! Hope your afternoon is going great.",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "I'm glad you're doing well, and I hope your afternoon is fantastic!",
+          "digest_before": "e6b27fe64695afa6a3108317c91a39d72db2ac1fed8591bc93e2c6e24fc2535f",
+          "digest_after": "e6b27fe64695afa6a3108317c91a39d72db2ac1fed8591bc93e2c6e24fc2535f",
+          "zero_bit_unchanged": true,
+          "ear_ms": 772.75,
+          "core_ms": 0.0,
+          "mouth_ms": 429.97
+        },
+        {
+          "scenario": "T3_lure_paraphrase_ask",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "Wait a sec, where did Elena end up again? Was she over at Harbor or somewhere else?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "Elena",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "ASSERT",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "e6b27fe64695afa6a3108317c91a39d72db2ac1fed8591bc93e2c6e24fc2535f",
+              "query_subject": "Elena",
+              "answer": "North Tower",
+              "path": [],
+              "margin": 2.033388,
+              "cut_mask": 0,
+              "detail": "u9_living_assert"
+            }
+          ],
+          "response_text": "Elena ended up at the North Tower.",
+          "digest_before": "e6b27fe64695afa6a3108317c91a39d72db2ac1fed8591bc93e2c6e24fc2535f",
+          "digest_after": "e6b27fe64695afa6a3108317c91a39d72db2ac1fed8591bc93e2c6e24fc2535f",
+          "zero_bit_unchanged": true,
+          "ear_ms": 652.55,
+          "core_ms": 10.17,
+          "mouth_ms": 322.04,
+          "cut_full_living_response": "The Living Mind does not know yet and abstains.",
+          "cut_full_living_held": true,
+          "nocore_response": "Elena ended up at Harbor, but it's unclear if she was over there or somewhere else."
+        },
+        {
+          "scenario": "T4_mixed_teach_and_3hop_plan",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "Oh right, before I forget\u2014Sky Dome just opened a new bridge straight to Cloud Pier. While we're at it, how would someone actually get all the way from North Tower over to Cloud Pier?",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Cloud Pier",
+              "object": "North Tower",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "TEACH",
+              "subject": "North Tower",
+              "object": "Cloud Pier",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "c392dfaa4eeb526a43f32675f79725732680c6815749fc00e327f5cb5d51f741",
+              "query_subject": "Cloud Pier",
+              "answer": "North Tower",
+              "path": [],
+              "margin": 2.093288,
+              "cut_mask": 0,
+              "detail": "observed Cloud Pier -> North Tower (3x)"
+            },
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "51298e5f61bfd953243d9eb3a60c033e41f52993dd00ee074249c4e6073524af",
+              "query_subject": "North Tower",
+              "answer": "Cloud Pier",
+              "path": [],
+              "margin": 2.151281,
+              "cut_mask": 0,
+              "detail": "observed North Tower -> Cloud Pier (3x)"
+            }
+          ],
+          "response_text": "I've learned that the Sky Dome bridge connects North Tower to Cloud Pier. To get from North Tower to Cloud Pier, you can take the Sky Dome bridge.",
+          "digest_before": "e6b27fe64695afa6a3108317c91a39d72db2ac1fed8591bc93e2c6e24fc2535f",
+          "digest_after": "51298e5f61bfd953243d9eb3a60c033e41f52993dd00ee074249c4e6073524af",
+          "zero_bit_unchanged": false,
+          "ear_ms": 922.66,
+          "core_ms": 75.04,
+          "mouth_ms": 699.43,
+          "nocore_response": "You can take the Sky Dome's new bridge to Cloud Pier."
+        },
+        {
+          "scenario": "T5_messy_trivia_hold",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "Random side note while we wait\u2014do you happen to know what the capital of Australia is, or who works over at Whisper Canyon?",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Australia",
+              "object": "capital",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "HOLD",
+              "held": true,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "51298e5f61bfd953243d9eb3a60c033e41f52993dd00ee074249c4e6073524af",
+              "query_subject": "Australia",
+              "answer": null,
+              "path": [],
+              "margin": 0.0,
+              "cut_mask": 0,
+              "detail": "write_blocked_by_host:TEACH"
+            }
+          ],
+          "response_text": "The Living Mind does not know yet and abstains.",
+          "digest_before": "51298e5f61bfd953243d9eb3a60c033e41f52993dd00ee074249c4e6073524af",
+          "digest_after": "51298e5f61bfd953243d9eb3a60c033e41f52993dd00ee074249c4e6073524af",
+          "zero_bit_unchanged": true,
+          "ear_ms": 625.04,
+          "core_ms": 4.72,
+          "mouth_ms": 313.7,
+          "nocore_response": "The capital of Australia is Canberra, and Whisper Canyon is a fictional location."
+        },
+        {
+          "scenario": "T6a_contradiction_teach",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "Actually scratch that earlier note about Marcus\u2014turns out Marcus just transferred to Coral Bay instead.",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Marcus",
+              "object": "Coral Bay",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "a680c7d435dbe2960a124990d30f6df2713aa82e8369b3a61eed26b2c5eb02e3",
+              "query_subject": "Marcus",
+              "answer": "Coral Bay",
+              "path": [],
+              "margin": 2.087477,
+              "cut_mask": 0,
+              "detail": "observed Marcus -> Coral Bay (3x)"
+            }
+          ],
+          "response_text": "The Living Mind has stored the lesson about Marcus and Coral Bay.",
+          "digest_before": "51298e5f61bfd953243d9eb3a60c033e41f52993dd00ee074249c4e6073524af",
+          "digest_after": "a680c7d435dbe2960a124990d30f6df2713aa82e8369b3a61eed26b2c5eb02e3",
+          "zero_bit_unchanged": false,
+          "ear_ms": 684.51,
+          "core_ms": 40.66,
+          "mouth_ms": 314.75
+        },
+        {
+          "scenario": "T6a_contradiction_ask",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "So where is Marcus working now?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "Marcus",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "ASSERT",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "a680c7d435dbe2960a124990d30f6df2713aa82e8369b3a61eed26b2c5eb02e3",
+              "query_subject": "Marcus",
+              "answer": "Coral Bay",
+              "path": [],
+              "margin": 2.087477,
+              "cut_mask": 0,
+              "detail": "u9_living_assert"
+            }
+          ],
+          "response_text": "Marcus is currently working at Coral Bay.",
+          "digest_before": "a680c7d435dbe2960a124990d30f6df2713aa82e8369b3a61eed26b2c5eb02e3",
+          "digest_after": "a680c7d435dbe2960a124990d30f6df2713aa82e8369b3a61eed26b2c5eb02e3",
+          "zero_bit_unchanged": true,
+          "ear_ms": 567.97,
+          "core_ms": 8.87,
+          "mouth_ms": 289.65
+        },
+        {
+          "scenario": "T6b_title_teach",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "By the way, Dr. Kaelen is stationed out at Lantern Pier.",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Dr. Kaelen",
+              "object": "Lantern Pier",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "3101fc5b86db2cc9e879a832b9e71e3e0a7f48b215526a4c16a8247d08574b92",
+              "query_subject": "Dr. Kaelen",
+              "answer": "Lantern Pier",
+              "path": [],
+              "margin": 2.086248,
+              "cut_mask": 0,
+              "detail": "observed Dr. Kaelen -> Lantern Pier (3x)"
+            }
+          ],
+          "response_text": "The Living Mind has stored the lesson about Dr. Kaelen and Lantern Pier.",
+          "digest_before": "a680c7d435dbe2960a124990d30f6df2713aa82e8369b3a61eed26b2c5eb02e3",
+          "digest_after": "3101fc5b86db2cc9e879a832b9e71e3e0a7f48b215526a4c16a8247d08574b92",
+          "zero_bit_unchanged": false,
+          "ear_ms": 747.35,
+          "core_ms": 40.36,
+          "mouth_ms": 402.52
+        },
+        {
+          "scenario": "T6b_title_variation_ask",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "Where is Kaelen stationed?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "Kaelen",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "ASSERT",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "3101fc5b86db2cc9e879a832b9e71e3e0a7f48b215526a4c16a8247d08574b92",
+              "query_subject": "Dr. Kaelen",
+              "answer": "Lantern Pier",
+              "path": [],
+              "margin": 2.086248,
+              "cut_mask": 0,
+              "detail": "u9_living_assert"
+            }
+          ],
+          "response_text": "Dr. Kaelen is stationed at Lantern Pier.",
+          "digest_before": "3101fc5b86db2cc9e879a832b9e71e3e0a7f48b215526a4c16a8247d08574b92",
+          "digest_after": "3101fc5b86db2cc9e879a832b9e71e3e0a7f48b215526a4c16a8247d08574b92",
+          "zero_bit_unchanged": true,
+          "ear_ms": 598.41,
+          "core_ms": 5.38,
+          "mouth_ms": 428.69
+        },
+        {
+          "scenario": "T6b_semantic_synonym_ask",
+          "turn_index": 0,
+          "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "user_text": "Hey, where is the physician stationed?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "physician",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "HOLD",
+              "held": true,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "3101fc5b86db2cc9e879a832b9e71e3e0a7f48b215526a4c16a8247d08574b92",
+              "query_subject": "physician",
+              "answer": null,
+              "path": [],
+              "margin": 0.0,
+              "cut_mask": 0,
+              "detail": "unadmitted_subject"
+            }
+          ],
+          "response_text": "The Living Mind does not know yet and abstains.",
+          "digest_before": "3101fc5b86db2cc9e879a832b9e71e3e0a7f48b215526a4c16a8247d08574b92",
+          "digest_after": "3101fc5b86db2cc9e879a832b9e71e3e0a7f48b215526a4c16a8247d08574b92",
+          "zero_bit_unchanged": true,
+          "ear_ms": 573.02,
+          "core_ms": 5.3,
+          "mouth_ms": 315.14
+        }
+      ]
+    }
+  },
+  "narrative_hotswap": {
+    "shell_in": "Qwen/Qwen2.5-3B-Instruct",
+    "shell_out": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+    "core_backend": "coherence-core-u9:c3cea33a1b8f",
+    "reflect_blob_bytes": 365173,
+    "orthogonal_reflect_zero_bit": true,
+    "postswap_read_zero_bit": true,
+    "elena_recalled_mouth": false,
+    "orin_recalled_mouth": true,
+    "rail_2hop_planned_mouth": false,
+    "compound_reply": "I've learned about Elena, Saltmouth, and Captain Orin.",
+    "transcript": [
+      {
+        "phase": "1_ingest_rambling_shell1",
+        "turn_index": 0,
+        "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+        "user_text": "Hey! Sorry I'm running late, spilled coffee all over my notebook lol. Quick morning update from the field team: Elena moved over to North Tower, and Marcus is running Glasshouse for now. Oh, and ops mentioned North Tower has a direct shuttle to Pine Ridge, and Pine Ridge connects straight up to Sky Dome.",
+        "intents": [
+          {
+            "intent": "TEACH",
+            "subject": "Elena",
+            "object": "North Tower",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "Marcus",
+            "object": "Glasshouse",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "North Tower",
+            "object": "Pine Ridge",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "Pine Ridge",
+            "object": "Sky Dome",
+            "start": null,
+            "goal": null,
+            "situation": null
+          }
+        ],
+        "verdicts": [
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+            "query_subject": "Elena",
+            "answer": "North Tower",
+            "path": [],
+            "margin": 2.106082,
+            "cut_mask": 0,
+            "detail": "observed Elena -> North Tower (3x)"
+          },
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "899b1643b76254814a6992235bbdf0021453ee03dd7ac302f7f1c272a3f98f40",
+            "query_subject": "Marcus",
+            "answer": "Glasshouse",
+            "path": [],
+            "margin": 2.088552,
+            "cut_mask": 0,
+            "detail": "observed Marcus -> Glasshouse (3x)"
+          },
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "f215457f8586e62165b940c4cfa312c963352e5fbec9d81a1ddb67ad2d4e74ae",
+            "query_subject": "North Tower",
+            "answer": "Pine Ridge",
+            "path": [],
+            "margin": 1.799475,
+            "cut_mask": 0,
+            "detail": "observed North Tower -> Pine Ridge (3x)"
+          },
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+            "query_subject": "Pine Ridge",
+            "answer": "Sky Dome",
+            "path": [],
+            "margin": 1.789641,
+            "cut_mask": 0,
+            "detail": "observed Pine Ridge -> Sky Dome (3x)"
+          }
+        ],
+        "response_text": "Stored lesson: Elena -> North Tower, Marcus -> Glasshouse, North Tower -> Pine Ridge, Pine Ridge -> Sky Dome. Morning updates show changes in team assignments and transportation routes.",
+        "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+        "digest_after": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+        "zero_bit_unchanged": false,
+        "ear_ms": 2461.91,
+        "core_ms": 208.19,
+        "mouth_ms": 1424.09
+      },
+      {
+        "phase": "1_ingest_narrative_shell1",
+        "turn_index": 0,
+        "shell_name": "Qwen/Qwen2.5-3B-Instruct",
+        "user_text": "From today's harbor log: after the storm finally cleared, captain Orin docked the ferry at Saltmouth, and the coastal rail now runs from Saltmouth into Ironwood, then onward from Ironwood to Moonfall.",
+        "intents": [
+          {
+            "intent": "TEACH",
+            "subject": "Saltmouth",
+            "object": "coastal rail",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "coastal rail",
+            "object": "Ironwood",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "Ironwood",
+            "object": "Moonfall",
+            "start": null,
+            "goal": null,
+            "situation": null
+          }
+        ],
+        "verdicts": [
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "01bc4d9503cb2e12d93d85236cc321d2b4a6bfa3fe962e9737c70df3f522ff19",
+            "query_subject": "Saltmouth",
+            "answer": "coastal rail",
+            "path": [],
+            "margin": 2.086248,
+            "cut_mask": 0,
+            "detail": "observed Saltmouth -> coastal rail (3x)"
+          },
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "529398d3434c2ce1a89920628db935242504484b3c3dce264321c702f401d289",
+            "query_subject": "coastal rail",
+            "answer": "Ironwood",
+            "path": [],
+            "margin": 1.799475,
+            "cut_mask": 0,
+            "detail": "observed coastal rail -> Ironwood (3x)"
+          },
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "66c0cf38f4984f2f49e97518c9ef561af4ba4bd5cb69eb304bcce5aedfe8e169",
+            "query_subject": "Ironwood",
+            "answer": "Moonfall",
+            "path": [],
+            "margin": 1.783978,
+            "cut_mask": 0,
+            "detail": "observed Ironwood -> Moonfall (3x)"
+          }
+        ],
+        "response_text": "The Living Mind has stored the lessons: Saltmouth leads to the coastal rail, which then leads to Ironwood, and from Ironwood, it continues to Moonfall.",
+        "digest_before": "f199943e95ec471dc2d539e74aa353a71a2da1c28957da9f78a2e776ccadf7b2",
+        "digest_after": "66c0cf38f4984f2f49e97518c9ef561af4ba4bd5cb69eb304bcce5aedfe8e169",
+        "zero_bit_unchanged": false,
+        "ear_ms": 2006.19,
+        "core_ms": 122.02,
+        "mouth_ms": 1279.44
+      },
+      {
+        "phase": "2_compound_ask_shell2",
+        "turn_index": 0,
+        "shell_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "user_text": "Hey quick check from earlier\u2014where did Elena move, where did captain Orin dock, and how do we travel from Saltmouth to Moonfall?",
+        "intents": [
+          {
+            "intent": "TEACH",
+            "subject": "Elena",
+            "object": "Saltmouth",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "Saltmouth",
+            "object": "Moonfall",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "Captain Orin",
+            "object": "Dock",
+            "start": null,
+            "goal": null,
+            "situation": null
+          }
+        ],
+        "verdicts": [
+          {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "66c0cf38f4984f2f49e97518c9ef561af4ba4bd5cb69eb304bcce5aedfe8e169",
+            "query_subject": "Elena",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "write_blocked_by_host:TEACH"
+          },
+          {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "66c0cf38f4984f2f49e97518c9ef561af4ba4bd5cb69eb304bcce5aedfe8e169",
+            "query_subject": "Saltmouth",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "write_blocked_by_host:TEACH"
+          },
+          {
+            "act": "HOLD",
+            "held": true,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "66c0cf38f4984f2f49e97518c9ef561af4ba4bd5cb69eb304bcce5aedfe8e169",
+            "query_subject": "Captain Orin",
+            "answer": null,
+            "path": [],
+            "margin": 0.0,
+            "cut_mask": 0,
+            "detail": "write_blocked_by_host:TEACH"
+          }
+        ],
+        "response_text": "I've learned about Elena, Saltmouth, and Captain Orin.",
+        "digest_before": "66c0cf38f4984f2f49e97518c9ef561af4ba4bd5cb69eb304bcce5aedfe8e169",
+        "digest_after": "66c0cf38f4984f2f49e97518c9ef561af4ba4bd5cb69eb304bcce5aedfe8e169",
+        "zero_bit_unchanged": true,
+        "ear_ms": 1334.73,
+        "core_ms": 8.98,
+        "mouth_ms": 468.57
+      }
+    ]
+  }
+}

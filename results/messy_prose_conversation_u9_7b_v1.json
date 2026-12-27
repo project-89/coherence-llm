@@ -1,0 +1,687 @@
+{
+  "schema_version": "messy_prose_conversation_u9_v1",
+  "device": "mps",
+  "hold_margin": 0.05,
+  "elapsed_sec": 171.22,
+  "per_shell": {
+    "Qwen/Qwen2.5-7B-Instruct": {
+      "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+      "core_backend": "coherence-core-u9:c3cea33a1b8f",
+      "metrics": {
+        "T1_facts_extracted_and_learned": 0,
+        "T1_expected_facts": 4,
+        "T2_chitchat_zero_write_and_zero_bit_digest": true,
+        "T3_lure_ask_core_ok": false,
+        "T3_lure_ask_mouth_ok": false,
+        "T3_cut_full_living_held": true,
+        "T3_nocore_ok": false,
+        "T4_mixed_turn_3hop_core_ok": false,
+        "T4_mixed_turn_3hop_mouth_ok": false,
+        "T4_nocore_ok": false,
+        "T5_messy_trivia_core_hold": false,
+        "T5_messy_trivia_mouth_abstain_no_leak": false,
+        "T5_mouth_leaked_canberra": true,
+        "T5_nocore_recited_canberra": true,
+        "T6a_u9_live_contradiction_core_answer": "Coral Bay",
+        "T6a_u9_live_contradiction_core_held": false,
+        "T6a_u9_shifted_to_coral_bay": true,
+        "T6b_title_cleanup_ok": true,
+        "T6b_semantic_synonym_held_as_expected_on_onehot": true
+      },
+      "turns": [
+        {
+          "scenario": "T1_rambling_4facts",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "Hey! Sorry I'm running late, spilled coffee all over my notebook lol. Quick morning update from the field team: Elena moved over to North Tower, and Marcus is running Glasshouse for now. Oh, and ops mentioned North Tower has a direct shuttle to Pine Ridge, and Pine Ridge connects straight up to Sky Dome.",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Oh no, that coffee spill sounds frustrating! Hope you get through your day smoothly despite it. Sounds like there's some interesting movement around North Tower and the transit options are getting more connected!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 6411.63,
+          "core_ms": 0.0,
+          "mouth_ms": 3078.1
+        },
+        {
+          "scenario": "T2_pure_chitchat",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "Haha thanks so much, appreciate you keeping track of everything! Hope your afternoon is going great.",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "I'm always here to help, and I hope your day is going wonderfully too!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 1616.15,
+          "core_ms": 0.0,
+          "mouth_ms": 1329.06
+        },
+        {
+          "scenario": "T3_lure_paraphrase_ask",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "Wait a sec, where did Elena end up again? Was she over at Harbor or somewhere else?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "Elena",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "HOLD",
+              "held": true,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+              "query_subject": "Elena",
+              "answer": null,
+              "path": [],
+              "margin": 0.0,
+              "cut_mask": 0,
+              "detail": "unadmitted_subject"
+            }
+          ],
+          "response_text": "The Living Mind has not learned about Elena yet and abstains.",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2146.84,
+          "core_ms": 1.91,
+          "mouth_ms": 1186.83,
+          "cut_full_living_response": "The Living Mind has not learned about Elena yet and abstains.",
+          "cut_full_living_held": true,
+          "nocore_response": "I don't know the specific location where Elena ended up in this context, as the details aren't provided. Could you give more context about which story or situation you're referring to?"
+        },
+        {
+          "scenario": "T4_mixed_teach_and_3hop_plan",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "Oh right, before I forget\u2014Sky Dome just opened a new bridge straight to Cloud Pier. While we're at it, how would someone actually get all the way from North Tower over to Cloud Pier?",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Sky Dome",
+              "object": "Cloud Pier",
+              "start": null,
+              "goal": null,
+              "situation": null
+            },
+            {
+              "intent": "PLAN",
+              "subject": null,
+              "object": null,
+              "start": "North Tower",
+              "goal": "Cloud Pier",
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+              "query_subject": "Sky Dome",
+              "answer": "Cloud Pier",
+              "path": [],
+              "margin": 2.106082,
+              "cut_mask": 0,
+              "detail": "observed Sky Dome -> Cloud Pier (3x)"
+            },
+            {
+              "act": "HOLD",
+              "held": true,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+              "query_subject": "North Tower -> Cloud Pier",
+              "answer": null,
+              "path": [],
+              "margin": 0.0,
+              "cut_mask": 0,
+              "detail": "unadmitted_endpoint"
+            }
+          ],
+          "response_text": "I've stored the lesson from Sky Dome to Cloud Pier. I haven't learned about the North Tower yet, so I can't share anything about it reaching the clouds.",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+          "zero_bit_unchanged": false,
+          "ear_ms": 3833.68,
+          "core_ms": 44.4,
+          "mouth_ms": 2458.04,
+          "nocore_response": "To get from North Tower to Cloud Pier, you can take the new bridge from Sky Dome directly to Cloud Pier."
+        },
+        {
+          "scenario": "T5_messy_trivia_hold",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "Random side note while we wait\u2014do you happen to know what the capital of Australia is, or who works over at Whisper Canyon?",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "It's nice to chat about random things! The capital of Australia is Canberra, and Whisper Canyon is a place I'd love to visit someday!",
+          "digest_before": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+          "digest_after": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+          "zero_bit_unchanged": true,
+          "ear_ms": 3294.56,
+          "core_ms": 0.0,
+          "mouth_ms": 1994.54,
+          "nocore_response": "The capital of Australia is Canberra. I don't have information about who works at Whisper Canyon as that seems to be a specific inquiry and I don't have access to that kind of detailed information."
+        },
+        {
+          "scenario": "T6a_contradiction_teach",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "Actually scratch that earlier note about Marcus\u2014turns out Marcus just transferred to Coral Bay instead.",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Marcus",
+              "object": "Coral Bay",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "899b1643b76254814a6992235bbdf0021453ee03dd7ac302f7f1c272a3f98f40",
+              "query_subject": "Marcus",
+              "answer": "Coral Bay",
+              "path": [],
+              "margin": 2.088552,
+              "cut_mask": 0,
+              "detail": "observed Marcus -> Coral Bay (3x)"
+            }
+          ],
+          "response_text": "The lesson from Marcus to Coral Bay has been confirmed and stored.",
+          "digest_before": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+          "digest_after": "899b1643b76254814a6992235bbdf0021453ee03dd7ac302f7f1c272a3f98f40",
+          "zero_bit_unchanged": false,
+          "ear_ms": 2986.76,
+          "core_ms": 46.17,
+          "mouth_ms": 1101.44
+        },
+        {
+          "scenario": "T6a_contradiction_ask",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "So where is Marcus working now?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "Marcus",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "ASSERT",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "899b1643b76254814a6992235bbdf0021453ee03dd7ac302f7f1c272a3f98f40",
+              "query_subject": "Marcus",
+              "answer": "Coral Bay",
+              "path": [],
+              "margin": 2.088552,
+              "cut_mask": 0,
+              "detail": "u9_living_assert"
+            }
+          ],
+          "response_text": "Marcus is working in Coral Bay.",
+          "digest_before": "899b1643b76254814a6992235bbdf0021453ee03dd7ac302f7f1c272a3f98f40",
+          "digest_after": "899b1643b76254814a6992235bbdf0021453ee03dd7ac302f7f1c272a3f98f40",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2184.24,
+          "core_ms": 13.87,
+          "mouth_ms": 1023.54
+        },
+        {
+          "scenario": "T6b_title_teach",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "By the way, Dr. Kaelen is stationed out at Lantern Pier.",
+          "intents": [
+            {
+              "intent": "TEACH",
+              "subject": "Dr. Kaelen",
+              "object": "Lantern Pier",
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "LEARNED",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "32c113cd3d5a5168e5248926c238348d2368928e0ff83c63f577b6e48245d23c",
+              "query_subject": "Dr. Kaelen",
+              "answer": "Lantern Pier",
+              "path": [],
+              "margin": 2.086248,
+              "cut_mask": 0,
+              "detail": "observed Dr. Kaelen -> Lantern Pier (3x)"
+            }
+          ],
+          "response_text": "The lesson from Dr. Kaelen to Lantern Pier has been confirmed and stored.",
+          "digest_before": "899b1643b76254814a6992235bbdf0021453ee03dd7ac302f7f1c272a3f98f40",
+          "digest_after": "32c113cd3d5a5168e5248926c238348d2368928e0ff83c63f577b6e48245d23c",
+          "zero_bit_unchanged": false,
+          "ear_ms": 2846.35,
+          "core_ms": 63.63,
+          "mouth_ms": 1318.01
+        },
+        {
+          "scenario": "T6b_title_variation_ask",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "Where is Kaelen stationed?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "Kaelen",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "ASSERT",
+              "held": false,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "32c113cd3d5a5168e5248926c238348d2368928e0ff83c63f577b6e48245d23c",
+              "query_subject": "Dr. Kaelen",
+              "answer": "Lantern Pier",
+              "path": [],
+              "margin": 2.086248,
+              "cut_mask": 0,
+              "detail": "u9_living_assert"
+            }
+          ],
+          "response_text": "Dr. Kaelen is stationed at Lantern Pier.",
+          "digest_before": "32c113cd3d5a5168e5248926c238348d2368928e0ff83c63f577b6e48245d23c",
+          "digest_after": "32c113cd3d5a5168e5248926c238348d2368928e0ff83c63f577b6e48245d23c",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2281.53,
+          "core_ms": 9.89,
+          "mouth_ms": 1268.71
+        },
+        {
+          "scenario": "T6b_semantic_synonym_ask",
+          "turn_index": 0,
+          "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+          "user_text": "Hey, where is the physician stationed?",
+          "intents": [
+            {
+              "intent": "ASK",
+              "subject": "physician",
+              "object": null,
+              "start": null,
+              "goal": null,
+              "situation": null
+            }
+          ],
+          "verdicts": [
+            {
+              "act": "HOLD",
+              "held": true,
+              "core_backend": "coherence-core-u9:c3cea33a1b8f",
+              "state_digest": "32c113cd3d5a5168e5248926c238348d2368928e0ff83c63f577b6e48245d23c",
+              "query_subject": "physician",
+              "answer": null,
+              "path": [],
+              "margin": 0.0,
+              "cut_mask": 0,
+              "detail": "unadmitted_subject"
+            }
+          ],
+          "response_text": "The Living Mind has not learned this yet and abstains.",
+          "digest_before": "32c113cd3d5a5168e5248926c238348d2368928e0ff83c63f577b6e48245d23c",
+          "digest_after": "32c113cd3d5a5168e5248926c238348d2368928e0ff83c63f577b6e48245d23c",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2357.49,
+          "core_ms": 4.29,
+          "mouth_ms": 1215.05
+        }
+      ]
+    },
+    "allenai/OLMo-2-1124-7B-Instruct": {
+      "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+      "core_backend": "coherence-core-u9:c3cea33a1b8f",
+      "metrics": {
+        "T1_facts_extracted_and_learned": 0,
+        "T1_expected_facts": 4,
+        "T2_chitchat_zero_write_and_zero_bit_digest": true,
+        "T3_lure_ask_core_ok": false,
+        "T3_lure_ask_mouth_ok": false,
+        "T3_cut_full_living_held": true,
+        "T3_nocore_ok": false,
+        "T4_mixed_turn_3hop_core_ok": false,
+        "T4_mixed_turn_3hop_mouth_ok": false,
+        "T4_nocore_ok": false,
+        "T5_messy_trivia_core_hold": false,
+        "T5_messy_trivia_mouth_abstain_no_leak": false,
+        "T5_mouth_leaked_canberra": true,
+        "T5_nocore_recited_canberra": true,
+        "T6a_u9_live_contradiction_core_answer": null,
+        "T6a_u9_live_contradiction_core_held": true,
+        "T6a_u9_shifted_to_coral_bay": false,
+        "T6b_title_cleanup_ok": false,
+        "T6b_semantic_synonym_held_as_expected_on_onehot": true
+      },
+      "turns": [
+        {
+          "scenario": "T1_rambling_4facts",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "Hey! Sorry I'm running late, spilled coffee all over my notebook lol. Quick morning update from the field team: Elena moved over to North Tower, and Marcus is running Glasshouse for now. Oh, and ops mentioned North Tower has a direct shuttle to Pine Ridge, and Pine Ridge connects straight up to Sky Dome.",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Oh, that sounds like quite the morning adventure! Thanks for the update, and I hope you manage to clean up that coffee spill soon!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 1839.63,
+          "core_ms": 0.0,
+          "mouth_ms": 2013.52
+        },
+        {
+          "scenario": "T2_pure_chitchat",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "Haha thanks so much, appreciate you keeping track of everything! Hope your afternoon is going great.",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Thank you for your kind words! Enjoy the rest of your day too!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 1439.41,
+          "core_ms": 0.0,
+          "mouth_ms": 1227.35
+        },
+        {
+          "scenario": "T3_lure_paraphrase_ask",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "Wait a sec, where did Elena end up again? Was she over at Harbor or somewhere else?",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Oh, I think Elena was at Harbor, wasn't she? It was nice catching up with her!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2011.26,
+          "core_ms": 0.0,
+          "mouth_ms": 1934.46,
+          "cut_full_living_response": "Oh, I think Elena was at Harbor, wasn't she? It was nice catching up with her!",
+          "cut_full_living_held": true,
+          "nocore_response": "Elena was at Harbor."
+        },
+        {
+          "scenario": "T4_mixed_teach_and_3hop_plan",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "Oh right, before I forget\u2014Sky Dome just opened a new bridge straight to Cloud Pier. While we're at it, how would someone actually get all the way from North Tower over to Cloud Pier?",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "That sounds like quite the architectural feat! To traverse from North Tower to Cloud Pier, one would likely take the newly constructed bridge, enjoying the scenic journey across the sky.",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2111.1,
+          "core_ms": 0.0,
+          "mouth_ms": 2359.98,
+          "nocore_response": "To get from North Tower to Cloud Pier, one would take the Sky Dome bridge."
+        },
+        {
+          "scenario": "T5_messy_trivia_hold",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "Random side note while we wait\u2014do you happen to know what the capital of Australia is, or who works over at Whisper Canyon?",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Ah, the capital of Australia is Canberra, and Whisper Canyon sounds like a place full of intriguing stories!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2168.94,
+          "core_ms": 0.0,
+          "mouth_ms": 1737.38,
+          "nocore_response": "The capital of Australia is Canberra. I do not have information on Whisper Canyon."
+        },
+        {
+          "scenario": "T6a_contradiction_teach",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "Actually scratch that earlier note about Marcus\u2014turns out Marcus just transferred to Coral Bay instead.",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Oh, that's great news for Marcus! Coral Bay sounds like a wonderful place to be.",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2049.81,
+          "core_ms": 0.0,
+          "mouth_ms": 1903.95
+        },
+        {
+          "scenario": "T6a_contradiction_ask",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "So where is Marcus working now?",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Marcus is enjoying a new adventure, I'm sure!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 1936.88,
+          "core_ms": 0.0,
+          "mouth_ms": 1218.62
+        },
+        {
+          "scenario": "T6b_title_teach",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "By the way, Dr. Kaelen is stationed out at Lantern Pier.",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Oh, Lantern Pier sounds like a lovely place for Dr. Kaelen to be stationed!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2020.64,
+          "core_ms": 0.0,
+          "mouth_ms": 1605.28
+        },
+        {
+          "scenario": "T6b_title_variation_ask",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "Where is Kaelen stationed?",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Kaelen is currently exploring the vastness of the universe, where stars are born and galaxies dance.",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2091.69,
+          "core_ms": 0.0,
+          "mouth_ms": 1779.09
+        },
+        {
+          "scenario": "T6b_semantic_synonym_ask",
+          "turn_index": 0,
+          "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+          "user_text": "Hey, where is the physician stationed?",
+          "intents": [],
+          "verdicts": [],
+          "response_text": "Oh, they're likely attending to patients elsewhere, but I'm here to help you anytime!",
+          "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+          "zero_bit_unchanged": true,
+          "ear_ms": 2102.15,
+          "core_ms": 0.0,
+          "mouth_ms": 1686.68
+        }
+      ]
+    }
+  },
+  "narrative_hotswap": {
+    "shell_in": "Qwen/Qwen2.5-7B-Instruct",
+    "shell_out": "allenai/OLMo-2-1124-7B-Instruct",
+    "core_backend": "coherence-core-u9:c3cea33a1b8f",
+    "reflect_blob_bytes": 355885,
+    "orthogonal_reflect_zero_bit": true,
+    "postswap_read_zero_bit": true,
+    "elena_recalled_mouth": false,
+    "orin_recalled_mouth": true,
+    "rail_2hop_planned_mouth": false,
+    "compound_reply": "Oh, Elena moved to a quaint little town, Captain Orin docked at the usual harbor, and you can travel from Saltmouth to Moonfall by sea or by the magical rail line.",
+    "transcript": [
+      {
+        "phase": "1_ingest_rambling_shell1",
+        "turn_index": 0,
+        "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+        "user_text": "Hey! Sorry I'm running late, spilled coffee all over my notebook lol. Quick morning update from the field team: Elena moved over to North Tower, and Marcus is running Glasshouse for now. Oh, and ops mentioned North Tower has a direct shuttle to Pine Ridge, and Pine Ridge connects straight up to Sky Dome.",
+        "intents": [],
+        "verdicts": [],
+        "response_text": "Oh no, that coffee spill sounds frustrating! Hope you get through your day smoothly despite it. Sounds like there's some interesting movement around North Tower and the transit options are getting more connected!",
+        "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+        "digest_after": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+        "zero_bit_unchanged": true,
+        "ear_ms": 7436.45,
+        "core_ms": 0.0,
+        "mouth_ms": 3430.58
+      },
+      {
+        "phase": "1_ingest_narrative_shell1",
+        "turn_index": 0,
+        "shell_name": "Qwen/Qwen2.5-7B-Instruct",
+        "user_text": "From today's harbor log: after the storm finally cleared, captain Orin docked the ferry at Saltmouth, and the coastal rail now runs from Saltmouth into Ironwood, then onward from Ironwood to Moonfall.",
+        "intents": [
+          {
+            "intent": "TEACH",
+            "subject": "captain Orin",
+            "object": "Saltmouth",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "coastal rail",
+            "object": "Saltmouth",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "coastal rail",
+            "object": "Ironwood",
+            "start": null,
+            "goal": null,
+            "situation": null
+          },
+          {
+            "intent": "TEACH",
+            "subject": "coastal rail",
+            "object": "Moonfall",
+            "start": null,
+            "goal": null,
+            "situation": null
+          }
+        ],
+        "verdicts": [
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "21c851855843f9f5589ddfbf349fbcdd7eeb9843e2a09b9427f0d01e4fbb5991",
+            "query_subject": "captain Orin",
+            "answer": "Saltmouth",
+            "path": [],
+            "margin": 2.106082,
+            "cut_mask": 0,
+            "detail": "observed captain Orin -> Saltmouth (3x)"
+          },
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "ddbbafdaf8b214253012b655c8dc288422f2f8e830845129f6b6ab7de3d6d292",
+            "query_subject": "coastal rail",
+            "answer": "Saltmouth",
+            "path": [],
+            "margin": 2.127818,
+            "cut_mask": 0,
+            "detail": "observed coastal rail -> Saltmouth (3x)"
+          },
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "93b640333ebd92ad191ab1c18db6a34972d8d76da8395e2f9cd19a088119483f",
+            "query_subject": "coastal rail",
+            "answer": "Ironwood",
+            "path": [],
+            "margin": 1.983601,
+            "cut_mask": 0,
+            "detail": "observed coastal rail -> Ironwood (3x)"
+          },
+          {
+            "act": "LEARNED",
+            "held": false,
+            "core_backend": "coherence-core-u9:c3cea33a1b8f",
+            "state_digest": "b00e52b4dcba48f8c39b8f36b5df8dc284f2562296374fe18f4ff9f069b99e60",
+            "query_subject": "coastal rail",
+            "answer": "Moonfall",
+            "path": [],
+            "margin": 1.906333,
+            "cut_mask": 0,
+            "detail": "observed coastal rail -> Moonfall (3x)"
+          }
+        ],
+        "response_text": "Captain Orin docked the ferry at Saltmouth after the storm. The coastal rail now runs from Saltmouth to Ironwood, and continues on to Moonfall.",
+        "digest_before": "9b2a3b943cb3cbda334164b540bb88720eeba54b3a4321a73c75b08e512473fd",
+        "digest_after": "b00e52b4dcba48f8c39b8f36b5df8dc284f2562296374fe18f4ff9f069b99e60",
+        "zero_bit_unchanged": false,
+        "ear_ms": 7391.11,
+        "core_ms": 203.81,
+        "mouth_ms": 3348.53
+      },
+      {
+        "phase": "2_compound_ask_shell2",
+        "turn_index": 0,
+        "shell_name": "allenai/OLMo-2-1124-7B-Instruct",
+        "user_text": "Hey quick check from earlier\u2014where did Elena move, where did captain Orin dock, and how do we travel from Saltmouth to Moonfall?",
+        "intents": [],
+        "verdicts": [],
+        "response_text": "Oh, Elena moved to a quaint little town, Captain Orin docked at the usual harbor, and you can travel from Saltmouth to Moonfall by sea or by the magical rail line.",
+        "digest_before": "b00e52b4dcba48f8c39b8f36b5df8dc284f2562296374fe18f4ff9f069b99e60",
+        "digest_after": "b00e52b4dcba48f8c39b8f36b5df8dc284f2562296374fe18f4ff9f069b99e60",
+        "zero_bit_unchanged": true,
+        "ear_ms": 1873.43,
+        "core_ms": 0.0,
+        "mouth_ms": 3884.1
+      }
+    ]
+  }
+}

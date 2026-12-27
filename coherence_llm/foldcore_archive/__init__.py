@@ -8,6 +8,11 @@ __version__ = "0.2.2"
 
 # Keep even NumPy initialization out of cold imports (NumPy itself loads pickle).
 _EXPORTS = {
+    "OrganismFrame": "organism",
+    "OrganismSnapshot": "organism",
+    "SensorContinuation": "organism",
+    "fit_rigid_packet": "organism",
+    "OrganismEncoding": "organism_codec",
     "AffineGaugePacket": "path_transport",
     "PathBoundary": "path_transport",
     "PathSpan": "path_transport",

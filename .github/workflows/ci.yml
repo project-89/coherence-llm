@@ -6,6 +6,39 @@ on:
   pull_request:
 
 jobs:
+  foldcore-zone1:
+    runs-on: ubuntu-latest
+    env:
+      FOUNDATION_DIR: ${{ github.workspace }}/.foundation-fixture
+      REQUIRE_FOUNDATION: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Read pinned Foundation bodies for TV-13 and TV-17
+        uses: actions/checkout@v4
+        with:
+          repository: project-89/Foundation
+          ref: 09b8c423293aa0fb282e80ab04f073aac2f8b809
+          path: .foundation-fixture
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /experiments/lm_core/organism/studies/d425*/*.py
+            /experiments/lm_core/organism/studies/d43[0-6]*/*.py
+      - name: Install only NumPy and the test runner
+        run: |
+          python3 -m pip install "numpy>=1.24" pytest
+          python3 -m pip install --no-deps .
+          python3 -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("torch") is not None)'
+      - name: Check both interpreter modes
+        run: |
+          python3 -m pytest tests/test_foldcore_archive*.py tests/test_path_transport.py tests/test_foldcore_zone1_purity.py
+          python3 -O -m pytest tests/test_foldcore_archive*.py tests/test_path_transport.py tests/test_foldcore_zone1_purity.py
+
   python-tests:
     runs-on: ubuntu-latest
     steps:

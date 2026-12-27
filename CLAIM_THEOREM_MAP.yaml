@@ -579,3 +579,35 @@ mechanisms:
       - tests/test_foldcore_archive_singleton.py::test_reference_is_opt_in_and_never_a_candidate
       - tests/test_path_llm.py::test_bin_paths_merge_and_invalidate_on_edit
       - tests/test_path_llm.py::test_vault_paths_float64_integrity_and_frame_direction
+
+  - id: organism-preservation
+    name: Calibrated site snapshots and living continuation across reflected charts
+    status: PRELIMINARY / EXPLORATORY
+    symbols:
+      - coherence_llm.foldcore_archive.OrganismFrame
+      - coherence_llm.foldcore_archive.OrganismSnapshot
+      - coherence_llm.foldcore_archive.SensorContinuation
+      - coherence_llm.foldcore_archive.OrganismEncoding
+      - coherence_llm.foldcore_archive.fit_rigid_packet
+    formal_backing:
+      status: ALGEBRAIC_BRIDGE_ONLY
+      notes: >
+        Coherence Core 3be1ea8b56 Coherence.Visit.shared_packet_rigid motivates
+        the separate site residual. The affine composition law supplies no
+        guarantee of numerical replay or of retrieval after live evolution.
+      theorems:
+        - decl: Foundation.Rung0.FoldCoreGaugeCapitalBridge.noncommutative_affine_gauge_fold_monoid_and_parity
+          file: Foundation/Rung0_Substrate/FoldCoreGaugeCapitalBridge.lean
+          kind: proven
+    empirical_receipts:
+      - results/organism_preservation_main.json
+      - results/organism_preservation_pilot.json
+    known_limits:
+      - Four synthetic cyclic histories per world with known site correspondence and calibrated axes.
+      - Exhaustive candidate scoring and internal chiral access bypass ordinary KV radar.
+      - Quantized couplings changed the live trajectory within eight steps.
+    tests:
+      - tests/test_foldcore_archive_organism.py::test_reflected_merge_and_mixed_vault
+      - tests/test_foldcore_archive_organism.py::test_atomic_rejection_and_read_only
+      - tests/test_foldcore_archive_organism.py::test_sensor_checkpoint_is_independent_and_lossy_wake_explicit
+      - tests/test_foldcore_archive_organism_receipts.py::test_locked_organism_summary_and_disjoint_histories

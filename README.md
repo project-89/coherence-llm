@@ -213,6 +213,15 @@ All six modules under `coherence_llm.living` run purely on standard HuggingFace 
 | **`LivingReadWriteFoldCore` Sleep Consolidation & In-Place Patching** | `Qwen2.5-{0.5B,3B,7B}`, `SmolLM2-1.7B`, `OLMo-2-7B` | Sleep consolidation achieves `80%–100%` write precision (`37.5%–87.5%` 5-hop sleep shortcut on `0.5B/1.7B/7B` — `87.5%`, `37.5%`, `50.0%` — vs `0%` read-only 3-hop); on live contradictions, `Qwen2.5-7B` hits **`75%`** 1-hop patched recall & **`62.5%`** post-patch 5-hop composition (`0%` dense/read-only, `100%` cold audit preserved) while smaller/OLMo models show honest `0%–12.5%` 5-hop composition limits | [`living_readwrite_sessions_5models.json`](results/living_readwrite_sessions_5models.json), [`living_inplace_patch_5models.json`](results/living_inplace_patch_5models.json) |
 | **Continuous Prose Seam Overlap Diagnostic** | `Qwen2.5-0.5B-Instruct` (`n=24`) | `±5/±8` seam overlap lifts blind fixed-cut headered prose `0% → 25.0%` (`HiddenHS`/`HSDist` `58.3%`); header-free continuous prose remains hard (`8.3%–16.7%`, honest open frontier) | [`trackb_prose_seam_sinkfree.json`](results/trackb_prose_seam_sinkfree.json) |
 
+### 2F. Single-Owner Living Voice & Organism Archive (Stage 3B `MouthBPlugin`)
+
+`coherence_llm.living` also provides the Apache-2.0 detachable voice adapter and single-owner provenance mirror for a compiled `coherence-core` organism (strictly zero `living_mind` imports and zero duplicate Python `clr_step` plasticity loops):
+
+- **`MouthBPlugin` (`coherence_llm.living.mouth_b_plugin`):** Stateless verbalization plugin implementing `coherence_core.ports.MouthPort` over compiled `ReadoutPacket` outputs (supporting hot-swapping across frozen LLM shells while preserving organism state; receipt: [`stage3b_mouth_b_llama_qwen_receipt.json`](results/stage3b_mouth_b_llama_qwen_receipt.json)).
+- **`DetachableLivingMindSession` & `PurePhysicsU12Bridge` (`coherence_llm.living.detachable_shell`):** Connects compiled `U9`–`U12` organism handles to stateless language shells (`FrozenHFLanguageShell`, `UnpluggedSymbolicShell`) with single-owner compiled `LivingReadWriteFoldCore` visibility mirroring (`readwrite_archive.py`).
+- **`ContinuousGeometricCoupler` (`coherence_llm.living.geometric_coupler`):** Pure-geometry continuous steering interface (`docs/PURE_GEOMETRY_TRANSFER_SPEC_U10.md`).
+- **Organism Preservation (`coherence_llm.foldcore_archive`):** Calibrated site snapshots (`OrganismFrame`, `OrganismSnapshot`, `SensorContinuation`, `OrganismEncoding`) and reflected-chart vault transport ([`docs/organism_archive.md`](docs/organism_archive.md), [`docs/organism_results.md`](docs/organism_results.md)).
+
 ### 3. Companion Compiled C++/Metal/CUDA Runtime ([`project-89/llama.cpp-fold`](https://github.com/project-89/llama.cpp-fold)) — Verified Live to `1,048,576` (`1M`) Tokens
 
 Measured live on an **Apple M1 Max (`64 GB` Unified RAM, Metal)** running official `ggml-org/gemma-4-26B-A4B-it-GGUF` (`Q4_0`, `13.61 GiB`, `n_ctx_train=262,144`, `5/30` global + `25/30` native SWA layers, `W=256, -b 2048`; receipts: [`llamacpp_fold_1m_apple_silicon.json`](results/llamacpp_fold_1m_apple_silicon.json) & [`llamacpp_fold_pg19_ppl_1m_apple_silicon.json`](results/llamacpp_fold_pg19_ppl_1m_apple_silicon.json)):
@@ -326,12 +335,14 @@ coherence-llm/
 ├── docs/
 │   ├── METHODS_AND_BENCHMARKS.md  # Zero-jargon plain-ML guide, pruning methodology & full eval provenance matrix
 │   ├── foldcore_archive.md        # Pure-NumPy FoldCoreArchive & ordered affine path transport guide
+│   ├── organism_archive.md        # Calibrated organism site snapshots & reflected-chart vault continuation
+│   ├── PURE_GEOMETRY_TRANSFER_SPEC_U10.md  # Continuous pure-geometry steering specification
 │   ├── LOHE_SOURCE_OF_TRUTH.md    # Archival single source of truth across Gates 1–19
 │   └── anatomy/                   # Deep technical attention/MLP anatomy notes
 ├── coherence_llm/             # Audited plug-and-play Python library & CLI (lazy Zone-1 cold imports)
 │   ├── memory/                # Engine A (v0.5 bit-packed FoldKVCache + Triton CUDA / C++17 kernels + dense_first_layers + IVF + re-basing, MLA, LivingCache) & Engine B (vectorized MonoidFoldCache w/ path_packets)
-│   ├── foldcore_archive/      # Zone-1 pure-NumPy FoldCoreArchive v0.2.2, O(D) portable vault codec & ordered AffineGaugePacket / PathManifest transport
-│   ├── living/                # Standalone pure-LLM adaptive tools (C++17 native scan kernel, band discovery, prose seams, wavefront relay, silent deliberation, LivingReadWriteFoldCore)
+│   ├── foldcore_archive/      # Zone-1 pure-NumPy FoldCoreArchive v0.2.2, O(D) portable vault codec, ordered AffineGaugePacket / PathManifest transport & OrganismSnapshot bank
+│   ├── living/                # Adaptive LLM tools (C++17 native scan kernel, band discovery, wavefront relay, silent deliberation) + Stage 3B MouthBPlugin, DetachableLivingMindSession, ContinuousGeometricCoupler & single-owner LivingReadWriteFoldCore mirror
 │   ├── optimize/              # Optional SplitUV, mean-bias fold, physical GQA compact, imatrix, Casimir ASVD, RR-KV
 │   ├── heal/                  # Optional zero-backprop Tuning Fork & validation-gated Chord-KL Micro-TX
 │   ├── portable/              # Cross-model OutOfSampleCRTChart, CrossModelAligner & SHA-256 PortableVault

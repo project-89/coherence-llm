@@ -50,6 +50,8 @@ from .contracts import (
     PortableVaultHeader,
     _require,
 )
+from .organism import OrganismSnapshot
+from .organism_codec import OrganismBank, OrganismEncoding
 from .path_transport import AffineGaugePacket, PathManifest, fold_packets
 from .portable_o_d_codec import (
     VAULT_FORMAT_VERSION,
@@ -575,6 +577,7 @@ class FoldCoreArchive:
         self.rng: np.random.Generator = np.random.default_rng(
             np.random.SeedSequence([int(self.cfg.seed), 3305, 0])
         )
+        self._organisms: Optional[OrganismBank] = None
         self._pages: dict[int, _ColdPageEntry] = {}
         self._page_id_order: list[int] = []
         self._next_page_id: int = 0
@@ -1356,8 +1359,43 @@ class FoldCoreArchive:
         _require(pid in self._pages, f"Unknown page_id: {pid}")
         return self._pages[pid].to_descriptor()
 
+    @property
+    def organism_ids(self) -> tuple[str, ...]:
+        """Visit keys in insertion order. KV pages retain their own IDs and counters."""
+        return () if self._organisms is None else tuple(self._organisms.records)
+
+    def _check_organism_write(self) -> None:
+        _require(not self.eviction_barrier_active and not self._active_unfolded_ids,
+                 "cannot modify organism bank during an eviction barrier or unfold")
+        _require(self.cfg.time_cell_dim == 0, "organism clocks must use physical_time")
+
+    def write_organism(self, visit_id: str, snapshot: OrganismSnapshot, *,
+                       encoding: OrganismEncoding = OrganismEncoding()) -> None:
+        """Append a site-labelled snapshot. Serialize and validate before publication."""
+        self._check_organism_write()
+        _require(len(snapshot.packet.z) == self.dim, "incompatible organism dimension")
+        incoming = OrganismBank.single(visit_id, snapshot, encoding)
+        self._organisms = incoming if self._organisms is None else self._organisms.merge(incoming)
+
+    def wake_organism(self, visit_id: str) -> OrganismSnapshot:
+        """Decode one visit in the local chart without advancing any clock or radar."""
+        _require(self._organisms is not None, "no organism visits")
+        return self._organisms.wake(visit_id)
+
+    def merge_organism_vault(self, vault_bytes: bytes, local_anchor_states: Float64Array, *,
+                             reference_frame: Optional[str] = None) -> None:
+        """Append a foreign organism-only vault, preserving local pages and live telemetry."""
+        self._check_organism_write()
+        other = FoldCoreArchive(self.cfg)
+        other.import_portable_vault(vault_bytes, local_anchor_states, reference_frame=reference_frame)
+        _require(other._organisms is not None and not other._pages,
+                 "merge requires an organism-only source vault")
+        incoming = other._organisms
+        self._organisms = incoming if self._organisms is None else self._organisms.merge(incoming)
+
     def export_portable_vault(self, anchor_states: Float64Array) -> tuple[PortableVaultHeader, bytes]:
         """Serialize `O(D)`-portable memory vault (zero `pickle`, raw `<f8` + `SHA-256`)."""
+        bank = None if self._organisms is None else self._organisms.pack(anchor_states)
         self._ensure_cold_index_fresh()
         records: list[dict[str, Any]] = []
         for pid in self._page_id_order:
@@ -1387,6 +1425,7 @@ class FoldCoreArchive:
             anchor_states=anchor_states,
             page_records=records,
             archive_meta=archive_meta,
+            organism_payload=bank,
         )
 
     def import_portable_vault(
@@ -1400,6 +1439,7 @@ class FoldCoreArchive:
         max_anchor_rel_err: Optional[float] = 0.35,
         max_gram_rel_err: Optional[float] = 0.35,
         allow_replace_active: bool = False,
+        reference_frame: Optional[str] = None,
     ) -> PortableVaultHeader:
         """
         Atomically **replaces** all existing cold pages in this archive with a foreign
@@ -1477,6 +1517,14 @@ class FoldCoreArchive:
         # Stage & validate ALL decoded pages (including per-page SHA-256 & finiteness) atomically
         # BEFORE mutating `self._pages` so failed imports leave the archive completely intact!
         staged = FoldCoreArchive(self.cfg)
+        if "organism_payload" in decoded:
+            # Unlike noisy KV anchors, calibration axes must determine an exact O(D)
+            # chart, including parity. Match the chart used to transport ordinary pages.
+            verify_orthogonal_matrix(source_anchors, tol=1e-12)
+            _require(np.allclose(source_anchors @ Q.T, target_anchors, atol=1e-12, rtol=0),
+                     "incompatible organism calibration parity or axes")
+            staged._organisms = OrganismBank.unpack(decoded["organism_payload"], target_anchors,
+                                                    reference_frame)
         seen_pids: set[int] = set()
         max_o_err = self.max_gauge_orth_err
         max_d_err = self.max_gauge_det_err
@@ -1543,7 +1591,7 @@ class FoldCoreArchive:
         # Publish the new archive state while preserving cumulative telemetry
         # and the identity of the externally accessible generator.
         self.rng.bit_generator.state = staged.rng.bit_generator.state
-        for field in ("_pages", "_page_id_order", "_next_page_id", "_active_unfolded_ids",
+        for field in ("_organisms", "_pages", "_page_id_order", "_next_page_id", "_active_unfolded_ids",
                       "_index_dirty", "_bath_mean", "_pullback_W", "_cold_centroids_mat",
                       "_cold_index_pr_cached", "_sm_P", "_sm_S", "_sm_cum_logdet",
                       "_sm_sum_raw", "_sm_count", "_sm_Mc", "_sm_m_norms", "_w_radar"):
@@ -1630,6 +1678,8 @@ class FoldCoreArchive:
             "hot_allocated_arrays_bytes": int(hot_allocated_arrays),
             "cold_kv_payload_bytes": int(cold_kv_bytes),
             "cold_gauge_ops_bytes": int(cold_gauge_bytes),
+            **({"organism_bank_bytes": len(self._organisms.pack(self._organisms.axes))}
+               if self._organisms is not None else {}),
         }
 
 

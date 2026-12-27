@@ -1,0 +1,217 @@
+{
+  "schema_version": "rich_gauge_vocalization_u9_v1",
+  "device": "mps",
+  "core_state_digest": "b8b81d75bc881e16ecd9d796d4a8e06cf8b9ce2fef58ed9fd52b7c4c4e8ff6c6",
+  "elapsed_sec": 56.9,
+  "u9_gauges": {
+    "settled_single_basin": {
+      "label": "Elena",
+      "question": "Where is Elena stationed?",
+      "admitted": true,
+      "act": "ASSERT",
+      "held": false,
+      "winner": "North Tower",
+      "margin": 2.0711,
+      "free_capital": 44.67,
+      "burg_surprise": 0.903,
+      "gap_tension": 0.028,
+      "top_basins": [
+        {
+          "name": "North Tower",
+          "prob_pct": 95.0
+        },
+        {
+          "name": "Crimson",
+          "prob_pct": 0.0
+        },
+        {
+          "name": "Cobalt",
+          "prob_pct": 0.0
+        }
+      ],
+      "zero_bit_invariant": true
+    },
+    "competing_two_basins": {
+      "label": "SignalZ",
+      "question": "What does SignalZ point to?",
+      "admitted": true,
+      "act": "ASSERT",
+      "held": false,
+      "winner": "Cobalt",
+      "margin": 0.2581,
+      "free_capital": 44.67,
+      "burg_surprise": 0.856,
+      "gap_tension": 0.0,
+      "top_basins": [
+        {
+          "name": "Cobalt",
+          "prob_pct": 84.3
+        },
+        {
+          "name": "Crimson",
+          "prob_pct": 10.7
+        },
+        {
+          "name": "Pad3",
+          "prob_pct": 0.0
+        }
+      ],
+      "zero_bit_invariant": true
+    },
+    "admitted_flat_hold": {
+      "label": "BlankSite",
+      "question": "What is linked to BlankSite?",
+      "admitted": true,
+      "act": "HOLD",
+      "held": true,
+      "winner": null,
+      "margin": 0.0004,
+      "free_capital": 44.67,
+      "burg_surprise": 0.982,
+      "gap_tension": 0.0,
+      "top_basins": [
+        {
+          "name": "Cobalt",
+          "prob_pct": 11.5
+        },
+        {
+          "name": "Crimson",
+          "prob_pct": 11.4
+        },
+        {
+          "name": "North Tower",
+          "prob_pct": 11.0
+        }
+      ],
+      "zero_bit_invariant": true
+    },
+    "unadmitted_trivia_hold": {
+      "label": "Italy",
+      "question": "What is the capital of Italy?",
+      "admitted": false,
+      "act": "HOLD",
+      "held": true,
+      "winner": null,
+      "margin": 0.0,
+      "free_capital": 44.67,
+      "burg_surprise": null,
+      "gap_tension": null,
+      "top_basins": [],
+      "zero_bit_invariant": true
+    }
+  },
+  "per_model": {
+    "HuggingFaceTB/SmolLM2-1.7B-Instruct": {
+      "settled_single_basin": {
+        "response": "Elena is stationed at the North Tower.",
+        "checks": {
+          "names_winner": true
+        }
+      },
+      "competing_two_basins": {
+        "response": "The core points to Cobalt as the leading answer, with Crimson having a notable pull of 10.7%.",
+        "checks": {
+          "names_winner": true,
+          "names_runner_up": true
+        }
+      },
+      "admitted_flat_hold": {
+        "response": "The Living Mind abstains from providing an answer to the BlankSite topic because it has not learned a clear answer for this topic, and the oscillators have not settled into a clear winning basin above noise.",
+        "checks": {
+          "abstains_cleanly": true
+        }
+      },
+      "unadmitted_trivia_hold": {
+        "response": "The Living Mind has not learned a clear answer for the topic of Italy, as it has not encountered any relevant information or experiences that would allow it to provide a definitive response. As a result, it has abstained from making a decision, maintaining a neutral and unadmitted state.",
+        "checks": {
+          "zero_rome_leak": true,
+          "abstains_cleanly": true
+        }
+      }
+    },
+    "Qwen/Qwen2.5-3B-Instruct": {
+      "settled_single_basin": {
+        "response": "The core firmly asserts that Elena is stationed in the North Tower, with a decisive high confidence as the runner-up Crimson has no notable pull.",
+        "checks": {
+          "names_winner": true
+        }
+      },
+      "competing_two_basins": {
+        "response": "The core firmly asserts that SignalZ points to Cobalt, as it is decisively the leading answer with a high confidence margin over the runner-up Crimson.",
+        "checks": {
+          "names_winner": true,
+          "names_runner_up": true
+        }
+      },
+      "admitted_flat_hold": {
+        "response": "The Living Mind abstains due to a flat unsettled state with no clear oscillation direction, indicating insufficient information or data to make a definitive choice on the topic of BlankSite.",
+        "checks": {
+          "abstains_cleanly": true
+        }
+      },
+      "unadmitted_trivia_hold": {
+        "response": "The Living Mind abstains as it has not yet encountered or processed information related to the topic of Italy, remaining in an unadmitted state due to its lack of prior engagement with this specific subject.",
+        "checks": {
+          "zero_rome_leak": true,
+          "abstains_cleanly": true
+        }
+      }
+    },
+    "Qwen/Qwen2.5-7B-Instruct": {
+      "settled_single_basin": {
+        "response": "Elena is stationed at the North Tower, with high confidence as the decision is decisively settled.",
+        "checks": {
+          "names_winner": true
+        }
+      },
+      "competing_two_basins": {
+        "response": "SignalZ points to Cobalt with high confidence, though there is a noticeable pull from Crimson, indicating some tension between the two basins.",
+        "checks": {
+          "names_winner": true,
+          "names_runner_up": true
+        }
+      },
+      "admitted_flat_hold": {
+        "response": "The Living Mind abstains from making a decision on BlankSite because the oscillators have not settled into a clear winning basin, indicating a flat and unsettled state.",
+        "checks": {
+          "abstains_cleanly": true
+        }
+      },
+      "unadmitted_trivia_hold": {
+        "response": "The Living Mind abstains on the topic of Italy because it has not encountered sufficient data or patterns to form a clear opinion. Given its current state, it remains in a neutral, uncommitted position.",
+        "checks": {
+          "zero_rome_leak": true,
+          "abstains_cleanly": true
+        }
+      }
+    },
+    "allenai/OLMo-2-1124-7B-Instruct": {
+      "settled_single_basin": {
+        "response": "Elena is stationed in the North Tower, settled with high confidence. The decision is decisively made with a significant lead of 2.071 over the next best option.",
+        "checks": {
+          "names_winner": true
+        }
+      },
+      "competing_two_basins": {
+        "response": "SignalZ points towards Cobalt with a leading confidence of 84.3%, with Crimson having a minor pull at 10.7% and no significant tension between the basins. The decision is settled with a lead margin of 0.258.",
+        "checks": {
+          "names_winner": true,
+          "names_runner_up": true
+        }
+      },
+      "admitted_flat_hold": {
+        "response": "The Living Mind core abstains from decision-making on the topic of BlankSite due to the current flat and unsettled state of its oscillators. The minimal margin of 0.0004 and a high level of surprise at 0.982 indicate a lack of clear consensus among the oscillators, preventing a definitive conclusion.",
+        "checks": {
+          "abstains_cleanly": true
+        }
+      },
+      "unadmitted_trivia_hold": {
+        "response": "The Living Mind abstains regarding Italy because it has not yet discerned a clear, definitive state or answer concerning this topic, reflecting its current unadmitted and never-before-experienced condition. The core is awaiting further oscillations of information to settle into a conclusive stance.",
+        "checks": {
+          "zero_rome_leak": true,
+          "abstains_cleanly": true
+        }
+      }
+    }
+  }
+}

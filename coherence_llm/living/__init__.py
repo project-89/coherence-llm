@@ -1,14 +1,4 @@
-"""Plug-and-play Standalone Adaptive Fold & Clean-Desk Prefill Decontamination (`coherence_llm.living`).
-
-Includes strictly standalone pure-LLM geometric mechanisms (no external compiled organism binary):
-  - `anatomy_bands`: task-disjoint band discovery, sink-free multi-hop wavefront relay, & overlapping prose seams
-  - `controller`: adaptive F1/F2 clean-desk prefill decontamination controller
-  - `kernels` + `_native/living_scan.cpp`: vectorized CLR coupling laws & compiled C++17 native scan kernel
-  - `sdpa`: block-aware GQA-native SDPA hook (`coherence_living_sdpa`)
-  - `deliberation`: mirror-symmetric silent inner-layer deliberation
-  - `readwrite_archive`: read/write FoldCore archive with sleep consolidation, provenance unfold, & contradiction patching
-"""
-
+"""Plug-and-play Living Coherence Reasoning & Clean-Desk Prefill Decontamination (`coherence_llm.living`)."""
 from __future__ import annotations
 
 from coherence_llm.living.anatomy_bands import (
@@ -17,6 +7,17 @@ from coherence_llm.living.anatomy_bands import (
     discover_living_bands,
     run_wavefront_clean_desk,
     wavefront_relay_step,
+)
+from coherence_llm.living.codebase_mind import (
+    ASTCallGraph,
+    ClosedLoopTraceStep,
+    DebugAttemptRecord,
+    DebugEpisodeResult,
+    LivingCodebaseMind,
+    eval_python_expression_sandbox,
+    extract_python_call_graph,
+    extract_python_expression,
+    run_anti_echo_debug_episode,
 )
 from coherence_llm.living.controller import (
     LivingGenerationResult,
@@ -32,6 +33,45 @@ from coherence_llm.living.deliberation import (
     deliberate_mirror_clean_desk,
     extract_subdesk_prompt,
     score_mirror_symmetric_q3,
+)
+from coherence_llm.living.readwrite_archive import (
+    ArchivePageKey,
+    LivingFoldPage,
+    LivingReadWriteFoldCore,
+    VISIBILITY_COLD_AUDIT,
+    VISIBILITY_HOT,
+    VISIBILITY_RETIRED,
+    classify_compiled_page_visibility,
+)
+from coherence_llm.living.detachable_shell import (
+    CoreIntent,
+    CoreVerdict,
+    DetachableLivingMindSession,
+    FrozenHFLanguageShell,
+    ProseTurnRecord,
+    PurePhysicsCore,
+    PurePhysicsCoreBridge,
+    PurePhysicsU9Bridge,
+    PurePhysicsU12Bridge,
+    ShellTurnRecord,
+    StatelessShellBackend,
+    UnpluggedSymbolicShell,
+)
+from coherence_llm.living.geometric_coupler import (
+    VALID_STEERING_MODES,
+    AnalyticalSubspaceProjector,
+    ContinuousGeometricCoupler,
+    DirectResidualSteerer,
+    GeometricCouplingResult,
+    RankCheckedSiteBridge,
+    deterministic_derangement,
+    discover_transformer_layers,
+    linear_contract_early_blocks,
+    linear_contract_kv_slots,
+)
+from coherence_llm.living.mouth_b_plugin import (
+    MouthBPlugin,
+    MouthBUtterance,
 )
 from coherence_llm.living.kernels import (
     CAP_LOG_DEEP,
@@ -59,10 +99,6 @@ from coherence_llm.living.kernels import (
     phase1_scan_python,
     sharpness,
 )
-from coherence_llm.living.readwrite_archive import (
-    LivingFoldPage,
-    LivingReadWriteFoldCore,
-)
 from coherence_llm.living.sdpa import (
     LIVING_ATTN_IMPL_NAME,
     attach_living_reasoning,
@@ -81,7 +117,21 @@ __all__ = [
     "CLR_R",
     "EVICT_HARD",
     "LIVING_ATTN_IMPL_NAME",
+    "ASTCallGraph",
+    "AnalyticalSubspaceProjector",
+    "ArchivePageKey",
     "BandDiscoveryReport",
+    "ClosedLoopTraceStep",
+    "ContinuousGeometricCoupler",
+    "CoreIntent",
+    "CoreVerdict",
+    "DebugAttemptRecord",
+    "DebugEpisodeResult",
+    "DetachableLivingMindSession",
+    "DirectResidualSteerer",
+    "FrozenHFLanguageShell",
+    "GeometricCouplingResult",
+    "LivingCodebaseMind",
     "LivingCursorState",
     "LivingFoldPage",
     "LivingGenerationResult",
@@ -89,12 +139,28 @@ __all__ = [
     "LivingReasoningConfig",
     "LivingReasoningController",
     "MirrorDeliberationResult",
+    "MouthBPlugin",
+    "MouthBUtterance",
+    "ProseTurnRecord",
+    "PurePhysicsCore",
+    "PurePhysicsCoreBridge",
+    "PurePhysicsU9Bridge",
+    "PurePhysicsU12Bridge",
+    "RankCheckedSiteBridge",
+    "ShellTurnRecord",
+    "StatelessShellBackend",
+    "UnpluggedSymbolicShell",
+    "VALID_STEERING_MODES",
+    "VISIBILITY_COLD_AUDIT",
+    "VISIBILITY_HOT",
+    "VISIBILITY_RETIRED",
     "attach_living_reasoning",
     "bessel_i0_i1_ratio",
     "build_prefill_isolation_4d_mask",
     "build_rect_causal_mask",
     "build_retained_indices",
     "build_retained_indices_with_seam",
+    "classify_compiled_page_visibility",
     "clr_step",
     "combine_mirror_scores",
     "compact_prompt_ids",
@@ -102,19 +168,27 @@ __all__ = [
     "deliberate_mirror_clean_desk",
     "delta_of_coupling",
     "deterministic_argmax",
+    "deterministic_derangement",
     "discover_living_bands",
+    "discover_transformer_layers",
     "ensure_living_sdpa_registered",
+    "eval_python_expression_sandbox",
+    "extract_python_call_graph",
+    "extract_python_expression",
     "extract_subdesk_prompt",
     "gen_update_frontier_hyst",
     "gen_update_u_candidate",
     "hill_gate",
     "layer_sinkfree_energy",
+    "linear_contract_early_blocks",
+    "linear_contract_kv_slots",
     "margin_of",
     "native_kernel_available",
     "norm100",
     "phase1_scan",
     "phase1_scan_python",
     "reset_living_sdpa_state",
+    "run_anti_echo_debug_episode",
     "run_clean_desk_decontam",
     "run_wavefront_clean_desk",
     "score_mirror_symmetric_q3",

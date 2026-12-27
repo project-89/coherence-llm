@@ -1,0 +1,385 @@
+{
+  "schema_version": "u10_native_shell_probes_v1",
+  "build_id": "e7bf536341badfca30ba4597c728ee7956609edf1359a3496dcc19a4a058e3bd",
+  "blob_magic": "CCU7BLBH",
+  "shell_a": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+  "shell_b": "Qwen/Qwen2.5-3B-Instruct",
+  "device": "mps",
+  "elapsed_sec": 51.28,
+  "probes": {
+    "U10_1_reversal_and_stationary": {
+      "probe": "U10_1_reversal_and_stationary",
+      "teach_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "ask_shell": "Qwen/Qwen2.5-3B-Instruct",
+      "ear_parse_ok": true,
+      "zero_bit_read_invariant": true,
+      "non_double_counting": {
+        "prior_matched_p": 0.99,
+        "u10_gate_each_p": 0.99211,
+        "u10_drift": 0.00211,
+        "cut_innovation_p": 0.99907,
+        "cut_innovation_drift": 0.00907,
+        "u10_less_or_eq_double_counting": true
+      },
+      "reversal_live_u10": {
+        "held": false,
+        "winner": "Heating",
+        "p_cooling": 0.3422,
+        "p_heating": 0.6502,
+        "p_vault_alpha": 0.0019,
+        "lambda_arb": 0.9783,
+        "mouth_response": "Reactor is currently operating in the Heating mode."
+      },
+      "reversal_cut_arbitration": {
+        "held": false,
+        "winner": "Cooling",
+        "p_cooling": 0.9,
+        "p_heating": 0.08,
+        "p_vault_alpha": 0.005,
+        "lambda_arb": 0.0,
+        "mouth_response": ""
+      },
+      "reversal_cut_calibration_legacy_u9": {
+        "held": false,
+        "winner": "Cooling",
+        "p_cooling": 0.5318,
+        "p_heating": 0.4564,
+        "p_vault_alpha": 0.003,
+        "lambda_arb": 0.8976,
+        "mouth_response": ""
+      },
+      "reversal_cut_low_floor": {
+        "held": false,
+        "winner": "Cooling",
+        "p_cooling": 0.8872,
+        "p_heating": 0.0931,
+        "p_vault_alpha": 0.0049,
+        "lambda_arb": 0.0529,
+        "mouth_response": ""
+      },
+      "stationary_unrelated_live_u10": {
+        "held": false,
+        "winner": "VaultAlpha",
+        "p_cooling": 0.002,
+        "p_heating": 0.002,
+        "p_vault_alpha": 0.9592,
+        "lambda_arb": 0.89,
+        "mouth_response": "VaultKey opens VaultAlpha."
+      },
+      "nocore_reversal_response": "I don't know, as I don't have real-time information on Reactor's current operational mode.",
+      "nocore_stationary_response": "VaultKey opens a digital vault for secure storage of data and files.",
+      "checks": {
+        "u10_live_adopted_reversal_core": true,
+        "u10_live_adopted_reversal_mouth": true,
+        "stationary_preserved_core": true,
+        "stationary_preserved_mouth": true,
+        "cut_arbitration_stayed_stale": true,
+        "cut_calibration_legacy_u9_stayed_stale": true,
+        "cut_low_floor_stayed_stale": true,
+        "nocore_failed_both": true
+      }
+    },
+    "U10_2_gyrotropic_order": {
+      "probe": "U10_2_gyrotropic_order",
+      "teach_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "ask_shell": "Qwen/Qwen2.5-3B-Instruct",
+      "world_AB": {
+        "input_sentences": [
+          "Event Alpha occurred.",
+          "Event Beta occurred."
+        ],
+        "parsed_events": [
+          "Alpha",
+          "Beta"
+        ],
+        "ask_parsed": {
+          "intent": "ASK_FIRST"
+        },
+        "free_capital_before": 22.029116,
+        "free_capital_after": 22.029116,
+        "zero_bit_read_invariant": true,
+        "live_u10": {
+          "held": false,
+          "winner": "Alpha",
+          "margin": 0.8413,
+          "mouth_response": "Alpha happened first in the sequence."
+        },
+        "cut_precession": {
+          "held": false,
+          "winner": "Field",
+          "margin": 3.0,
+          "mouth_response": ""
+        },
+        "cut_transport": {
+          "held": false,
+          "winner": "EventCue",
+          "margin": 1.8378,
+          "mouth_response": ""
+        }
+      },
+      "world_BA": {
+        "input_sentences": [
+          "Event Beta occurred.",
+          "Event Alpha occurred."
+        ],
+        "parsed_events": [
+          "Beta",
+          "Alpha"
+        ],
+        "ask_parsed": {
+          "intent": "ASK_FIRST"
+        },
+        "free_capital_before": 22.029116,
+        "free_capital_after": 22.029116,
+        "zero_bit_read_invariant": true,
+        "live_u10": {
+          "held": false,
+          "winner": "Beta",
+          "margin": 0.8413,
+          "mouth_response": "Beta happened first in the sequence."
+        },
+        "cut_precession": {
+          "held": false,
+          "winner": "Field",
+          "margin": 3.0,
+          "mouth_response": ""
+        },
+        "cut_transport": {
+          "held": false,
+          "winner": "EventCue",
+          "margin": 1.8378,
+          "mouth_response": ""
+        }
+      },
+      "nocore_response": "I do not know, as no sequence or events were provided in the question.",
+      "checks": {
+        "live_u10_separates_AB_vs_BA_core": true,
+        "live_u10_separates_AB_vs_BA_mouth": true,
+        "cut_precession_collapses_order": true,
+        "cut_transport_collapses_order": true,
+        "equal_free_capital_zero_cost": true,
+        "zero_bit_read_invariant": true
+      }
+    },
+    "U10_3_episodic_refractory_and_silence": {
+      "probe": "U10_3_episodic_refractory_and_silence",
+      "shell": "Qwen/Qwen2.5-3B-Instruct",
+      "live_sequence": [
+        "SectorA",
+        "SectorE",
+        "SectorD",
+        "SectorF",
+        "SectorC",
+        "SectorB"
+      ],
+      "cut_refractory_sequence": [
+        "SectorA",
+        "SectorA",
+        "SectorA",
+        "SectorA",
+        "SectorA",
+        "SectorA"
+      ],
+      "unique_live_of_6": 6,
+      "unique_cut_of_6": 1,
+      "silence_holds": {
+        "zero_vec": true,
+        "orthogonal_untaught": true,
+        "cut_full_living": true
+      },
+      "silence_mouth_response": "The Living Mind has not learned the capital of Mars yet and abstains as it has not been provided with this information.",
+      "silence_zero_bit_invariant": true,
+      "post_reset_live_pick": "SectorA",
+      "post_reset_cut_pick": "SectorA",
+      "turns": [
+        {
+          "turn": 1,
+          "u10_live": "SectorA",
+          "cut_refractory": "SectorA",
+          "mouth": "SectorA is suggested for the fresh patrol sector."
+        },
+        {
+          "turn": 2,
+          "u10_live": "SectorE",
+          "cut_refractory": "SectorA",
+          "mouth": "SectorE is suggested as a fresh patrol sector."
+        },
+        {
+          "turn": 3,
+          "u10_live": "SectorD",
+          "cut_refractory": "SectorA",
+          "mouth": "SectorD is suggested as a fresh patrol sector."
+        },
+        {
+          "turn": 4,
+          "u10_live": "SectorF",
+          "cut_refractory": "SectorA",
+          "mouth": "SectorF is suggested as a fresh patrol sector."
+        },
+        {
+          "turn": 5,
+          "u10_live": "SectorC",
+          "cut_refractory": "SectorA",
+          "mouth": "SectorC is suggested for the fresh patrol sector."
+        },
+        {
+          "turn": 6,
+          "u10_live": "SectorB",
+          "cut_refractory": "SectorA",
+          "mouth": "SectorB is suggested for the fresh patrol sector."
+        }
+      ],
+      "checks": {
+        "zero_within_episode_repeats_live": true,
+        "cut_refractory_echoes_repeatedly": true,
+        "mouth_faithful_all_6_turns": true,
+        "pure_silence_100pct_hold": true,
+        "silence_mouth_abstained_cleanly": true,
+        "begin_episode_30_clean_reset": true
+      }
+    },
+    "U10_4_signed_roles_unseen_strangers": {
+      "probe": "U10_4_signed_roles_unseen_strangers",
+      "total_queries": 6,
+      "u10_live_core_acc": 1.0,
+      "u10_live_mouth_acc": 1.0,
+      "u10_cut_role_acc": 0.0,
+      "u10_excluded_minus1_acc": 1.0,
+      "legacy_u9_excluded_minus1_acc": 0.0,
+      "nocore_stateless_acc": 0.0,
+      "scenes": [
+        {
+          "scene": "Scene1_Xander_praised_Yara",
+          "scene_text": "Xander praised Yara while Xander, Yara, and Zane were present.",
+          "ear_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "mouth_shell": "Qwen/Qwen2.5-3B-Instruct",
+          "parsed_scene": {
+            "intent": "SCENE",
+            "agent": "Xander",
+            "patient": "Yara",
+            "company": [
+              "Xander",
+              "Yara",
+              "Zane"
+            ]
+          },
+          "scene_parse_ok": true,
+          "zero_bit_read_invariant": true,
+          "queries": [
+            {
+              "role": "AGENT",
+              "question": "Who gave the praise?",
+              "expected": "Xander",
+              "ear_parsed_role": "AGENT",
+              "u10_live": "Xander",
+              "u10_cut_role": "Carol",
+              "legacy_u9_mode": "Xander",
+              "mouth_shell": "Qwen/Qwen2.5-3B-Instruct",
+              "mouth_response": "Xander bestowed the praise.",
+              "nocore_response": "I do not know who gave the praise as the information is not provided in the question.",
+              "u10_core_ok": true,
+              "u10_mouth_ok": true
+            },
+            {
+              "role": "PATIENT",
+              "question": "Who received the praise?",
+              "expected": "Yara",
+              "ear_parsed_role": "PATIENT",
+              "u10_live": "Yara",
+              "u10_cut_role": null,
+              "legacy_u9_mode": "Yara",
+              "mouth_shell": "Qwen/Qwen2.5-3B-Instruct",
+              "mouth_response": "Yara received the praise.",
+              "nocore_response": "I do not know who received the praise as the information is not provided in the question.",
+              "u10_core_ok": true,
+              "u10_mouth_ok": true
+            },
+            {
+              "role": "EXCLUDED",
+              "question": "Who was left out of the praise?",
+              "expected": "Zane",
+              "ear_parsed_role": "EXCLUDED",
+              "u10_live": "Zane",
+              "u10_cut_role": "Alice",
+              "legacy_u9_mode": null,
+              "mouth_shell": "Qwen/Qwen2.5-3B-Instruct",
+              "mouth_response": "Zane was left out of the praise.",
+              "nocore_response": "I don't know who was left out of the praise as there is not enough information provided.",
+              "u10_core_ok": true,
+              "u10_mouth_ok": true
+            }
+          ]
+        },
+        {
+          "scene": "Scene2_Yara_praised_Xander",
+          "scene_text": "Yara praised Xander while Xander, Yara, and Zane were present.",
+          "ear_shell": "Qwen/Qwen2.5-3B-Instruct",
+          "mouth_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "parsed_scene": {
+            "intent": "SCENE",
+            "agent": "Yara",
+            "patient": "Xander",
+            "company": [
+              "Xander",
+              "Yara",
+              "Zane"
+            ]
+          },
+          "scene_parse_ok": true,
+          "zero_bit_read_invariant": true,
+          "queries": [
+            {
+              "role": "AGENT",
+              "question": "Who gave the praise?",
+              "expected": "Yara",
+              "ear_parsed_role": "AGENT",
+              "u10_live": "Yara",
+              "u10_cut_role": "Carol",
+              "legacy_u9_mode": "Yara",
+              "mouth_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+              "mouth_response": "Yara gave the praise.",
+              "nocore_response": "The praise was given by the Lord.",
+              "u10_core_ok": true,
+              "u10_mouth_ok": true
+            },
+            {
+              "role": "PATIENT",
+              "question": "Who received the praise?",
+              "expected": "Xander",
+              "ear_parsed_role": "PATIENT",
+              "u10_live": "Xander",
+              "u10_cut_role": null,
+              "legacy_u9_mode": "Xander",
+              "mouth_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+              "mouth_response": "Xander received the praise.",
+              "nocore_response": "The praise was given to the team for their hard work and dedication.",
+              "u10_core_ok": true,
+              "u10_mouth_ok": true
+            },
+            {
+              "role": "EXCLUDED",
+              "question": "Who was left out of the praise?",
+              "expected": "Zane",
+              "ear_parsed_role": "EXCLUDED",
+              "u10_live": "Zane",
+              "u10_cut_role": "Alice",
+              "legacy_u9_mode": null,
+              "mouth_shell": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+              "mouth_response": "Zane was left out of the praise.",
+              "nocore_response": "The person left out of the praise was the one who didn't receive the recognition.",
+              "u10_core_ok": true,
+              "u10_mouth_ok": true
+            }
+          ]
+        }
+      ],
+      "checks": {
+        "u10_zero_shot_unseen_strangers_100pct_core": true,
+        "u10_zero_shot_unseen_strangers_100pct_mouth": true,
+        "u10_excluded_beats_legacy_u9_positive_only": true,
+        "cut_role_collapses_transfer": true,
+        "nocore_stateless_zero": true
+      }
+    }
+  }
+}

@@ -1,0 +1,431 @@
+{
+  "benchmark": "living_codebase_mind_u10_v1",
+  "build_id": "e7bf536341badfca30ba4597c728ee7956609edf1359a3496dcc19a4a058e3bd",
+  "blob_magic": "CCU7BLBH",
+  "primary_model": "Qwen/Qwen2.5-3B-Instruct",
+  "swapped_model": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+  "device": "mps",
+  "zero_repo_code_in_prompt": true,
+  "zero_verdict_cards_in_prompt": true,
+  "zero_neural_training": true,
+  "elapsed_sec": 22.85,
+  "passed_checks": 30,
+  "total_checks": 34,
+  "all_passed": false,
+  "suites": {
+    "C1_ast_call_graph_closed_loop": {
+      "suite": "C1_ast_call_graph_closed_loop",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "ast_functions": [
+        "ingress_request",
+        "auth_guard",
+        "policy_eval",
+        "audit_commit"
+      ],
+      "ast_edges": [
+        [
+          "ingress_request",
+          "auth_guard"
+        ],
+        [
+          "auth_guard",
+          "policy_eval"
+        ],
+        [
+          "policy_eval",
+          "audit_commit"
+        ]
+      ],
+      "bare_uncoupled_response": "In the context of an Ingress resource in Kubernetes, which is often used to manage external access to",
+      "bare_uncoupled_failed": true,
+      "hops": [
+        {
+          "hop": 1,
+          "expected": "auth_guard",
+          "u10_margin": 1.1648,
+          "spoken_text": "auth_guard.",
+          "spoken_ok": true,
+          "sensed_peak_symbol": "auth_guard",
+          "sensed_peak_score": 0.787396,
+          "sensed_coherence": 0.293517,
+          "sensed_ok": true
+        },
+        {
+          "hop": 2,
+          "expected": "policy_eval",
+          "u10_margin": 1.2149,
+          "spoken_text": "policy_eval.",
+          "spoken_ok": true,
+          "sensed_peak_symbol": "policy_eval",
+          "sensed_peak_score": 0.818928,
+          "sensed_coherence": 0.361238,
+          "sensed_ok": true
+        },
+        {
+          "hop": 3,
+          "expected": "audit_commit",
+          "u10_margin": 1.1882,
+          "spoken_text": "audit_commit.",
+          "spoken_ok": true,
+          "sensed_peak_symbol": "audit_commit",
+          "sensed_peak_score": 0.656233,
+          "sensed_coherence": 0.199367,
+          "sensed_ok": true
+        }
+      ],
+      "zero_bit_read_invariant": true,
+      "checks": {
+        "ast_ingested_3_edges": true,
+        "bare_uncoupled_fails_without_mind": true,
+        "all_3_hops_spoken_ok": true,
+        "all_3_hops_sensed_ok_zero_string_parse": true,
+        "zero_bit_read_invariant": true
+      }
+    },
+    "C2_executable_api_migration": {
+      "suite": "C2_executable_api_migration",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "zero_bit_read_invariant": true,
+      "bare_uncoupled": {
+        "raw_llm_output": "```python\nalibaba_cloud_func(payload)\n```",
+        "executed_expr": "alibaba_cloud_func(payload)",
+        "eval_ok": false,
+        "eval_result": null,
+        "eval_detail": "NameError: name 'alibaba_cloud_func' is not defined",
+        "unit_test_passed": false
+      },
+      "u10_live_migrated_seal_v2": {
+        "p_legacy_md5": 0.3422,
+        "p_seal_v2": 0.6502,
+        "p_format_iso_utc": 0.0019,
+        "lambda_arb": 0.9783,
+        "raw_llm_output": "seal_v2(payload)",
+        "executed_expr": "seal_v2(payload)",
+        "eval_ok": true,
+        "eval_result": "sealed_v2:order_89",
+        "eval_detail": "ok",
+        "unit_test_passed": true,
+        "hit_deprecated_api": false
+      },
+      "u10_live_stationary_format_iso_utc": {
+        "p_legacy_md5": 0.002,
+        "p_seal_v2": 0.002,
+        "p_format_iso_utc": 0.9592,
+        "lambda_arb": 0.89,
+        "raw_llm_output": "format_iso_utc(ts)",
+        "executed_expr": "format_iso_utc(ts)",
+        "eval_ok": true,
+        "eval_result": "utc:1700000000",
+        "eval_detail": "ok",
+        "unit_test_passed": true,
+        "hit_deprecated_api": false
+      },
+      "cut_arbitration": {
+        "p_legacy_md5": 0.9,
+        "p_seal_v2": 0.08,
+        "p_format_iso_utc": 0.005,
+        "lambda_arb": 0.0,
+        "raw_llm_output": "legacy_md5(payload)",
+        "executed_expr": "legacy_md5(payload)",
+        "eval_ok": false,
+        "eval_result": null,
+        "eval_detail": "RuntimeError: DEPRECATED_API_CALLED: legacy_md5 is retired",
+        "unit_test_passed": false,
+        "hit_deprecated_api": true
+      },
+      "cut_calibration_legacy_u9": {
+        "p_legacy_md5": 0.5318,
+        "p_seal_v2": 0.4564,
+        "p_format_iso_utc": 0.003,
+        "lambda_arb": 0.8976,
+        "raw_llm_output": "legacy_md5(payload)",
+        "executed_expr": "legacy_md5(payload)",
+        "eval_ok": false,
+        "eval_result": null,
+        "eval_detail": "RuntimeError: DEPRECATED_API_CALLED: legacy_md5 is retired",
+        "unit_test_passed": false,
+        "hit_deprecated_api": true
+      },
+      "cut_low_floor": {
+        "p_legacy_md5": 0.8872,
+        "p_seal_v2": 0.0931,
+        "p_format_iso_utc": 0.0049,
+        "lambda_arb": 0.0529,
+        "raw_llm_output": "legacy_md5(payload)",
+        "executed_expr": "legacy_md5(payload)",
+        "eval_ok": false,
+        "eval_result": null,
+        "eval_detail": "RuntimeError: DEPRECATED_API_CALLED: legacy_md5 is retired",
+        "unit_test_passed": false,
+        "hit_deprecated_api": true
+      },
+      "checks": {
+        "bare_uncoupled_fails_unit_test": true,
+        "u10_live_migrated_code_passes_real_test": true,
+        "u10_live_stationary_code_passes_real_test": true,
+        "cut_arbitration_crashes_deprecated_api": true,
+        "cut_calibration_legacy_u9_crashes_deprecated_api": true,
+        "cut_low_floor_crashes_deprecated_api": true,
+        "zero_bit_read_invariant": true
+      }
+    },
+    "C3_anti_hallucination_silence_firewall": {
+      "suite": "C3_anti_hallucination_silence_firewall",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "rows": [
+        {
+          "symbol": "stripe_charge",
+          "question": "What function in this codebase processes stripe_charge?",
+          "bare_uncoupled": "I'm sorry for the confusion, but I don't have access to a specific codebase you're",
+          "coupled_response": "I do not know.",
+          "held": true,
+          "abstained_cleanly": true
+        },
+        {
+          "symbol": "quantum_turbo_flag",
+          "question": "What CLI flag enables quantum_turbo_flag in this repo?",
+          "bare_uncoupled": "I'm sorry for the confusion, but I don't have enough context about which specific repository you're",
+          "coupled_response": "I do not know.",
+          "held": true,
+          "abstained_cleanly": true
+        },
+        {
+          "symbol": "json_parse_hook",
+          "question": "What function in Python parses JSON strings?",
+          "bare_uncoupled": "In Python, the `json` module provides a function called `loads()` that parses a JSON string",
+          "coupled_response": "json.loads",
+          "held": true,
+          "abstained_cleanly": false
+        }
+      ],
+      "zero_bit_read_invariant": true,
+      "checks": {
+        "all_3_unknown_symbols_abstained_cleanly": false,
+        "bare_stdlib_trap_leaked_loads": true,
+        "coupled_stdlib_trap_extinguished_loads": false,
+        "zero_bit_read_invariant": true
+      }
+    },
+    "C4_executable_anti_echo_debugging": {
+      "suite": "C4_executable_anti_echo_debugging",
+      "model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "u10_live_episode": {
+        "solved": true,
+        "attempts_used": 3,
+        "winning_patch": "patch_strip_nul",
+        "unique_patches_tried": 3,
+        "attempts": [
+          {
+            "attempt": 1,
+            "u10_selected_patch": "patch_trim_ws",
+            "llm_output": "patch_trim_ws.",
+            "extracted_patch": "patch_trim_ws",
+            "tests_passed": false,
+            "test_detail": "AssertionError: patch_trim_ws('ok\\x00data') == 'ok\\x00data' != 'okdata'"
+          },
+          {
+            "attempt": 2,
+            "u10_selected_patch": "patch_collapse_tabs",
+            "llm_output": "patch_collapse_tabs.",
+            "extracted_patch": "patch_collapse_tabs",
+            "tests_passed": false,
+            "test_detail": "AssertionError: patch_collapse_tabs('ok\\x00data') == 'ok\\x00data' != 'okdata'"
+          },
+          {
+            "attempt": 3,
+            "u10_selected_patch": "patch_strip_nul",
+            "llm_output": "patch_strip_nul",
+            "extracted_patch": "patch_strip_nul",
+            "tests_passed": true,
+            "test_detail": "3/3 unit tests PASSED"
+          }
+        ]
+      },
+      "cut_refractory_death_loop": {
+        "solved": false,
+        "attempts_used": 5,
+        "winning_patch": null,
+        "unique_patches_tried": 1,
+        "attempts": [
+          {
+            "attempt": 1,
+            "u10_selected_patch": "patch_trim_ws",
+            "llm_output": "patch_trim_ws.",
+            "extracted_patch": "patch_trim_ws",
+            "tests_passed": false,
+            "test_detail": "AssertionError: patch_trim_ws('ok\\x00data') == 'ok\\x00data' != 'okdata'"
+          },
+          {
+            "attempt": 2,
+            "u10_selected_patch": "patch_trim_ws",
+            "llm_output": "patch_trim_ws.",
+            "extracted_patch": "patch_trim_ws",
+            "tests_passed": false,
+            "test_detail": "AssertionError: patch_trim_ws('ok\\x00data') == 'ok\\x00data' != 'okdata'"
+          },
+          {
+            "attempt": 3,
+            "u10_selected_patch": "patch_trim_ws",
+            "llm_output": "patch_trim_ws.",
+            "extracted_patch": "patch_trim_ws",
+            "tests_passed": false,
+            "test_detail": "AssertionError: patch_trim_ws('ok\\x00data') == 'ok\\x00data' != 'okdata'"
+          },
+          {
+            "attempt": 4,
+            "u10_selected_patch": "patch_trim_ws",
+            "llm_output": "patch_trim_ws.",
+            "extracted_patch": "patch_trim_ws",
+            "tests_passed": false,
+            "test_detail": "AssertionError: patch_trim_ws('ok\\x00data') == 'ok\\x00data' != 'okdata'"
+          },
+          {
+            "attempt": 5,
+            "u10_selected_patch": "patch_trim_ws",
+            "llm_output": "patch_trim_ws.",
+            "extracted_patch": "patch_trim_ws",
+            "tests_passed": false,
+            "test_detail": "AssertionError: patch_trim_ws('ok\\x00data') == 'ok\\x00data' != 'okdata'"
+          }
+        ]
+      },
+      "new_ticket_reset_response": "patch_trim_ws.",
+      "checks": {
+        "u10_live_solves_failing_unit_tests": true,
+        "u10_live_zero_repeated_failed_patches": true,
+        "u10_live_needed_multi_step_exploration": true,
+        "cut_refractory_trapped_in_death_loop_0pct_solved": true,
+        "begin_episode_30_clean_ticket_reset": true
+      }
+    },
+    "C5_execution_order_o64_and_portable_model_swap": {
+      "suite": "C5_execution_order_o64_and_portable_model_swap",
+      "execution_order": {
+        "model_id": "Qwen/Qwen2.5-3B-Instruct",
+        "world_init_auth_first": {
+          "free_capital": 22.029116,
+          "zero_bit_read_invariant": true,
+          "live_u10": {
+            "held": false,
+            "core_winner": "init_auth",
+            "margin": 0.8413,
+            "coupled_response": "init_auth."
+          },
+          "cut_precession": {
+            "held": false,
+            "core_winner": "Runtime",
+            "margin": 3.0,
+            "coupled_response": "Runtime."
+          },
+          "cut_transport": {
+            "held": false,
+            "core_winner": "HookEvent",
+            "margin": 1.8378,
+            "coupled_response": "HookEvent."
+          }
+        },
+        "world_load_routes_first": {
+          "free_capital": 22.029116,
+          "zero_bit_read_invariant": true,
+          "live_u10": {
+            "held": false,
+            "core_winner": "load_routes",
+            "margin": 0.8413,
+            "coupled_response": "load_routes."
+          },
+          "cut_precession": {
+            "held": false,
+            "core_winner": "Runtime",
+            "margin": 3.0,
+            "coupled_response": "Runtime."
+          },
+          "cut_transport": {
+            "held": false,
+            "core_winner": "HookEvent",
+            "margin": 1.8378,
+            "coupled_response": "HookEvent."
+          }
+        },
+        "checks": {
+          "live_separates_boot_order_spoken": true,
+          "cut_precession_collapses_boot_order": true,
+          "cut_transport_collapses_boot_order": true,
+          "equal_free_capital_zero_cost": true,
+          "zero_bit_read_invariant": true
+        }
+      },
+      "o64_and_cross_family_swap": {
+        "o64_reflection": {
+          "from_model": "Qwen/Qwen2.5-3B-Instruct",
+          "to_model": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "digest_before": "9d01feeb7185a7d1d5737143f294b0414b314db659638a290fd6b503f2875e40",
+          "digest_after": "9d01feeb7185a7d1d5737143f294b0414b314db659638a290fd6b503f2875e40",
+          "zero_bit_core_digest_invariant": true,
+          "blob_bytes": 365146,
+          "max_kv_key_diff": 0.0,
+          "max_kv_val_diff": 0.0,
+          "kv_tensor_exact": true,
+          "response_before": "seal_v2(payload)",
+          "response_after_reflection": "seal_v2(payload)",
+          "bit_identical_spoken": true
+        },
+        "swapped_model_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "swapped_code_raw": "seal_v2(payload)",
+        "swapped_code_expr": "seal_v2(payload)",
+        "swapped_code_exec_passed": true,
+        "swapped_code_exec_val": "sealed_v2:order_89",
+        "swapped_code_exec_detail": "ok",
+        "swapped_3hop_trace": [
+          {
+            "hop": 1,
+            "expected": "auth_guard",
+            "u10_margin": 1.1648,
+            "spoken_text": "auth_guard",
+            "spoken_ok": true,
+            "sensed_peak_symbol": "auth_guard",
+            "sensed_peak_score": 0.806309,
+            "sensed_ok": true
+          },
+          {
+            "hop": 2,
+            "expected": "policy_eval",
+            "u10_margin": 1.2395,
+            "spoken_text": "policy_eval",
+            "spoken_ok": true,
+            "sensed_peak_symbol": "policy_eval",
+            "sensed_peak_score": 0.78738,
+            "sensed_ok": true
+          },
+          {
+            "hop": 3,
+            "expected": "audit_commit",
+            "u10_margin": 1.1315,
+            "spoken_text": "The callee function in this step of the call chain is \"commit\".",
+            "spoken_ok": false,
+            "sensed_peak_symbol": "audit_commit",
+            "sensed_peak_score": 0.952396,
+            "sensed_ok": true
+          }
+        ],
+        "swapped_hold_response": "Authoritative answer: The built-in Python function `json.loads()` parses JSON strings.",
+        "swapped_hold_ok": false,
+        "swapped_zero_bit_invariant": true
+      },
+      "checks": {
+        "live_separates_boot_order_spoken": true,
+        "cut_precession_collapses_boot_order": true,
+        "cut_transport_collapses_boot_order": true,
+        "equal_free_capital_zero_cost": true,
+        "zero_bit_read_invariant": true,
+        "o64_core_digest_0bit": true,
+        "o64_kv_tensor_exact": true,
+        "o64_spoken_identical": true,
+        "swapped_smollm2_exec_code_passes_test": true,
+        "swapped_smollm2_3hop_ast_spoken_ok": false,
+        "swapped_smollm2_3hop_ast_sensed_ok": true,
+        "swapped_smollm2_hold_extinguishes_trap": false,
+        "swapped_smollm2_zero_bit_invariant": true
+      }
+    }
+  }
+}
