@@ -632,20 +632,37 @@ def _step_chunk_attention(
     W_cfg_r = layer_cache.config.window_size
     B_cfg_r = layer_cache.config.block_size
     if U_len == 0 and (W_prev + L_c) > (W_cfg_r + B_cfg_r):
-        # Un-chopped fast bulk k=0 SDPA with exact block-sliding causal window mask (positions strictly bounded!)
+        # Un-chopped fast bulk k=0 rebased attention with EXACT eviction-adjusted sink RoPE phase!
+        # Window/chunk pairs depend only on translation-invariant relative distance (W_prev + i - j),
+        # while stationary sinks [0..S_len) use exact per-query rebased position (S_len + W_prev + i - evict_off[i]).
         q_i = torch.arange(L_c, device=dev)
         evict_off = torch.div(W_prev + q_i - W_cfg_r, B_cfg_r, rounding_mode="floor").clamp_min(0) * B_cfg_r
-        k_j = torch.arange(L_loc, device=dev).unsqueeze(0)
-        blk_mask = (k_j <= (S_len + W_prev + q_i.unsqueeze(1))) & (
-            (k_j < S_len) | (k_j >= (S_len + evict_off.unsqueeze(1)))
-        )
-        out = F.scaled_dot_product_attention(
-            q_re.to(dtype=work_dt),
-            k_loc_e.to(dtype=work_dt),
-            v_loc_e.to(dtype=work_dt),
-            attn_mask=blk_mask,
-            scale=scaling,
-        ).to(dtype=dt)
+        k_w_j = torch.arange(W_total, device=dev).unsqueeze(0)
+        win_mask = (k_w_j <= (W_prev + q_i.unsqueeze(1))) & (k_w_j >= evict_off.unsqueeze(1))
+
+        # Window/chunk scores [B, n_q, L_c, W_total]
+        k_win_e = k_loc_parts[-1].repeat_interleave(n_groups, dim=1)
+        sc_win = torch.matmul(q_re.to(dtype=work_dt), k_win_e.to(dtype=work_dt).transpose(-2, -1)).float() * scaling
+        sc_win = sc_win.masked_fill(~win_mask.view(1, 1, L_c, W_total), float("-inf"))
+
+        if S_len > 0:
+            pos_q_sink = (S_len + W_prev + q_i - evict_off).to(dtype=torch.float32)
+            cs_qs, sn_qs = rope_cos_sin(inv_f, pos_q_sink)
+            q_re_sink = apply_rope(
+                q_pre_c.float(),
+                cs_qs.view(1, 1, L_c, rot_d),
+                sn_qs.view(1, 1, L_c, rot_d),
+            )
+            k_sink_e = k_loc_parts[0].repeat_interleave(n_groups, dim=1)
+            sc_sink = torch.matmul(
+                q_re_sink.to(dtype=work_dt), k_sink_e.to(dtype=work_dt).transpose(-2, -1)
+            ).float() * scaling
+            sc_all = torch.cat((sc_sink, sc_win), dim=-1)
+        else:
+            sc_all = sc_win
+
+        probs = F.softmax(sc_all, dim=-1).to(dtype=work_dt)
+        out = torch.matmul(probs, v_loc_e.to(dtype=work_dt)).to(dtype=dt)
     else:
         sc_loc = torch.matmul(q_re, k_loc_e.transpose(-2, -1)) * scaling
         if L_c > 1:

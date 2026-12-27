@@ -1285,20 +1285,31 @@ def test_v07_subblock_radar_and_vectorized_bulk_prefill() -> None:
             out_ch32 = model(input_ids=q_one, past_key_values=c_ch32, use_cache=True).logits
     assert float((out_ch8 - out_ch32).abs().max().item()) < 1e-4
 
-    # Rebased un-chopped bulk k=0: finite logits, identical archived block count, and query-tail unfolds cold memory
+    # Rebased un-chopped bulk k=0: EXACT chunk-size invariance across chunk=4 vs chunk=32 vs full-call (history + query!)
     fcfg_re_k0 = FoldKVConfig(
         block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=0,
         cold_bits=3, radar_mode="ir_centroid_clean", radar_subblocks=4, radar_center_bath="unit_centered",
         rebase_positions=True, rebase_sync_heads=True, decode_lock_chart=True,
     )
+    with attach_fold_memory(model, fcfg_re_k0) as c_re_c4:
+        with torch.inference_mode():
+            with c_re_c4.bulk_prefill():
+                h_re_c4 = torch.cat(
+                    [model(input_ids=hist_long[:, i : i + 4], past_key_values=c_re_c4, use_cache=True).logits for i in range(0, hist_long.shape[1], 4)],
+                    dim=1,
+                )
+            q_re_c4 = model(input_ids=q_one, past_key_values=c_re_c4, use_cache=True).logits
     with attach_fold_memory(model, fcfg_re_k0) as c_re_fast:
         with torch.inference_mode():
             with c_re_fast.bulk_prefill():
-                model(input_ids=hist_long, past_key_values=c_re_fast, use_cache=True)
+                h_re_fast = model(input_ids=hist_long, past_key_values=c_re_fast, use_cache=True).logits
             assert c_re_fast.get_layer(0).last_unique_unfolded_tokens == 0.0
             assert len(c_re_fast.get_layer(0).radar_sub_pre) == c_re_fast.get_layer(0).num_archived_blocks * 4
             out_re_q = model(input_ids=q_one, past_key_values=c_re_fast, use_cache=True).logits
             assert c_re_fast.get_layer(0).last_unique_unfolded_tokens > 0.0
             assert torch.isfinite(out_re_q).all()
+    assert float((h_re_c4 - h_re_fast).abs().max().item()) < 1e-5
+    assert float((q_re_c4 - out_re_q).abs().max().item()) < 1e-5
+    assert torch.equal(q_re_c4.argmax(dim=-1), out_re_q.argmax(dim=-1))
 
 

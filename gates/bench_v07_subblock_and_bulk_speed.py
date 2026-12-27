@@ -116,6 +116,8 @@ def main() -> int:
     args = ap.parse_args()
 
     depths = tuple(float(x.strip()) for x in args.depths.split(",") if x.strip())
+    if not depths:
+        raise ValueError("--depths must provide at least one depth fraction in (0, 1)")
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dt = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[args.dtype]
     gpu_name = torch.cuda.get_device_name(0) if dev.type == "cuda" else "CPU"
@@ -140,6 +142,7 @@ def main() -> int:
         "book_sha256": book_sha,
         "prefill_chunk": args.prefill_chunk,
         "seed": args.seed,
+        "seed_16k": 2027,
         "depths": list(depths),
         "hist_len_long": args.hist_len,
         "phase_16k": {},
@@ -233,7 +236,7 @@ def main() -> int:
             )
             out_path.write_text(json.dumps(report, indent=2))
 
-    if args.phase in ("all", "depth131k"):
+    if args.phase in ("all", "depth131k", "frontier"):
         L_long = int(args.hist_len)
         print(f"\n--- Phase B: Varied-Depth {L_long:,} ({L_long/max(1,native_pos):.1f}x Native) Sub-Block & Bulk Speed ---", flush=True)
         tasks_long = build_varied_depth_niah_tasks(
@@ -305,45 +308,48 @@ def main() -> int:
         ]
 
         best_arm: tuple[str, FoldKVConfig] | None = None
-        for aname, fcfg in arms_long:
-            rows = []
-            for ti, it in enumerate(tasks_long):
-                gc.collect()
-                if dev.type == "cuda":
-                    torch.cuda.empty_cache()
-                t_blks = locs_long[ti]["target_block_ids"]
-                r = _run_prefill_and_eval(
-                    model, tok, it, fcfg, task_name="niah_single", device=dev,
-                    prefill_chunk=args.prefill_chunk, record_target_ranks=t_blks,
-                )
-                r["target_depth_frac"] = it["target_depth_frac"]
-                rows.append(r)
-                rs = r.get("rank_summary", {})
-                print(
-                    f"  [{L_long}] {aname} d={it['target_depth_frac']:.2f}: exact={r['exact']} pred={r['pred']!r} ans={r['targets']} "
-                    f"pre={r['prefill_sec']}s ({r['prefill_tok_s']} t/s) ttft={r['ttft_ms']}ms dec={r['decode_tok_s']}t/s "
-                    f"vram={r['peak_vram_mib']:.0f}MiB hit={rs.get('mean_layer_head_hit_frac',0):.2f} "
-                    f"(top16L={rs.get('layers_with_any_top16_hit',0)}/{rs.get('total_folded_layers',0)}, "
-                    f"top48L={rs.get('layers_with_any_top48_hit',0)}/{rs.get('total_folded_layers',0)})",
-                    flush=True,
-                )
-                n_ex = sum(1 for x in rows if x["exact"])
-                mean_p = sum(x["prefill_sec"] for x in rows) / len(rows)
-                report["phase_long_varied_depth"][aname] = {
-                    "config": fcfg.to_dict(),
-                    "exact_count": n_ex,
-                    "n_trials": len(rows),
-                    "mean_recall": round(sum(x["recall"] for x in rows) / len(rows), 4),
-                    "mean_prefill_sec": round(mean_p, 3),
-                    "mean_prefill_tok_s": round(L_long / max(mean_p, 1e-6), 2),
-                    "mean_ttft_ms": round(sum(x["ttft_ms"] for x in rows) / len(rows), 2),
-                    "mean_decode_tok_s": round(sum(x["decode_tok_s"] for x in rows) / len(rows), 2),
-                    "max_vram_mib": round(max(x["peak_vram_mib"] for x in rows), 2),
-                    "rows": rows,
-                }
-                out_path.write_text(json.dumps(report, indent=2))
-            if sum(1 for x in rows if x["exact"]) == len(rows) and best_arm is None:
-                best_arm = (aname, fcfg)
+        if args.phase == "frontier":
+            best_arm = arms_long[1]  # Default frontier candidate: sub4 + unit_centered + sync + lock + adapt48
+        else:
+            for aname, fcfg in arms_long:
+                rows = []
+                for ti, it in enumerate(tasks_long):
+                    gc.collect()
+                    if dev.type == "cuda":
+                        torch.cuda.empty_cache()
+                    t_blks = locs_long[ti]["target_block_ids"]
+                    r = _run_prefill_and_eval(
+                        model, tok, it, fcfg, task_name="niah_single", device=dev,
+                        prefill_chunk=args.prefill_chunk, record_target_ranks=t_blks,
+                    )
+                    r["target_depth_frac"] = it["target_depth_frac"]
+                    rows.append(r)
+                    rs = r.get("rank_summary", {})
+                    print(
+                        f"  [{L_long}] {aname} d={it['target_depth_frac']:.2f}: exact={r['exact']} pred={r['pred']!r} ans={r['targets']} "
+                        f"pre={r['prefill_sec']}s ({r['prefill_tok_s']} t/s) ttft={r['ttft_ms']}ms dec={r['decode_tok_s']}t/s "
+                        f"vram={r['peak_vram_mib']:.0f}MiB hit={rs.get('mean_layer_head_hit_frac',0):.2f} "
+                        f"(top16L={rs.get('layers_with_any_top16_hit',0)}/{rs.get('total_folded_layers',0)}, "
+                        f"top48L={rs.get('layers_with_any_top48_hit',0)}/{rs.get('total_folded_layers',0)})",
+                        flush=True,
+                    )
+                    n_ex = sum(1 for x in rows if x["exact"])
+                    mean_p = sum(x["prefill_sec"] for x in rows) / len(rows)
+                    report["phase_long_varied_depth"][aname] = {
+                        "config": fcfg.to_dict(),
+                        "exact_count": n_ex,
+                        "n_trials": len(rows),
+                        "mean_recall": round(sum(x["recall"] for x in rows) / len(rows), 4),
+                        "mean_prefill_sec": round(mean_p, 3),
+                        "mean_prefill_tok_s": round(L_long / max(mean_p, 1e-6), 2),
+                        "mean_ttft_ms": round(sum(x["ttft_ms"] for x in rows) / len(rows), 2),
+                        "mean_decode_tok_s": round(sum(x["decode_tok_s"] for x in rows) / len(rows), 2),
+                        "max_vram_mib": round(max(x["peak_vram_mib"] for x in rows), 2),
+                        "rows": rows,
+                    }
+                    out_path.write_text(json.dumps(report, indent=2))
+                if rows and sum(1 for x in rows if x["exact"]) == len(rows) and best_arm is None:
+                    best_arm = (aname, fcfg)
 
         # Phase C: Frontier Push to 196,608 (6.0x) & 262,144 (8.0x) if any arm clears 100% across ALL varied depths!
         if args.phase in ("all", "frontier") and best_arm is not None and L_long <= 131072:
