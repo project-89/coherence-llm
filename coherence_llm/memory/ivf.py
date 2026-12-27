@@ -91,6 +91,13 @@ class SphericalIVFIndex:
             num_clusters=int(cent.shape[1]),
         )
 
+    def resident_bytes(self) -> int:
+        """True allocated tensor bytes for IVF cluster centroids and block assignments."""
+        return int(
+            self.centroids.numel() * self.centroids.element_size()
+            + self.assignments.numel() * self.assignments.element_size()
+        )
+
     def extend_blocks(self, new_features_ir: torch.Tensor) -> None:
         """Deterministically assign newly archived blocks ``[n_kv, M_new, D_ir]`` to existing centroids."""
         if new_features_ir.shape[1] == 0:

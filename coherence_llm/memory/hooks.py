@@ -13,6 +13,7 @@ to floating-point precision.
 
 from __future__ import annotations
 
+import inspect
 import math
 import types
 from typing import Any
@@ -76,9 +77,13 @@ def _merge_local_and_unfolded_lse(
     return ((w_loc / denom).unsqueeze(-1) * out_loc + (w_unf / denom).unsqueeze(-1) * out_unf).to(dtype=out_dt)
 
 
-def _validate_attention_mask(attention_mask: torch.Tensor | None) -> None:
+def _validate_attention_mask(attention_mask: torch.Tensor | dict[str, Any] | None) -> None:
     """Fail-closed guard rejecting padded or non-causal attention masks on global FoldKVCache layers."""
     if attention_mask is None:
+        return
+    if isinstance(attention_mask, dict):
+        for v in attention_mask.values():
+            _validate_attention_mask(v)
         return
     if attention_mask.ndim == 2:
         if attention_mask.dtype == torch.bool:
@@ -595,11 +600,51 @@ class FoldMemoryHandle:
         self.model = model
         self.cache = cache
         self._originals: list[tuple[nn.Module, Any]] = []
+        self._pre_hooks: list[Any] = []
         self._attached = False
+
+    def _register_mask_preflight(self, mod: nn.Module) -> None:
+        """Validate raw model-level attention_mask BEFORE mask slicing or any layer mutates cache."""
+        try:
+            params = list(inspect.signature(mod.forward).parameters.keys())
+        except (TypeError, ValueError):
+            params = []
+        am_pos = params.index("attention_mask") if "attention_mask" in params else None
+        pkv_pos = params.index("past_key_values") if "past_key_values" in params else None
+        cache_pos = params.index("cache") if "cache" in params else None
+
+        def _pre_hook(_module: nn.Module, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+            pkv = kwargs.get("cache")
+            if pkv is None and cache_pos is not None and cache_pos < len(args):
+                pkv = args[cache_pos]
+            if pkv is None:
+                pkv = kwargs.get("past_key_values")
+            if pkv is None and pkv_pos is not None and pkv_pos < len(args):
+                pkv = args[pkv_pos]
+            if pkv is None:
+                pkv = kwargs.get("past_key_value")
+            if pkv is None:
+                pkv = self.cache
+            if not isinstance(pkv, FoldKVCache):
+                return
+            if not any(isinstance(ly, FoldKVLayer) and ly.is_global for ly in pkv.layers):
+                return
+
+            am = kwargs.get("attention_mask")
+            if am is None and am_pos is not None and am_pos < len(args):
+                am = args[am_pos]
+            _validate_attention_mask(am)
+
+        self._pre_hooks.append(mod.register_forward_pre_hook(_pre_hook, with_kwargs=True))
 
     def attach(self) -> "FoldMemoryHandle":
         if self._attached:
             return self
+        self._register_mask_preflight(self.model)
+        for sub_attr in ("model", "transformer"):
+            sub = getattr(self.model, sub_attr, None)
+            if isinstance(sub, nn.Module) and sub is not self.model:
+                self._register_mask_preflight(sub)
         layers = get_transformer_layers(self.model)
         for li, layer in enumerate(layers):
             attn = get_attention_module(layer)
@@ -613,6 +658,9 @@ class FoldMemoryHandle:
     def detach(self) -> None:
         if not self._attached:
             return
+        for h in self._pre_hooks:
+            h.remove()
+        self._pre_hooks.clear()
         for attn, orig_fwd in self._originals:
             attn.forward = orig_fwd  # type: ignore[method-assign]
         self._originals.clear()

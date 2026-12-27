@@ -740,6 +740,56 @@ def test_r2_padded_attention_mask_fail_closed() -> None:
                     model(input_ids=x, attention_mask=bad_mask, past_key_values=c_bad, use_cache=True)
             assert c_bad.get_seq_length() == 0
 
+    # Astra R2 Repro A: post-eviction padding on compressed history MUST fail closed BEFORE advancing cache!
+    torch.manual_seed(31)
+    fcfg_ev = FoldKVConfig(block_size=8, sink_tokens=4, window_size=16, k_unfold=2, cold_bits=3)
+    hist_ev = torch.randint(1, 128, (1, 76))
+    extra_ev = torch.tensor([[0, 5, 6]], dtype=torch.long)
+    mask_ev = torch.ones((1, 79), dtype=torch.long)
+    mask_ev[0, 76] = 0
+    with attach_fold_memory(model, fcfg_ev) as c_ev:
+        with torch.inference_mode():
+            model(input_ids=hist_ev, past_key_values=c_ev, use_cache=True)
+        assert [c_ev.get_layer(0).get_seq_length(), c_ev.get_layer(1).get_seq_length()] == [76, 76]
+        with pytest.raises(ValueError, match="attention_mask"):
+            with torch.inference_mode():
+                model(input_ids=extra_ev, attention_mask=mask_ev, past_key_values=c_ev, use_cache=True)
+        assert [c_ev.get_layer(0).get_seq_length(), c_ev.get_layer(1).get_seq_length()] == [76, 76]
+
+    # Astra R2 Repro B: hybrid sliding-first model MUST reject padded mask BEFORE sliding layer 0 mutates cache!
+    torch.manual_seed(32)
+    hyb_cfg = Qwen3Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+        use_sliding_window=True,
+        sliding_window=16,
+        layer_types=["sliding_attention", "full_attention"],
+    )
+    hyb_model = Qwen3ForCausalLM(hyb_cfg).eval()
+    x_retry = torch.randint(1, 128, (2, 2))
+    with attach_fold_memory(hyb_model, fcfg_ev) as c_fresh:
+        with torch.inference_mode():
+            ref_retry = hyb_model(input_ids=x_retry, past_key_values=c_fresh, use_cache=True).logits
+    for bad_mask in (m_left, m_right):
+        with attach_fold_memory(hyb_model, fcfg_ev) as c_hyb:
+            assert not c_hyb.get_layer(0).is_global
+            assert c_hyb.get_layer(1).is_global
+            with pytest.raises(ValueError, match="attention_mask"):
+                with torch.inference_mode():
+                    hyb_model(input_ids=x, attention_mask=bad_mask, past_key_values=c_hyb, use_cache=True)
+            assert [c_hyb.get_layer(0).get_seq_length(), c_hyb.get_layer(1).get_seq_length()] == [0, 0]
+            # Retrying valid input after rejection MUST match a fresh cache identically (0.0 drift!)
+            with torch.inference_mode():
+                got_retry = hyb_model(input_ids=x_retry, past_key_values=c_hyb, use_cache=True).logits
+            assert [c_hyb.get_layer(0).get_seq_length(), c_hyb.get_layer(1).get_seq_length()] == [2, 2]
+            assert float((got_retry - ref_retry).abs().max().item()) == 0.0
+
 
 def test_r2_batch_select_repeat_and_hybrid_crop_atomic() -> None:
     """P1-04 regression: batch_select_indices / batch_repeat_interleave transform all tiers; hybrid crop is atomic."""
@@ -851,21 +901,27 @@ def test_r2_asymmetric_v_head_dim_arena_native_triton_and_accounting() -> None:
                 ) is None
                 assert can_use_triton_fold_kivi3(arena, torch.device("cuda"), d_k) is False
 
-    # P1-07: FoldKVCache.memory_stats exposes both occupied and allocated (resident) cold/radar storage
-    cfg_acc = FoldKVConfig(block_size=8, sink_tokens=4, window_size=8, k_unfold=2, adaptive_k_max=5, cold_bits=3)
+    # P1-07 & P2-A: FoldKVCache.memory_stats exposes occupied, allocated cold/radar, and IVF resident storage
+    cfg_acc = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=8, k_unfold=2, adaptive_k_max=5,
+        cold_bits=3, index_mode="ivf", ivf_clusters=3, ivf_nprobe=1,
+    )
     cache_acc = FoldKVCache(num_layers=1, head_dim=16, config=cfg_acc)
     ly = cache_acc.get_layer(0)
     ly.append_tokens(torch.randn(1, 2, 92, 16), torch.randn(1, 2, 92, 16))
-    ms = cache_acc.memory_stats()
-    assert ms["cold_occupied_mib"] > 0.0
-    assert abs(ms["cold_occupied_mib"] - ms["cold_packed_mib"]) < 1e-9
-    assert ms["cold_resident_mib"] > ms["cold_occupied_mib"]  # 10 blocks inside capacity=16 slab
-    assert ms["radar_resident_mib"] > ms["radar_occupied_mib"]
+    ms_before_ivf = cache_acc.memory_stats()
+    assert ms_before_ivf["cold_occupied_mib"] > 0.0
+    assert abs(ms_before_ivf["cold_occupied_mib"] - ms_before_ivf["cold_packed_mib"]) < 1e-9
+    assert ms_before_ivf["cold_resident_mib"] > ms_before_ivf["cold_occupied_mib"]  # 10 blocks inside capacity=16 slab
+    assert ms_before_ivf["radar_resident_mib"] > ms_before_ivf["radar_occupied_mib"]
 
     # P2-01: select_blocks() returns strictly fixed k_unfold valid blocks even when adaptive_k_max > k_unfold
     q_zero = torch.zeros(1, 2, 1, 16)
     tb_fixed = ly.select_blocks(q_zero, q_pre=q_zero, scaling=1.0)
     assert tb_fixed.shape == (1, 2, 1, 2)
+    ms_after_ivf = cache_acc.memory_stats()
+    assert ms_after_ivf["ivf_resident_mib"] > 0.0
+    assert ms_after_ivf["total_resident_mib"] > ms_before_ivf["total_resident_mib"]
 
     # P1-07: FoldCoreArchive reports allocated direct NumPy arrays honestly even in random mode
     arc_rnd = FoldCoreArchive(FoldCoreArchiveConfig(dim=8, radar_mode="random", seed=1))

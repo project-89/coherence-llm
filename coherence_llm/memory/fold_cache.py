@@ -1111,6 +1111,7 @@ class FoldKVLayer(CacheLayerMixin):
         cold_packed = self.cold_blocks.theoretical_packed_bytes() + self.cold_blocks_pre.theoretical_packed_bytes()
         cold_occupied = self.cold_blocks.occupied_tensor_bytes() + self.cold_blocks_pre.occupied_tensor_bytes()
         cold_resident = self.cold_blocks.allocated_tensor_bytes() + self.cold_blocks_pre.allocated_tensor_bytes()
+        ivf_resident = sum(idx.resident_bytes() for idx in self._ivf_index) if self._ivf_index is not None else 0
         native_bf16 = b_sz * n_kv * self.total_tokens * self.head_dim * 2 * 2
 
         return {
@@ -1119,6 +1120,7 @@ class FoldKVLayer(CacheLayerMixin):
             "radar_bytes": radar_bytes,
             "radar_occupied_bytes": radar_occupied,
             "radar_resident_bytes": radar_resident,
+            "ivf_resident_bytes": ivf_resident,
             "cold_packed_bytes": cold_packed,
             "cold_occupied_bytes": cold_occupied,
             "cold_resident_bytes": cold_resident,
@@ -1272,6 +1274,7 @@ class FoldKVCache(Cache):
             "radar_bytes": 0,
             "radar_occupied_bytes": 0,
             "radar_resident_bytes": 0,
+            "ivf_resident_bytes": 0,
             "cold_packed_bytes": 0,
             "cold_occupied_bytes": 0,
             "cold_resident_bytes": 0,
@@ -1302,6 +1305,7 @@ class FoldKVCache(Cache):
             agg["hot_kv_bytes"]
             + agg["hot_pre_resident_bytes"]
             + agg["radar_resident_bytes"]
+            + agg["ivf_resident_bytes"]
             + agg["cold_resident_bytes"]
         )
         native = max(agg["native_bf16_bytes"], 1)
@@ -1323,6 +1327,7 @@ class FoldKVCache(Cache):
             "radar_index_mib": agg["radar_bytes"] / (1024.0**2),
             "radar_occupied_mib": agg["radar_occupied_bytes"] / (1024.0**2),
             "radar_resident_mib": agg["radar_resident_bytes"] / (1024.0**2),
+            "ivf_resident_mib": agg["ivf_resident_bytes"] / (1024.0**2),
             "cold_packed_mib": agg["cold_packed_bytes"] / (1024.0**2),
             "cold_occupied_mib": agg["cold_occupied_bytes"] / (1024.0**2),
             "cold_resident_mib": agg["cold_resident_bytes"] / (1024.0**2),
