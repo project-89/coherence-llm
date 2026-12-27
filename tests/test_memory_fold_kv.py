@@ -125,7 +125,7 @@ def test_exact_parity_against_stock_hf_qwen3_and_llama() -> None:
 
 def test_streaming_ivf_and_rebased_generate_end_to_end() -> None:
     model = _tiny_qwen3()
-    prompt = torch.randint(0, 128, (1, 160))
+    prompt = torch.randint(1, 128, (1, 160))  # reserve token 0 as pad_token_id=0
 
     # 1. Standard M7+M8 3-bit KIVI + clean IR radar + Semantic IVF
     cfg_ivf = FoldKVConfig(
@@ -212,7 +212,7 @@ def test_depth_adaptive_ir_envelope_and_seam_halo_end_to_end() -> None:
         max_position_embeddings=512,
     )
     model = Qwen3ForCausalLM(cfg_m).eval()
-    prompt = torch.randint(0, 128, (1, 120))
+    prompt = torch.randint(1, 128, (1, 120))  # reserve token 0 as pad_token_id=0
 
     for rebase in (False, True):
         cfg = FoldKVConfig(
@@ -352,7 +352,9 @@ def test_v05_bitpack_arena_cpp_native_and_dense_first_layers() -> None:
     for _ in range(10):
         arena.append(pack_kivi_groupwise(torch.randn(1, 4, 32, 128), torch.randn(1, 4, 32, 128), n_bits=3, group_size=32, offload_to_cpu=True, bit_pack=True))
     assert len(arena) == 10
-    assert arena.resident_tensor_bytes() == arena.theoretical_packed_bytes()
+    assert arena.occupied_tensor_bytes() == arena.theoretical_packed_bytes()
+    assert arena.resident_tensor_bytes() == arena.allocated_tensor_bytes()
+    assert arena.resident_tensor_bytes() > arena.occupied_tensor_bytes()  # capacity=16 > count=10 slack accounted honestly
     uniq = torch.tensor([1, 4, 7, 9], dtype=torch.long)
     native_lib = load_native_kivi_lib()
     if native_lib is not None:
@@ -569,5 +571,306 @@ def test_v051_autodense_bands_and_pr_adaptive_k_causal_invariance() -> None:
         with torch.inference_mode():
             out_rel = model(input_ids=q_chunk, past_key_values=c_rel, use_cache=True).logits
     assert float((out_live - out_rel).abs().max().item()) < 1e-5
+
+
+def test_r2_ivf_causal_and_batch_invariance() -> None:
+    """P1-01 regression: IVF fallback is strictly per-(b, h, q), chunk-invariant, and batch-row independent."""
+    torch.manual_seed(123)
+    cfg_m = Qwen3Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    torch.manual_seed(1)
+    hist = torch.randint(0, 128, (1, 108))
+    fcfg = FoldKVConfig(
+        block_size=8,
+        sink_tokens=4,
+        window_size=16,
+        k_unfold=2,
+        adaptive_k_max=3,
+        adaptive_k_prefill=True,
+        cold_bits=3,
+        radar_mode="ir_centroid_clean",
+        index_mode="ivf",
+        ivf_clusters=3,
+        ivf_nprobe=1,
+        rebase_positions=True,
+    )
+
+    # 1. Exact Astra P1-01 repro: suffix [23, 15] vs [23, 62] must give 0.0 diff on first suffix token!
+    outs_first = []
+    for second_tok in (15, 62):
+        suf = torch.tensor([[23, second_tok]], dtype=torch.long)
+        with attach_fold_memory(model, fcfg) as cache:
+            with torch.inference_mode():
+                model(input_ids=hist, past_key_values=cache, use_cache=True)
+                logits = model(input_ids=suf, past_key_values=cache, use_cache=True).logits
+            outs_first.append(logits[:, 0, :])
+    diff_future = float((outs_first[0] - outs_first[1]).abs().max().item())
+    assert diff_future < 1e-6, f"IVF future-token leakage detected: diff={diff_future}"
+
+    # 2. Batch-row independence under IVF (batch=2 vs solo batch=1)
+    hist2 = torch.cat([hist, torch.randint(0, 128, (1, 108))], dim=0)
+    suf_solo = torch.tensor([[23, 15]], dtype=torch.long)
+    suf_b2 = torch.tensor([[23, 15], [44, 99]], dtype=torch.long)
+    with attach_fold_memory(model, fcfg) as c_b2:
+        with torch.inference_mode():
+            model(input_ids=hist2, past_key_values=c_b2, use_cache=True)
+            logits_b2 = model(input_ids=suf_b2, past_key_values=c_b2, use_cache=True).logits
+    with attach_fold_memory(model, fcfg) as c_s1:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=c_s1, use_cache=True)
+            logits_s1 = model(input_ids=suf_solo, past_key_values=c_s1, use_cache=True).logits
+    diff_batch = float((logits_b2[:1] - logits_s1).abs().max().item())
+    assert diff_batch < 1e-5, f"IVF batch independence failed: diff={diff_batch}"
+
+    # 3. Anchor-doubling IVF exact parity across streaming vs LivingCache reload & chunk-vs-token
+    import tempfile
+    from coherence_llm.memory import LivingCache
+
+    with attach_fold_memory(model, fcfg) as c_live:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=c_live, use_cache=True)
+        with tempfile.TemporaryDirectory() as td:
+            p, _ = LivingCache.save(c_live, f"{td}/ivf.lcache")
+            c_rel = LivingCache.load(p, device="cpu", verify=True)
+        with torch.inference_mode():
+            out_live = model(input_ids=suf_solo, past_key_values=c_live, use_cache=True).logits
+    with attach_fold_memory(model, c_rel):
+        with torch.inference_mode():
+            out_rel = model(input_ids=suf_solo, past_key_values=c_rel, use_cache=True).logits
+    assert float((out_live - out_rel).abs().max().item()) < 1e-5
+
+
+def test_r2_eviction_boundary_chunk_vs_token_invariance() -> None:
+    """P1-02 regression: chunk-vs-token invariance holds across W+B eviction boundaries and micro-tiling."""
+    torch.manual_seed(123)
+    cfg_m = Qwen3Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    torch.manual_seed(7)
+    hist = torch.randint(0, 128, (1, 76))
+    q_cross = torch.randint(0, 128, (1, 12))  # Crosses W+B eviction boundary mid-chunk at token 8!
+
+    for rebase in (False, True):
+        for halo in (0, 2):
+            fcfg = FoldKVConfig(
+                block_size=8,
+                sink_tokens=4,
+                window_size=16,
+                k_unfold=2,
+                adaptive_k_max=5,
+                adaptive_k_prefill=True,
+                cold_bits=3,
+                radar_mode="depth_adaptive_ir",
+                seam_halo=halo,
+                dense_layers=(0, 3),
+                rebase_positions=rebase,
+            )
+            with attach_fold_memory(model, fcfg) as c_chunk:
+                with torch.inference_mode():
+                    model(input_ids=hist, past_key_values=c_chunk, use_cache=True)
+                    logits_chunk = model(input_ids=q_cross, past_key_values=c_chunk, use_cache=True).logits
+            with attach_fold_memory(model, fcfg) as c_tok:
+                with torch.inference_mode():
+                    model(input_ids=hist, past_key_values=c_tok, use_cache=True)
+                    tok_parts = [
+                        model(input_ids=q_cross[:, ti : ti + 1], past_key_values=c_tok, use_cache=True).logits
+                        for ti in range(q_cross.shape[1])
+                    ]
+                    logits_tok = torch.cat(tok_parts, dim=1)
+            diff = float((logits_chunk - logits_tok).abs().max().item())
+            assert diff < 1e-5, f"Crossing-eviction invariance failed (rebase={rebase}, halo={halo}): diff={diff}"
+
+    # Also exercise multi-tile _micro_tiled_unfolded_fallback (L_c = 40 > Q_TILE = 32)
+    fcfg_mt = FoldKVConfig(
+        block_size=40, sink_tokens=4, window_size=40, k_unfold=2,
+        cold_bits=3, radar_mode="depth_adaptive_ir", seam_halo=4, rebase_positions=True,
+    )
+    seq_mt = torch.randint(0, 128, (1, 168))
+    with attach_fold_memory(model, fcfg_mt) as c_mt_chunk:
+        with torch.inference_mode():
+            out_mt_c = model(input_ids=seq_mt, past_key_values=c_mt_chunk, use_cache=True).logits
+    with attach_fold_memory(model, fcfg_mt) as c_mt_half:
+        with torch.inference_mode():
+            p1 = model(input_ids=seq_mt[:, :128], past_key_values=c_mt_half, use_cache=True).logits
+            p2 = model(input_ids=seq_mt[:, 128:], past_key_values=c_mt_half, use_cache=True).logits
+            out_mt_h = torch.cat([p1, p2], dim=1)
+    assert float((out_mt_c - out_mt_h).abs().max().item()) < 1e-5
+
+
+def test_r2_padded_attention_mask_fail_closed() -> None:
+    """P1-03 regression: global FoldKVCache rejects padded attention_mask fail-closed without mutating cache."""
+    import pytest
+
+    model = _tiny_qwen3()
+    fcfg = FoldKVConfig(block_size=8, sink_tokens=4, window_size=16, k_unfold=2, cold_bits=3, dense_layers=(0,))
+    x = torch.randint(0, 128, (2, 12))
+    m_ones = torch.ones((2, 12), dtype=torch.long)
+    m_left = torch.tensor([[0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1], [1] * 12], dtype=torch.long)
+    m_right = torch.tensor([[1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0], [1] * 12], dtype=torch.long)
+
+    # All-ones (unpadded) attention_mask succeeds cleanly
+    with attach_fold_memory(model, fcfg) as c_ok:
+        with torch.inference_mode():
+            out_ok = model(input_ids=x, attention_mask=m_ones, past_key_values=c_ok, use_cache=True)
+        assert out_ok.logits.shape == (2, 12, 128)
+        assert c_ok.get_seq_length() == 12
+
+    # Left-padded and right-padded masks fail closed BEFORE mutating layer caches
+    for bad_mask in (m_left, m_right):
+        with attach_fold_memory(model, fcfg) as c_bad:
+            with pytest.raises(ValueError, match="attention_mask"):
+                with torch.inference_mode():
+                    model(input_ids=x, attention_mask=bad_mask, past_key_values=c_bad, use_cache=True)
+            assert c_bad.get_seq_length() == 0
+
+
+def test_r2_batch_select_repeat_and_hybrid_crop_atomic() -> None:
+    """P1-04 regression: batch_select_indices / batch_repeat_interleave transform all tiers; hybrid crop is atomic."""
+    import pytest
+
+    torch.manual_seed(31)
+    cfg_m = Qwen3Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    h0 = torch.randint(0, 128, (1, 76))
+    h1 = torch.randint(0, 128, (1, 76))
+    q0 = torch.randint(0, 128, (1, 4))
+    q1 = torch.randint(0, 128, (1, 4))
+
+    fcfg = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=3, cold_bits=3,
+        radar_mode="depth_adaptive_ir", index_mode="ivf", ivf_clusters=3, ivf_nprobe=2,
+        dense_layers=(0,), rebase_positions=True,
+    )
+
+    # 1. Swapping batch rows [1, 0] matches fresh prefill of [h1, h0]
+    with attach_fold_memory(model, fcfg) as c_swap:
+        with torch.inference_mode():
+            model(input_ids=torch.cat([h0, h1], dim=0), past_key_values=c_swap, use_cache=True)
+            c_swap.batch_select_indices(torch.tensor([1, 0], dtype=torch.long))
+            out_swap = model(input_ids=torch.cat([q1, q0], dim=0), past_key_values=c_swap, use_cache=True).logits
+
+    with attach_fold_memory(model, fcfg) as c_ref:
+        with torch.inference_mode():
+            model(input_ids=torch.cat([h1, h0], dim=0), past_key_values=c_ref, use_cache=True)
+            out_ref = model(input_ids=torch.cat([q1, q0], dim=0), past_key_values=c_ref, use_cache=True).logits
+
+    assert float((out_swap - out_ref).abs().max().item()) < 1e-5
+
+    # 2. batch_repeat_interleave(2) matches independent rows cleanly
+    with attach_fold_memory(model, fcfg) as c_rep:
+        with torch.inference_mode():
+            model(input_ids=torch.cat([h1, h0], dim=0), past_key_values=c_rep, use_cache=True)
+            c_rep.batch_repeat_interleave(2)
+            out_rep = model(input_ids=torch.cat([q1, q1, q0, q0], dim=0), past_key_values=c_rep, use_cache=True).logits
+    assert float((out_rep[0] - out_ref[0]).abs().max().item()) < 1e-5
+    assert float((out_rep[1] - out_ref[0]).abs().max().item()) < 1e-5
+    assert float((out_rep[2] - out_ref[1]).abs().max().item()) < 1e-5
+    assert float((out_rep[3] - out_ref[1]).abs().max().item()) < 1e-5
+
+    # 3. Hybrid crop into archived range fails BEFORE mutating dense layer 0!
+    with attach_fold_memory(model, fcfg) as c_hyb:
+        with torch.inference_mode():
+            model(input_ids=h0, past_key_values=c_hyb, use_cache=True)
+        assert [c_hyb.get_layer(0).get_seq_length(), c_hyb.get_layer(1).get_seq_length()] == [76, 76]
+        with pytest.raises(ValueError, match="compressed cold archive"):
+            c_hyb.crop(32)
+        # Zero mutation on failure!
+        assert [c_hyb.get_layer(0).get_seq_length(), c_hyb.get_layer(1).get_seq_length()] == [76, 76]
+        # Valid hot-window tail crop works coherently on both layers
+        c_hyb.crop(-2)
+        assert [c_hyb.get_layer(0).get_seq_length(), c_hyb.get_layer(1).get_seq_length()] == [74, 74]
+        # Explicit full reset crop(0) resets both layers coherently
+        c_hyb.crop(0)
+        assert [c_hyb.get_layer(0).get_seq_length(), c_hyb.get_layer(1).get_seq_length()] == [0, 0]
+
+
+def test_r2_asymmetric_v_head_dim_arena_native_triton_and_accounting() -> None:
+    """P1-05, P1-07, P2-01 regressions: asymmetric K/V dims, allocated vs occupied memory, fixed select_blocks."""
+    from coherence_llm.foldcore_archive import FoldCoreArchive, FoldCoreArchiveConfig
+    from coherence_llm.memory import PackedKIVIArena
+    from coherence_llm.memory.native_kivi import unpack_kivi3_arena_cpu_native
+    from coherence_llm.memory.triton_fold_attn import can_use_triton_fold_kivi3
+
+    torch.manual_seed(42)
+    for d_k, d_v in ((32, 12), (16, 24), (32, 16)):
+        for nb in (3, 4, None):
+            arena = PackedKIVIArena()
+            blocks = []
+            for _ in range(3):
+                k = torch.randn(1, 2, 16, d_k)
+                v = torch.randn(1, 2, 16, d_v)
+                blk = pack_kivi_groupwise(k, v, n_bits=nb, group_size=16, offload_to_cpu=True, bit_pack=True)
+                blocks.append(blk)
+                arena.append(blk)
+            assert arena.head_dim == d_k and arena.v_head_dim == d_v
+            assert arena[0].resolved_head_dim() == d_k
+            assert arena[0].resolved_v_head_dim() == d_v
+            assert arena.allocated_tensor_bytes() >= arena.occupied_tensor_bytes()
+
+            uniq = torch.tensor([0, 2], dtype=torch.long)
+            k_u, v_u = arena.unpack_unique(uniq, device=torch.device("cpu"), dtype=torch.float32)
+            assert k_u.shape == (1, 2, 2, 16, d_k)
+            assert v_u.shape == (1, 2, 2, 16, d_v)
+            for ui, bid in enumerate((0, 2)):
+                rk, rv = unpack_kivi_groupwise(blocks[bid], device="cpu", dtype=torch.float32)
+                assert float((k_u[:, :, ui] - rk).abs().max().item()) == 0.0
+                assert float((v_u[:, :, ui] - rv).abs().max().item()) == 0.0
+
+            if nb == 3:
+                # Defensive native C++ guard must return None cleanly on asymmetric K/V widths (no over-read!)
+                assert unpack_kivi3_arena_cpu_native(
+                    arena.k_codes, arena.k_min, arena.k_scale,  # type: ignore[arg-type]
+                    arena.v_codes, arena.v_min, arena.v_scale,  # type: ignore[arg-type]
+                    uniq, n_tok=16, d_h=d_k,
+                ) is None
+                assert can_use_triton_fold_kivi3(arena, torch.device("cuda"), d_k) is False
+
+    # P1-07: FoldKVCache.memory_stats exposes both occupied and allocated (resident) cold/radar storage
+    cfg_acc = FoldKVConfig(block_size=8, sink_tokens=4, window_size=8, k_unfold=2, adaptive_k_max=5, cold_bits=3)
+    cache_acc = FoldKVCache(num_layers=1, head_dim=16, config=cfg_acc)
+    ly = cache_acc.get_layer(0)
+    ly.append_tokens(torch.randn(1, 2, 92, 16), torch.randn(1, 2, 92, 16))
+    ms = cache_acc.memory_stats()
+    assert ms["cold_occupied_mib"] > 0.0
+    assert abs(ms["cold_occupied_mib"] - ms["cold_packed_mib"]) < 1e-9
+    assert ms["cold_resident_mib"] > ms["cold_occupied_mib"]  # 10 blocks inside capacity=16 slab
+    assert ms["radar_resident_mib"] > ms["radar_occupied_mib"]
+
+    # P2-01: select_blocks() returns strictly fixed k_unfold valid blocks even when adaptive_k_max > k_unfold
+    q_zero = torch.zeros(1, 2, 1, 16)
+    tb_fixed = ly.select_blocks(q_zero, q_pre=q_zero, scaling=1.0)
+    assert tb_fixed.shape == (1, 2, 1, 2)
+
+    # P1-07: FoldCoreArchive reports allocated direct NumPy arrays honestly even in random mode
+    arc_rnd = FoldCoreArchive(FoldCoreArchiveConfig(dim=8, radar_mode="random", seed=1))
+    acct = arc_rnd.memory_byte_accounting()
+    assert acct["hot_radar_index_bytes"] == 0
+    assert acct["hot_allocated_arrays_bytes"] > 0
 
 

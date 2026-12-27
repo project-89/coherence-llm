@@ -319,13 +319,41 @@ def unpack_kivi_groupwise(
     return k_rec.to(dtype=dtype), v_rec.to(dtype=dtype)
 
 
+def ensure_bit_packed_block(blk: PackedKIVIBlock) -> PackedKIVIBlock:
+    """Losslessly upgrade an unpacked quantized ``PackedKIVIBlock`` to bit-packed storage."""
+    if (
+        blk.n_bits in (1, 2, 3, 4)
+        and not blk.bit_packed
+        and blk.k_codes is not None
+        and blk.v_codes is not None
+    ):
+        d_k = blk.resolved_head_dim()
+        d_v = blk.resolved_v_head_dim()
+        return PackedKIVIBlock(
+            n_bits=blk.n_bits,
+            group_size=blk.group_size,
+            n_tokens=blk.n_tokens,
+            k_codes=bitpack_last_dim(blk.k_codes, blk.n_bits),
+            k_min=blk.k_min,
+            k_scale=blk.k_scale,
+            v_codes=bitpack_last_dim(blk.v_codes, blk.n_bits),
+            v_min=blk.v_min,
+            v_scale=blk.v_scale,
+            k_pad=blk.k_pad,
+            bit_packed=True,
+            head_dim=d_k,
+            v_head_dim=d_v,
+        )
+    return blk
+
+
 class PackedKIVIArena:
     """Contiguous block-indexed slab arena for cold ``PackedKIVIBlock`` entries.
 
     Stores all blocks along ``dim=0`` in pre-allocated contiguous tensors (growing in
-    modest +64/+128 increments so resident memory tracks the true bit-packed floor with
-    minimal slack). Eliminates per-block Python ``torch.stack`` overhead and exposes raw
-    contiguous pointers for compiled C++17 and fused Triton CUDA kernels.
+    modest +16/+64/+128 increments so allocated resident memory tracks the true bit-packed
+    payload closely with bounded capacity slack). Eliminates per-block Python ``torch.stack``
+    overhead and exposes raw contiguous pointers for compiled C++17 and fused Triton CUDA kernels.
 
     Supports sequence operations (``len``, ``bool``, ``[i]``, iteration) for drop-in
     compatibility with existing callers and tests.
@@ -340,12 +368,13 @@ class PackedKIVIArena:
         self.k_pad: int = 0
         self.bit_packed: bool = False
         self.head_dim: int = 0
+        self.v_head_dim: int = 0
         self.k_exact: torch.Tensor | None = None
         self.v_exact: torch.Tensor | None = None
-        self.k_codes: torch.Tensor | None = None   # [cap, B, n_kv, n_g, g_eff, d_packed]
-        self.k_min: torch.Tensor | None = None     # [cap, B, n_kv, n_g, 1, d_h]
+        self.k_codes: torch.Tensor | None = None   # [cap, B, n_kv, n_g, g_eff, d_k_packed]
+        self.k_min: torch.Tensor | None = None     # [cap, B, n_kv, n_g, 1, d_k]
         self.k_scale: torch.Tensor | None = None
-        self.v_codes: torch.Tensor | None = None   # [cap, B, n_kv, n_tok, d_packed]
+        self.v_codes: torch.Tensor | None = None   # [cap, B, n_kv, n_tok, d_v_packed]
         self.v_min: torch.Tensor | None = None     # [cap, B, n_kv, n_tok, 1]
         self.v_scale: torch.Tensor | None = None
 
@@ -390,6 +419,36 @@ class PackedKIVIArena:
             self.k_pad = blk.k_pad
             self.bit_packed = blk.bit_packed
             self.head_dim = blk.resolved_head_dim()
+            self.v_head_dim = blk.resolved_v_head_dim()
+        else:
+            if blk.n_bits != self.n_bits:
+                raise ValueError(f"PackedKIVIArena n_bits mismatch: arena={self.n_bits}, block={blk.n_bits}")
+            blk_dk = blk.resolved_head_dim()
+            blk_dv = blk.resolved_v_head_dim()
+            if blk_dk != self.head_dim or blk_dv != self.v_head_dim:
+                raise ValueError(
+                    f"PackedKIVIArena head dim mismatch: arena=({self.head_dim}, {self.v_head_dim}), "
+                    f"block=({blk_dk}, {blk_dv})"
+                )
+            if self.n_bits in (1, 2, 3, 4) and blk.bit_packed != self.bit_packed:
+                if self.bit_packed and not blk.bit_packed:
+                    blk = ensure_bit_packed_block(blk)
+                elif not self.bit_packed and blk.bit_packed and blk.k_codes is not None and blk.v_codes is not None:
+                    blk = PackedKIVIBlock(
+                        n_bits=blk.n_bits,
+                        group_size=blk.group_size,
+                        n_tokens=blk.n_tokens,
+                        k_codes=bitunpack_last_dim(blk.k_codes, self.n_bits, self.head_dim),
+                        k_min=blk.k_min,
+                        k_scale=blk.k_scale,
+                        v_codes=bitunpack_last_dim(blk.v_codes, self.n_bits, self.v_head_dim),
+                        v_min=blk.v_min,
+                        v_scale=blk.v_scale,
+                        k_pad=blk.k_pad,
+                        bit_packed=False,
+                        head_dim=self.head_dim,
+                        v_head_dim=self.v_head_dim,
+                    )
         if self.count >= self.capacity:
             self._grow(self.count + 1, blk)
         idx = self.count
@@ -411,6 +470,25 @@ class PackedKIVIArena:
             self.v_scale[idx].copy_(blk.v_scale)
         self.count += 1
 
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        """Repeat all archived blocks along the batch axis (``dim=1``)."""
+        if repeats == 1 or self.count == 0:
+            return
+        for attr in ("k_exact", "v_exact", "k_codes", "k_min", "k_scale", "v_codes", "v_min", "v_scale"):
+            t = getattr(self, attr)
+            if t is not None:
+                setattr(self, attr, t.repeat_interleave(repeats, dim=1).contiguous())
+
+    def batch_select_indices(self, indices: torch.Tensor) -> None:
+        """Select batch rows across all archived blocks along the batch axis (``dim=1``)."""
+        if self.count == 0:
+            return
+        for attr in ("k_exact", "v_exact", "k_codes", "k_min", "k_scale", "v_codes", "v_min", "v_scale"):
+            t = getattr(self, attr)
+            if t is not None:
+                idx = indices.to(device=t.device, dtype=torch.long)
+                setattr(self, attr, t.index_select(1, idx).contiguous())
+
     def __getitem__(self, idx: int) -> PackedKIVIBlock:
         if idx < 0:
             idx += self.count
@@ -427,6 +505,7 @@ class PackedKIVIArena:
                 k_pad=self.k_pad,
                 bit_packed=False,
                 head_dim=self.head_dim,
+                v_head_dim=self.v_head_dim,
             )
         assert self.k_codes is not None and self.k_min is not None and self.k_scale is not None
         assert self.v_codes is not None and self.v_min is not None and self.v_scale is not None
@@ -443,6 +522,7 @@ class PackedKIVIArena:
             k_pad=self.k_pad,
             bit_packed=self.bit_packed,
             head_dim=self.head_dim,
+            v_head_dim=self.v_head_dim,
         )
 
     def __iter__(self) -> Iterator[PackedKIVIBlock]:
@@ -454,7 +534,8 @@ class PackedKIVIArena:
             return 0
         return self.count * self[0].theoretical_packed_bytes
 
-    def resident_tensor_bytes(self) -> int:
+    def occupied_tensor_bytes(self) -> int:
+        """Logical active payload bytes across occupied slices ``[:count]`` (excludes unused slab slack)."""
         if self.count == 0:
             return 0
         total = 0
@@ -469,9 +550,29 @@ class PackedKIVIArena:
             self.v_scale,
         ):
             if t is not None:
-                # Active occupied slice bytes (arena slack bounded by +64/+128 blocks)
                 total += int(t[: self.count].numel() * t.element_size())
         return total
+
+    def allocated_tensor_bytes(self) -> int:
+        """True allocated backing-tensor bytes in RAM/VRAM across full capacity ``[capacity]``."""
+        total = 0
+        for t in (
+            self.k_exact,
+            self.v_exact,
+            self.k_codes,
+            self.k_min,
+            self.k_scale,
+            self.v_codes,
+            self.v_min,
+            self.v_scale,
+        ):
+            if t is not None:
+                total += int(t.numel() * t.element_size())
+        return total
+
+    def resident_tensor_bytes(self) -> int:
+        """True allocated resident backing-tensor bytes in RAM/VRAM (includes slab growth slack)."""
+        return self.allocated_tensor_bytes()
 
     def unpack_unique(
         self,
@@ -480,11 +581,11 @@ class PackedKIVIArena:
         device: torch.device,
         dtype: torch.dtype,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Fast contiguous gather + dequant of unique block IDs -> ``[B, n_kv, U_uniq, n_tok, d_h]``."""
+        """Fast contiguous gather + dequant of unique block IDs -> ``([B, n_kv, U_uniq, n_tok, d_k], [..., d_v])``."""
         if self.n_bits is None or self.n_bits >= 16:
             assert self.k_exact is not None and self.v_exact is not None
             idx = uniq_t.to(device=self.k_exact.device, dtype=torch.long)
-            # [U_u, B, n_kv, T, d_h] -> [B, n_kv, U_u, T, d_h]
+            # [U_u, B, n_kv, T, d] -> [B, n_kv, U_u, T, d]
             k_s = self.k_exact.index_select(0, idx).permute(1, 2, 0, 3, 4).to(device=device, dtype=dtype)
             v_s = self.v_exact.index_select(0, idx).permute(1, 2, 0, 3, 4).to(device=device, dtype=dtype)
             return k_s, v_s
@@ -492,8 +593,14 @@ class PackedKIVIArena:
         assert self.k_codes is not None and self.k_min is not None and self.k_scale is not None
         assert self.v_codes is not None and self.v_min is not None and self.v_scale is not None
 
-        # Fast path: C++17 native fused 3-bit CPU unpack when cold arena is on CPU
-        if self.bit_packed and self.n_bits == 3 and self.k_codes.device.type == "cpu":
+        # Fast path: C++17 native fused 3-bit CPU unpack (symmetric head_dim == v_head_dim only)
+        if (
+            self.bit_packed
+            and self.n_bits == 3
+            and self.k_codes.device.type == "cpu"
+            and self.v_head_dim == self.head_dim
+            and int(self.v_codes.shape[-1]) == int(self.k_codes.shape[-1])
+        ):
             native_res = unpack_kivi3_arena_cpu_native(
                 self.k_codes,
                 self.k_min,
@@ -518,7 +625,7 @@ class PackedKIVIArena:
 
         if self.bit_packed:
             kc_raw = bitunpack_last_dim(kc_raw, self.n_bits, self.head_dim)
-            vc_raw = bitunpack_last_dim(vc_raw, self.n_bits, self.head_dim)
+            vc_raw = bitunpack_last_dim(vc_raw, self.n_bits, self.v_head_dim)
 
         kc = kc_raw.to(dtype=torch.float32)
         # [U_u, B, n_kv, n_g, g_eff, d_h] -> [B, n_kv, U_u, n_g * g_eff, d_h]

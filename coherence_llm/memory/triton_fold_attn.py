@@ -235,7 +235,11 @@ def can_use_triton_fold_kivi3(
         return False
     if arena.count == 0 or arena.n_bits != 3 or not arena.bit_packed:
         return False
-    if arena.k_codes is None or not arena.k_codes.is_cuda:
+    if arena.k_codes is None or arena.v_codes is None or not arena.k_codes.is_cuda:
+        return False
+    if arena.v_head_dim != arena.head_dim or arena.v_head_dim != d_h:
+        return False
+    if int(arena.v_codes.shape[-1]) != int(arena.k_codes.shape[-1]):
         return False
     # Require power-of-two head_dim >= 32 (so HALF_D >= 16 satisfies tl.dot TensorCore min K=16)
     if d_h < 32 or (d_h & (d_h - 1)) != 0 or d_h > 256:

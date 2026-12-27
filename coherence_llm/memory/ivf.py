@@ -70,16 +70,36 @@ class SphericalIVFIndex:
         *,
         num_clusters: int = 32,
         n_iters: int = 10,
+        anchor_blocks: int | None = None,
     ) -> "SphericalIVFIndex":
-        cent, assign = spherical_kmeans_per_head(
-            features_ir, num_clusters=num_clusters, n_iters=n_iters
-        )
+        n_blocks = int(features_ir.shape[1])
+        if anchor_blocks is not None and 0 < anchor_blocks < n_blocks:
+            cent, assign_anc = spherical_kmeans_per_head(
+                features_ir[:, :anchor_blocks, :], num_clusters=num_clusters, n_iters=n_iters
+            )
+            tail = F.normalize(features_ir[:, anchor_blocks:, :].float(), p=2, dim=-1, eps=1e-6)
+            assign_tail = torch.bmm(tail, cent.transpose(1, 2)).argmax(dim=-1)
+            assign = torch.cat([assign_anc, assign_tail], dim=1)
+        else:
+            cent, assign = spherical_kmeans_per_head(
+                features_ir, num_clusters=num_clusters, n_iters=n_iters
+            )
         return cls(
             centroids=cent,
             assignments=assign,
-            num_blocks=int(features_ir.shape[1]),
+            num_blocks=n_blocks,
             num_clusters=int(cent.shape[1]),
         )
+
+    def extend_blocks(self, new_features_ir: torch.Tensor) -> None:
+        """Deterministically assign newly archived blocks ``[n_kv, M_new, D_ir]`` to existing centroids."""
+        if new_features_ir.shape[1] == 0:
+            return
+        cent = self.centroids.to(device=new_features_ir.device, dtype=torch.float32)
+        xn = F.normalize(new_features_ir.float(), p=2, dim=-1, eps=1e-6)
+        new_assign = torch.bmm(xn, cent.transpose(1, 2)).argmax(dim=-1).to(device=self.assignments.device)
+        self.assignments = torch.cat([self.assignments, new_assign], dim=1)
+        self.num_blocks = int(self.assignments.shape[1])
 
     def probe(
         self,

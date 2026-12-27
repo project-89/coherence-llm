@@ -76,6 +76,49 @@ def _merge_local_and_unfolded_lse(
     return ((w_loc / denom).unsqueeze(-1) * out_loc + (w_unf / denom).unsqueeze(-1) * out_unf).to(dtype=out_dt)
 
 
+def _validate_attention_mask(attention_mask: torch.Tensor | None) -> None:
+    """Fail-closed guard rejecting padded or non-causal attention masks on global FoldKVCache layers."""
+    if attention_mask is None:
+        return
+    if attention_mask.ndim == 2:
+        if attention_mask.dtype == torch.bool:
+            has_masked = not bool(attention_mask.all().item())
+        else:
+            has_masked = bool((attention_mask <= 0).any().item())
+        if has_masked:
+            raise ValueError(
+                "FoldKVCache global attention does not support padded attention_mask batches; "
+                "pass unpadded inputs or run variable-length sequences separately with batch_size=1."
+            )
+        return
+    if attention_mask.ndim == 4:
+        L_qm = int(attention_mask.shape[-2])
+        L_kvm = int(attention_mask.shape[-1])
+        if L_kvm < L_qm:
+            raise ValueError(
+                f"FoldKVCache global attention received invalid 4D attention_mask shape {tuple(attention_mask.shape)}."
+            )
+        past_len = L_kvm - L_qm
+        dev = attention_mask.device
+        q_idx = torch.arange(L_qm, device=dev).unsqueeze(1) + past_len
+        k_idx = torch.arange(L_kvm, device=dev).unsqueeze(0)
+        causal_valid = (k_idx <= q_idx).view(1, 1, L_qm, L_kvm)
+        if attention_mask.dtype == torch.bool:
+            has_masked = bool((causal_valid & (~attention_mask)).any().item())
+        else:
+            has_masked = bool((causal_valid & (attention_mask < -1e-4)).any().item())
+        if has_masked:
+            raise ValueError(
+                "FoldKVCache global attention does not support padded or non-causal 4D attention_mask batches; "
+                "pass unpadded inputs or run variable-length sequences separately with batch_size=1."
+            )
+        return
+    raise ValueError(
+        f"FoldKVCache global attention received unsupported attention_mask rank {attention_mask.ndim} "
+        f"(shape {tuple(attention_mask.shape)})."
+    )
+
+
 def _make_fold_attention_forward(
     orig_forward: Any,
     layer_idx: int,
@@ -123,6 +166,8 @@ def _make_fold_attention_forward(
             if past_key_values is not None:
                 fwd_kwargs["past_key_values"] = past_key_values
             return orig_forward(hidden_states, **fwd_kwargs)
+
+        _validate_attention_mask(attention_mask)
 
         B_batch, L_q, _ = hidden_states.shape
         dev, dt = hidden_states.device, hidden_states.dtype
@@ -183,50 +228,50 @@ def _make_fold_attention_forward(
             attn_out = attn_out.transpose(1, 2).reshape(B_batch, L_q, -1).contiguous()
             return self.o_proj(attn_out), None
 
-        # Streaming chunked prefill when L_q > window_size (Gate 16A Part 2: 100% compressed prefill!)
-        W_chunk = max(layer_cache.config.block_size, layer_cache.config.window_size)
-        if L_q > W_chunk:
-            out_parts = []
-            start_pos = layer_cache.total_tokens
-            for c0 in range(0, L_q, W_chunk):
-                c1 = min(L_q, c0 + W_chunk)
-                pos_c = torch.arange(start_pos + c0, start_pos + c1, device=dev, dtype=torch.float32)
-                out_c = _step_chunk_attention(
-                    layer_cache=layer_cache,
-                    q_lab_c=q_lab[:, :, c0:c1, :],
-                    q_pre_c=q_pre[:, :, c0:c1, :],
-                    k_lab_c=k_lab[:, :, c0:c1, :],
-                    k_pre_c=k_pre[:, :, c0:c1, :],
-                    v_c=v_raw[:, :, c0:c1, :],
-                    pos_c=pos_c,
-                    n_q=n_q,
-                    n_kv=n_kv,
-                    n_groups=n_groups,
-                    d_h=d_h,
-                    scaling=scaling,
-                )
-                out_parts.append(out_c)
-            attn_out = torch.cat(out_parts, dim=2)
-        else:
-            pos_c = (
-                cache_position.to(device=dev, dtype=torch.float32)
-                if cache_position is not None
-                else torch.arange(layer_cache.total_tokens, layer_cache.total_tokens + L_q, device=dev, dtype=torch.float32)
-            )
-            attn_out = _step_chunk_attention(
+        # Split strictly at exact sink-fill / block-eviction boundaries so chunked execution
+        # matches token-by-token execution across all chunk sizes (zero schedule drift).
+        S_cfg = layer_cache.config.sink_tokens
+        W_cfg = layer_cache.config.window_size
+        B_cfg = layer_cache.config.block_size
+        W_chunk = max(B_cfg, W_cfg)
+        allow_adapt_call = (
+            int(layer_cache.config.adaptive_k_max) > layer_cache.config.k_unfold
+            and (bool(layer_cache.config.adaptive_k_prefill) or L_q == 1)
+        )
+        start_pos = layer_cache.total_tokens
+        pos_full = (
+            cache_position.to(device=dev, dtype=torch.float32).reshape(-1)
+            if (cache_position is not None and cache_position.numel() == L_q)
+            else torch.arange(start_pos, start_pos + L_q, device=dev, dtype=torch.float32)
+        )
+
+        out_parts: list[torch.Tensor] = []
+        c0 = 0
+        while c0 < L_q:
+            cur_s = 0 if layer_cache.k_sink is None else int(layer_cache.k_sink.shape[2])
+            cur_w = 0 if layer_cache.k_window is None else int(layer_cache.k_window.shape[2])
+            sink_rem = max(0, S_cfg - cur_s)
+            win_rem = max(1, (W_cfg + B_cfg) - cur_w)
+            max_step = min(W_chunk, sink_rem + win_rem)
+            c1 = min(L_q, c0 + max_step)
+            out_c = _step_chunk_attention(
                 layer_cache=layer_cache,
-                q_lab_c=q_lab,
-                q_pre_c=q_pre,
-                k_lab_c=k_lab,
-                k_pre_c=k_pre,
-                v_c=v_raw,
-                pos_c=pos_c,
+                q_lab_c=q_lab[:, :, c0:c1, :],
+                q_pre_c=q_pre[:, :, c0:c1, :],
+                k_lab_c=k_lab[:, :, c0:c1, :],
+                k_pre_c=k_pre[:, :, c0:c1, :],
+                v_c=v_raw[:, :, c0:c1, :],
+                pos_c=pos_full[c0:c1],
                 n_q=n_q,
                 n_kv=n_kv,
                 n_groups=n_groups,
                 d_h=d_h,
                 scaling=scaling,
+                allow_adaptive=allow_adapt_call,
             )
+            out_parts.append(out_c)
+            c0 = c1
+        attn_out = out_parts[0] if len(out_parts) == 1 else torch.cat(out_parts, dim=2)
 
         attn_out = attn_out.transpose(1, 2).reshape(B_batch, L_q, -1).contiguous()
         return self.o_proj(attn_out), None
@@ -325,6 +370,7 @@ def _step_chunk_attention(
     n_groups: int,
     d_h: int,
     scaling: float,
+    allow_adaptive: bool | None = None,
 ) -> torch.Tensor:
     """Execute one causal chunk/decode step against FoldKVLayer (standard or Gate 17D re-based)."""
     B_batch, _, L_c, _ = q_lab_c.shape
@@ -363,7 +409,9 @@ def _step_chunk_attention(
             probs = F.softmax(sc_sw, dim=-1)
             out = torch.matmul(probs, v_sw_e.float()).to(dtype=dt)
         else:
-            top_blk, blk_valid = layer_cache.select_blocks_adaptive(q_lab_c, q_pre=q_pre_c, scaling=scaling)
+            top_blk, blk_valid = layer_cache.select_blocks_adaptive(
+                q_lab_c, q_pre=q_pre_c, scaling=scaling, allow_adaptive=allow_adaptive
+            )
             halo = int(getattr(layer_cache.config, "seam_halo", 0))
             blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
                 top_blk, halo=halo, blk_valid=blk_valid
@@ -462,7 +510,9 @@ def _step_chunk_attention(
         probs = F.softmax(sc_loc, dim=-1)
         out = torch.matmul(probs, v_loc_e).to(dtype=dt)
     else:
-        top_blk, blk_valid = layer_cache.select_blocks_adaptive(q_re, q_pre=q_pre_c, scaling=scaling)
+        top_blk, blk_valid = layer_cache.select_blocks_adaptive(
+            q_re, q_pre=q_pre_c, scaling=scaling, allow_adaptive=allow_adaptive
+        )
         halo = int(getattr(layer_cache.config, "seam_halo", 0))
         blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
             top_blk, halo=halo, blk_valid=blk_valid

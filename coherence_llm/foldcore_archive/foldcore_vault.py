@@ -1564,7 +1564,12 @@ class FoldCoreArchive:
         )
 
     def memory_byte_accounting(self) -> dict[str, int]:
-        """Exact transparent mode-specific float64 byte accounting across Cold store and Hot radar index."""
+        """Exact transparent mode-specific float64 byte accounting across Cold store and Hot radar index.
+
+        Reports both the mode-specific logical hot-index footprint (``hot_radar_index_bytes`` /
+        ``hot_resident_total_bytes``) and the actual allocated NumPy array storage retained on
+        the instance (``hot_allocated_arrays_bytes``).
+        """
         P = self.n_retained_pages
         tot_tok = self.total_archived_tokens
         mode = self.cfg.radar_mode
@@ -1588,6 +1593,25 @@ class FoldCoreArchive:
             hot_pullback_bytes = (self.dim * self.dim + self.dim) * 8
         hot_sm_cache_bytes = (P * self.dim + P) * 8 if mode == "causal_sherman_morrison" else 0
         hot_sm_diag_bytes = (self.dim * self.dim) * 8 if mode == "causal_sherman_morrison" else 0
+        hot_allocated_arrays = sum(
+            arr.nbytes
+            for arr in (
+                self._bath_mean,
+                self._pullback_W,
+                self._cold_centroids_mat,
+                self._sm_P,
+                self._sm_S,
+                self._sm_sum_raw,
+                self._sm_Mc,
+                self._sm_m_norms,
+                self._w_radar,
+            )
+            if arr is not None
+        )
+        for e in self._pages.values():
+            hot_allocated_arrays += e.raw_mean.nbytes + e.centroid_cold.nbytes
+            if e.nematic_sketch is not None:
+                hot_allocated_arrays += e.nematic_sketch.nbytes
         cold_kv_bytes = tot_tok * 2 * self.dim * 8
         cold_gauge_bytes = P * self.dim * self.dim * 8
         cold_gauge_bytes += sum(e.gauge_fold_offset.nbytes for e in self._pages.values()
@@ -1603,6 +1627,7 @@ class FoldCoreArchive:
             "hot_sm_cache_bytes": int(hot_sm_cache_bytes),
             "hot_sm_diag_bytes": int(hot_sm_diag_bytes),
             "hot_resident_total_bytes": int(hot_nominal + hot_sm_cache_bytes),
+            "hot_allocated_arrays_bytes": int(hot_allocated_arrays),
             "cold_kv_payload_bytes": int(cold_kv_bytes),
             "cold_gauge_ops_bytes": int(cold_gauge_bytes),
         }

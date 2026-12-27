@@ -218,3 +218,78 @@ def test_living_cache_rebased_depth_adaptive_roundtrip_parity(tmp_path: Path) ->
 
     diff = float((logits_sess1 - logits_sess2).abs().max().item())
     assert diff < 1e-5, f"Rebased depth_adaptive_ir LivingCache resume differed by {diff}"
+
+
+def test_living_cache_legacy_unpacked_migration_and_asymmetric_v_dim(tmp_path: Path) -> None:
+    """P1-05 & P1-06 regressions: legacy bit_packed=False checkpoints migrate cleanly & survive new evictions."""
+    import hashlib
+    import io
+    import json
+    from coherence_llm.memory.living_cache import _dict_to_pack_kivi, _pack_kivi_to_dict
+    from coherence_llm.memory.quant import bitunpack_last_dim, pack_kivi_groupwise, unpack_kivi_groupwise
+
+    # 1. Asymmetric v_head_dim round-trip through LivingCache block serializer
+    torch.manual_seed(55)
+    k_a = torch.randn(1, 2, 16, 32)
+    v_a = torch.randn(1, 2, 16, 12)
+    blk_a = pack_kivi_groupwise(k_a, v_a, n_bits=3, group_size=16, offload_to_cpu=True, bit_pack=True)
+    blk_a_rt = _dict_to_pack_kivi(_pack_kivi_to_dict(blk_a))
+    assert blk_a_rt.resolved_head_dim() == 32 and blk_a_rt.resolved_v_head_dim() == 12
+    rk0, rv0 = unpack_kivi_groupwise(blk_a, device="cpu", dtype=torch.float32)
+    rk1, rv1 = unpack_kivi_groupwise(blk_a_rt, device="cpu", dtype=torch.float32)
+    assert torch.equal(rk0, rk1) and torch.equal(rv0, rv1)
+
+    # 2. Simulate genuine legacy 6f3b813 checkpoint (bit_packed=False, no bit_packed/head_dim/v_head_dim keys)
+    torch.manual_seed(61)
+    cfg = Qwen3Config(
+        vocab_size=96,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=32,
+        max_position_embeddings=256,
+    )
+    model = Qwen3ForCausalLM(cfg).eval()
+    hist = torch.randint(0, 96, (1, 76))
+    cont = torch.randint(0, 96, (1, 24))  # Triggers 3 MORE evictions after reload!
+    fcfg = FoldKVConfig(block_size=8, sink_tokens=4, window_size=16, k_unfold=3, cold_bits=3, rebase_positions=True)
+
+    with attach_fold_memory(model, config=fcfg) as cache:
+        with torch.inference_mode():
+            model(input_ids=hist, past_key_values=cache, use_cache=True)
+        saved_path, _ = LivingCache.save(cache, tmp_path / "modern.lcache")
+        with torch.inference_mode():
+            ref_logits = model(input_ids=cont, past_key_values=cache, use_cache=True).logits
+
+    # Rewrite payload into exact legacy 6f3b813 byte-per-code format (unpacked uint8 codes, no new keys)
+    payload = torch.load(io.BytesIO(saved_path.read_bytes()), map_location="cpu", weights_only=True)
+    for ls in payload["layers"]:
+        for key in ("cold_blocks", "cold_blocks_pre"):
+            for bd in ls[key]:
+                if bd["n_bits"] in (1, 2, 3, 4) and bd.get("bit_packed", False):
+                    dh = int(bd["head_dim"])
+                    dv = int(bd.get("v_head_dim", dh))
+                    bd["k_codes"] = bitunpack_last_dim(bd["k_codes"], int(bd["n_bits"]), dh)
+                    bd["v_codes"] = bitunpack_last_dim(bd["v_codes"], int(bd["n_bits"]), dv)
+                bd.pop("bit_packed", None)
+                bd.pop("head_dim", None)
+                bd.pop("v_head_dim", None)
+    legacy_path = tmp_path / "legacy_6f3b813.lcache"
+    buf = io.BytesIO()
+    torch.save(payload, buf)
+    raw = buf.getvalue()
+    legacy_path.write_bytes(raw)
+    legacy_path.with_suffix(".lcache.sha256.json").write_text(
+        json.dumps({"schema": "coherence-living-cache-v1", "file": legacy_path.name, "sha256": hashlib.sha256(raw).hexdigest()})
+    )
+
+    reloaded = LivingCache.load(legacy_path, device="cpu", verify=True)
+    assert reloaded.get_layer(0).cold_blocks_pre.bit_packed is True
+    n_before = reloaded.get_layer(0).num_archived_blocks
+    with attach_fold_memory(model, cache=reloaded):
+        with torch.inference_mode():
+            got_logits = model(input_ids=cont, past_key_values=reloaded, use_cache=True).logits
+    assert reloaded.get_layer(0).num_archived_blocks == n_before + 3
+    assert float((ref_logits - got_logits).abs().max().item()) < 1e-5

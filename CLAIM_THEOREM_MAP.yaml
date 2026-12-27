@@ -14,7 +14,7 @@
 
 schema_version: 1
 package: coherence-llm
-package_version: "0.4.0"
+package_version: "0.5.0"
 foundation_repo: "../foundation"
 foundation_registry: "../foundation/generated/registry.yaml"
 

@@ -295,6 +295,7 @@ def main() -> int:
                     if rep == 0:
                         per_arm[arm] = {
                             "e2e_ms": res.timings_ms["e2e_ms"],
+                            "e2e_ms_reps": [res.timings_ms["e2e_ms"]],
                             "timings": res.timings_ms,
                             "top_qend": res.top_qend,
                             "gen_ids": res.generated_ids,
@@ -303,6 +304,8 @@ def main() -> int:
                         }
                         if res.top_qend == it["tgt"]:
                             routing_hits[arm] += 1
+                    else:
+                        per_arm[arm]["e2e_ms_reps"].append(res.timings_ms["e2e_ms"])
                 else:
                     sub_m = "living" if arm == "legacy_living" else "compact"
                     res_l = run_legacy_token_loop_b1(
@@ -310,9 +313,12 @@ def main() -> int:
                     )
                     timings[arm].append(res_l["e2e_ms"])
                     if rep == 0:
-                        per_arm[arm] = res_l
+                        per_arm[arm] = dict(res_l)
+                        per_arm[arm]["e2e_ms_reps"] = [res_l["e2e_ms"]]
                         if res_l["top_qend"] == it["tgt"]:
                             routing_hits[arm] += 1
+                    else:
+                        per_arm[arm]["e2e_ms_reps"].append(res_l["e2e_ms"])
         if args.compare_legacy:
             if per_arm["living"]["top_qend"] == per_arm["legacy_living"]["top_qend"]:
                 exact_parity_u += 1

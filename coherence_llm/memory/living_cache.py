@@ -17,7 +17,7 @@ from typing import Any
 import torch
 
 from coherence_llm.memory.fold_cache import FoldKVCache, FoldKVConfig, FoldKVLayer
-from coherence_llm.memory.quant import PackedKIVIBlock
+from coherence_llm.memory.quant import PackedKIVIBlock, ensure_bit_packed_block
 
 LIVING_CACHE_SCHEMA = "coherence-living-cache-v1"
 
@@ -30,6 +30,7 @@ def _pack_kivi_to_dict(blk: PackedKIVIBlock) -> dict[str, Any]:
         "k_pad": blk.k_pad,
         "bit_packed": blk.bit_packed,
         "head_dim": blk.resolved_head_dim(),
+        "v_head_dim": blk.resolved_v_head_dim(),
         "k_exact": blk.k_exact.detach().cpu().clone() if blk.k_exact is not None else None,
         "v_exact": blk.v_exact.detach().cpu().clone() if blk.v_exact is not None else None,
         "k_codes": blk.k_codes.detach().cpu().clone() if blk.k_codes is not None else None,
@@ -47,13 +48,14 @@ def _dict_to_pack_kivi(d: dict[str, Any], *, target_device: torch.device | None 
             return None
         return t.to(device=target_device) if target_device is not None else t
 
-    return PackedKIVIBlock(
+    blk = PackedKIVIBlock(
         n_bits=d["n_bits"],
         group_size=int(d["group_size"]),
         n_tokens=int(d["n_tokens"]),
         k_pad=int(d["k_pad"]),
         bit_packed=bool(d.get("bit_packed", False)),
         head_dim=int(d.get("head_dim", 0)),
+        v_head_dim=int(d.get("v_head_dim", 0)),
         k_exact=_mv(d["k_exact"]),
         v_exact=_mv(d["v_exact"]),
         k_codes=_mv(d["k_codes"]),
@@ -63,6 +65,9 @@ def _dict_to_pack_kivi(d: dict[str, Any], *, target_device: torch.device | None 
         v_min=_mv(d["v_min"]),
         v_scale=_mv(d["v_scale"]),
     )
+    # Losslessly migrate legacy unpacked (bit_packed=False) quantized blocks on load
+    # so subsequent evictions append into a consistent bit-packed PackedKIVIArena.
+    return ensure_bit_packed_block(blk)
 
 
 def _tensor_cpu(t: torch.Tensor | None) -> torch.Tensor | None:
@@ -219,12 +224,16 @@ class LivingCache:
             for b in ls["cold_blocks_pre"]:
                 layer.cold_blocks_pre.append(_dict_to_pack_kivi(b, target_device=cold_dev))
 
-            layer.radar_centroids_pre.load_from_list(ls["radar_centroids_pre"], target_device=dev)
-            layer.radar_centroids_lab.load_from_list(ls["radar_centroids_lab"], target_device=dev)
-            layer.radar_box_min.load_from_list(ls["radar_box_min"], target_device=dev)
-            layer.radar_box_max.load_from_list(ls["radar_box_max"], target_device=dev)
-            layer.radar_box_min_pre.load_from_list(ls.get("radar_box_min_pre", []), target_device=dev)
-            layer.radar_box_max_pre.load_from_list(ls.get("radar_box_max_pre", []), target_device=dev)
+            pre_dev = dev if (cfg.rebase_positions or cfg.index_mode == "ivf") else cold_dev
+            lab_dev = dev if (not cfg.rebase_positions) else cold_dev
+            env_pre_dev = dev if cfg.rebase_positions else cold_dev
+            env_lab_dev = dev if ((not cfg.rebase_positions) or layer.radar_mode == "content_ir_box") else cold_dev
+            layer.radar_centroids_pre.load_from_list(ls["radar_centroids_pre"], target_device=pre_dev)
+            layer.radar_centroids_lab.load_from_list(ls["radar_centroids_lab"], target_device=lab_dev)
+            layer.radar_box_min.load_from_list(ls["radar_box_min"], target_device=env_lab_dev)
+            layer.radar_box_max.load_from_list(ls["radar_box_max"], target_device=env_lab_dev)
+            layer.radar_box_min_pre.load_from_list(ls.get("radar_box_min_pre", []), target_device=env_pre_dev)
+            layer.radar_box_max_pre.load_from_list(ls.get("radar_box_max_pre", []), target_device=env_pre_dev)
             layer.block_mean_pos = list(ls["block_mean_pos"])
 
         return cache

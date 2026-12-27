@@ -119,6 +119,13 @@ def unpack_kivi3_arena_cpu_native(
     uid = uniq_ids.to(device="cpu", dtype=torch.int64).contiguous()
 
     _, B_batch, n_kv, n_g, g_eff, d_packed = kp.shape
+    # Fail closed if V packed width or K scale width does not match symmetric K layout (prevents C++ over-read).
+    if int(vp.shape[-1]) != int(d_packed) or int(km.shape[-1]) != int(d_h):
+        return None
+    if int(vp.shape[0]) != int(kp.shape[0]) or int(vp.shape[1]) != int(B_batch) or int(vp.shape[2]) != int(n_kv):
+        return None
+    if int(vp.shape[3]) != int(n_tok):
+        return None
     U_uniq = int(uid.numel())
     k_out = torch.empty((B_batch, n_kv, U_uniq, n_tok, d_h), dtype=torch.float32, device="cpu")
     v_out = torch.empty((B_batch, n_kv, U_uniq, n_tok, d_h), dtype=torch.float32, device="cpu")
