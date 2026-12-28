@@ -15,12 +15,15 @@ exact-recall accounting:
 
   Progressive Causal Arms:
     0. `0_pristine_fp16`:           Unmodified FP16 + v0.8 3-bit KIVI FoldKV (+ isolated 2/3-bit Hadamard-LM A/B)
-    1. `1_stock_w4_baseline`:       Fair external control — plain uniform group-128 INT4 (zero CLR geometry)
-    2a. `2a_clr_tq4_matched`:       Coherence RHT+Lloyd-Max TQ4 at matched ~4.3-4.5 b/w (isolates RHT+LM gain)
-    2b. `2b_clr_tq4_role`:          Coherence Tensor-Role TQ4 (4b attn/FFN-read, 6b down_proj, 8b boundary)
-    3. `3_unified_stack_unhealed`:  Anatomy -> physical GQA compaction + SplitUV(0.25) + CLR-Role TQ4 (unhealed)
-    4. `4_unified_healed_kivi3`:    Arm 3 + full-rank 8,192-tok zero-backprop Tuning Fork (`o_proj`, honestly
-                                    re-quantized to role precision!) + v0.8 3-bit KIVI FoldKV + LivingCache 0.0
+    1. `1_stock_w4_baseline`:       Fair external control — plain uniform group-128 INT4 (4.125 b/w, zero CLR geometry)
+    2a. `2a_clr_tq4_matched`:       Exact bit-matched Coherence RHT+Lloyd-Max TQ4 (4b all, G128, 0 boundary -> 4.125 b/w,
+                                    0 bytes delta vs Stock W4; isolates pure RHT+Lloyd-Max gain!)
+    2b. `2b_clr_tq4_role`:          Coherence Tensor-Role TQ4 (4b attn QKV/FFN-read, 3b low-kick FFN-read, 6b residual
+                                    write-back down_proj+o_proj, 8b boundary)
+    3. `3_unified_stack_unhealed`:  Anatomy -> physical GQA compaction + SplitUV(0.25) + CLR-Role TQ4 (exact same
+                                    role precisions incl. 6b o_proj, unhealed)
+    4. `4_unified_healed_kivi3`:    Arm 3 + full-rank 8,192-tok zero-backprop Tuning Fork (`o_proj`, re-quantized at
+                                    exact same 6b role precision -> 0 bytes delta vs Arm 3!) + v0.8 3-bit KIVI FoldKV
     5. `5_unified_healed_hadamard2`:Same Arm 4 weights + v0.9 Hadamard-Rotated Lloyd-Max mixed 2/3-bit Cold
                                     FoldKV (~6.8-7.4x cold KV compression!) + LivingCache 0.0
 """
@@ -53,6 +56,8 @@ from coherence_llm.model_adapter import get_attention_module, get_output_project
 from coherence_llm.optimize.tq_quant import (
     WeightQuantReport,
     _build_weight_report,
+    _packed_bytes_rht,
+    _packed_bytes_uniform,
     quantize_model_clr_tq,
     quantize_model_stock_uniform_w4,
     quantize_tensor_group_uniform,
@@ -143,11 +148,16 @@ def _requantize_healed_o_proj(
     block_size: int = 64,
     seed: int = 42,
 ) -> WeightQuantReport:
-    """Honestly re-quantize Tuning-Fork-healed ``o_proj`` weights so ZERO hidden FP16 weights remain."""
+    """Honestly re-quantize Tuning-Fork-healed ``o_proj`` weights so ZERO hidden FP16 weights remain.
+
+    Uses exact integer byte accounting (zero MiB rounding drift) and matches the pre-healing
+    ``attn_o`` precision when ``bits_o_healed == base_report.role_bit_summary['attn_o']`` (delta == 0 B).
+    """
     layers = get_transformer_layers(model)
     n_layers = len(layers)
     boundary_set = set(range(min(boundary_first, n_layers))) | set(range(max(0, n_layers - boundary_last), n_layers))
-    orig_packed_linear_bytes = int(round(base_report.packed_linear_mib * (1024.0 ** 2)))
+    orig_packed_linear_bytes = int(base_report.packed_linear_bytes)
+    old_o_bits_default = int(base_report.role_bit_summary.get("attn_o", base_report.role_bit_summary.get("attn", 4)))
     delta_bytes = 0
     with torch.no_grad():
         for li, layer in enumerate(layers):
@@ -157,7 +167,7 @@ def _requantize_healed_o_proj(
             rows, cols = int(o_proj.weight.shape[0]), int(o_proj.weight.shape[1])
             is_bound = li in boundary_set
             nb_new = bits_boundary if is_bound else bits_o_healed
-            nb_old = bits_boundary if is_bound else int(base_report.role_bit_summary.get("attn", 4))
+            nb_old = bits_boundary if is_bound else old_o_bits_default
             s_mod = int(seed) + li * 1009 + 53
             if nb_new >= 8:
                 wq, pb_new = quantize_tensor_group_uniform(o_proj.weight.data, n_bits=nb_new, group_size=128)
@@ -167,9 +177,9 @@ def _requantize_healed_o_proj(
                 )
             o_proj.weight.data.copy_(wq)
             if nb_old >= 8:
-                pb_old = math.ceil(rows * cols * nb_old / 8.0) + rows * ((cols + 127) // 128) * 2
+                pb_old = _packed_bytes_uniform(rows, cols, nb_old, group_size=128)
             else:
-                pb_old = math.ceil(rows * cols * nb_old / 8.0) + rows * ((cols + block_size - 1) // block_size) * 2
+                pb_old = _packed_bytes_rht(rows, cols, nb_old, block_size, dual_scale=False)
             delta_bytes += pb_new - pb_old
 
     role_summary = dict(base_report.role_bit_summary)
@@ -182,6 +192,47 @@ def _requantize_healed_o_proj(
         packed_linear_bytes=max(1, orig_packed_linear_bytes + delta_bytes),
         role_bit_summary=role_summary,
     )
+
+
+@torch.inference_mode()
+def _measure_o_proj_rel_err(
+    model: Any,
+    cal_ids: torch.Tensor,
+    pristine_targets: Any,
+    *,
+    batch_size: int = 4,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Measure exact post-requantization ``o_proj`` relative L2 error against ``pristine_targets``."""
+    layers = get_transformer_layers(model)
+    ids = cal_ids.unsqueeze(0) if cal_ids.ndim == 1 else cal_ids
+    selected = sorted(pristine_targets.o_proj_outputs.keys())
+    y_cur: dict[int, list[torch.Tensor]] = {li: [] for li in selected}
+    hooks: list[Any] = []
+    for li in selected:
+        o_proj = get_output_projection(get_attention_module(layers[li]))
+        if isinstance(o_proj, nn.Linear):
+            def _mk(l_i: int):
+                def _hk(_m: nn.Module, _inp: Any, out: torch.Tensor) -> None:
+                    y_cur[l_i].append(out.detach().reshape(-1, out.shape[-1]).float().cpu())
+                return _hk
+            hooks.append(o_proj.register_forward_hook(_mk(li)))
+    try:
+        for i in range(0, ids.shape[0], batch_size):
+            model(input_ids=ids[i : i + batch_size].to(device), use_cache=False)
+    finally:
+        for hk in hooks:
+            hk.remove()
+    per_layer: dict[int, float] = {}
+    for li in selected:
+        if not y_cur[li]:
+            continue
+        yc = torch.cat(y_cur[li], dim=0)
+        yt = pristine_targets.o_proj_outputs[li]
+        denom = float(yt.norm().clamp_min(1e-8).item())
+        per_layer[li] = float((yt - yc).norm().item()) / denom
+    mean_err = float(sum(per_layer.values()) / len(per_layer)) if per_layer else 0.0
+    return {"mean_o_proj_err_after_requant": mean_err, "per_layer_after_requant": per_layer}
 
 
 def _run_living_cache_probe(
@@ -391,22 +442,26 @@ def main() -> int:
     report["arms"]["1_stock_w4_baseline"] = arm1
     out_path.write_text(json.dumps(report, indent=2))
 
-    # --- ARM 2A: Bit-Matched Coherence RHT+Lloyd-Max TQ4 (~4.3 b/w, directly head-to-head vs Stock W4) ---
-    print("\n=== ARM 2A: Bit-Matched Coherence RHT+Lloyd-Max TQ4 (4b all, 6b boundary) ===", flush=True)
+    # --- ARM 2A: Exact Bit-Matched Coherence RHT+Lloyd-Max TQ4 (4.125 b/w, 0 B delta vs Stock W4!) ---
+    print("\n=== ARM 2A: Exact Bit-Matched Coherence RHT+Lloyd-Max TQ4 (4b all, G128, 0 boundary -> 0 B delta vs Stock W4) ===", flush=True)
     del model
     model = _reload_fresh_model(args.model, dt, dev, local_only=True)
     t_q = time.perf_counter()
     wq_2a = quantize_model_clr_tq(
-        model, anat_rep, bits_attn=4, bits_ffn_read=4, bits_ffn_down=4, bits_boundary=6,
-        boundary_first=2, boundary_last=2, block_size=64, dual_scale=False, seed=42,
+        model, anat_rep, bits_attn=4, bits_attn_o=4, bits_ffn_read=4, bits_ffn_down=4, bits_boundary=4,
+        boundary_first=0, boundary_last=0, block_size=128, dual_scale=False, seed=42,
     )
+    if wq_2a.packed_linear_bytes != wq_stock.packed_linear_bytes:
+        raise RuntimeError(
+            f"Arm 2A byte mismatch vs Stock W4: {wq_2a.packed_linear_bytes} != {wq_stock.packed_linear_bytes}"
+        )
     lm_2a = _eval_lm_ce_ppl(model, pg19_eval_ids, dev)
     arc_2a = _eval_arc_mc(model, tok, arc_items, dev)
     bq_2a = _eval_boolq(model, tok, boolq_items, dev)
     print(
-        f"  [CLR TQ4-Matched] {wq_2a.packed_total_mib:.1f} MiB ({wq_2a.total_compression_ratio:.2f}x total, "
-        f"{wq_2a.avg_linear_bits_effective:.2f} b/w, {time.perf_counter()-t_q:.1f}s) | "
-        f"PG-19 PPL={lm_2a['ppl']}, ARC={arc_2a['acc']*100:.1f}%, BoolQ={bq_2a['acc']*100:.1f}%",
+        f"  [CLR TQ4-Matched] {wq_2a.packed_total_mib:.2f} MiB ({wq_2a.total_compression_ratio:.2f}x total, "
+        f"{wq_2a.avg_linear_bits_effective:.3f} b/w, delta={wq_2a.packed_linear_bytes - wq_stock.packed_linear_bytes} B, "
+        f"{time.perf_counter()-t_q:.1f}s) | PG-19 PPL={lm_2a['ppl']}, ARC={arc_2a['acc']*100:.1f}%, BoolQ={bq_2a['acc']*100:.1f}%",
         flush=True,
     )
     report["arms"]["2a_clr_tq4_matched"] = {
@@ -414,13 +469,13 @@ def main() -> int:
     }
     out_path.write_text(json.dumps(report, indent=2))
 
-    # --- ARM 2B: Coherence Tensor-Role TQ4 (4b attn/read, 6b down_proj, 8b boundary, 3b low-kick FFN-read) ---
-    print("\n=== ARM 2B: Coherence Tensor-Role TQ4 (4b attn/read, 3b low-kick, 6b down, 8b boundary) ===", flush=True)
+    # --- ARM 2B: Coherence Tensor-Role TQ4 (4b QKV/read, 3b low-kick, 6b write-back down+o_proj, 8b boundary) ---
+    print("\n=== ARM 2B: Coherence Tensor-Role TQ4 (4b QKV/read, 3b low-kick, 6b down+o_proj, 8b boundary) ===", flush=True)
     del model
     model = _reload_fresh_model(args.model, dt, dev, local_only=True)
     t_q = time.perf_counter()
     wq_2b = quantize_model_clr_tq(
-        model, anat_rep, bits_attn=4, bits_ffn_read=4, bits_ffn_down=6, bits_boundary=8,
+        model, anat_rep, bits_attn=4, bits_attn_o=6, bits_ffn_read=4, bits_ffn_down=6, bits_boundary=8,
         bits_low_kick=3, low_kick_frac=0.25, boundary_first=2, boundary_last=2, block_size=64, dual_scale=False, seed=42,
     )
     lm_2b = _eval_lm_ce_ppl(model, pg19_eval_ids, dev)
@@ -438,7 +493,7 @@ def main() -> int:
     out_path.write_text(json.dumps(report, indent=2))
 
     # --- ARM 3: UNIFIED WHOLE SYSTEM (Structural Compaction + SplitUV + CLR Role-TQ4), UNHEALED ---
-    print("\n=== ARM 3: Unified Whole System (GQA Compact + SplitUV 0.25 + CLR Role-TQ4), UNHEALED ===", flush=True)
+    print("\n=== ARM 3: Unified Whole System (GQA Compact + SplitUV 0.25 + CLR Role-TQ4 incl. 6b o_proj), UNHEALED ===", flush=True)
     del model
     model = _reload_fresh_model(args.model, dt, dev, local_only=True)
     comp_rep = optimize.fold_kv_groups_mean_bias(model, anat_rep, groups_per_layer=1, layers=compact_layers, compact=True)
@@ -446,17 +501,17 @@ def main() -> int:
     params_struct = sum(int(p.numel()) for p in model.parameters())
     kv_heads_struct = _total_kv_heads(model, spec.head_dim)
     wq_3 = quantize_model_clr_tq(
-        model, anat_rep, bits_attn=4, bits_ffn_read=4, bits_ffn_down=6, bits_boundary=8,
+        model, anat_rep, bits_attn=4, bits_attn_o=6, bits_ffn_read=4, bits_ffn_down=6, bits_boundary=8,
         bits_low_kick=3, low_kick_frac=0.25, boundary_first=2, boundary_last=2, block_size=64, dual_scale=False, seed=42,
     )
     lm_3 = _eval_lm_ce_ppl(model, pg19_eval_ids, dev)
     arc_3 = _eval_arc_mc(model, tok, arc_items, dev)
     bq_3 = _eval_boolq(model, tok, boolq_items, dev)
-    ratio_vs_pristine_3 = round((params_pristine * 2) / max(wq_3.packed_total_mib * (1024.0 ** 2), 1.0), 3)
+    ratio_vs_pristine_3 = round((params_pristine * 2) / max(wq_3.packed_total_bytes, 1), 3)
     print(
         f"  [Unified Unhealed] Params {params_pristine:,} -> {params_struct:,} "
         f"(-{(1 - params_struct/params_pristine)*100:.2f}%), KV heads {kv_heads_pristine} -> {kv_heads_struct}, "
-        f"Packed total={wq_3.packed_total_mib:.1f} MiB ({ratio_vs_pristine_3:.2f}x vs FP16 pristine) | "
+        f"Packed total={wq_3.packed_total_mib:.2f} MiB ({ratio_vs_pristine_3:.2f}x vs FP16 pristine) | "
         f"PG-19 PPL={lm_3['ppl']}, ARC={arc_3['acc']*100:.1f}%, BoolQ={bq_3['acc']*100:.1f}%",
         flush=True,
     )
@@ -473,25 +528,37 @@ def main() -> int:
     }
     out_path.write_text(json.dumps(report, indent=2))
 
-    # --- ARM 4: UNIFIED WHOLE SYSTEM + FULL-RANK 8,192-TOK TUNING FORK (HONESTLY RE-QUANTIZED) + v0.8 KIVI-3 ---
-    print("\n=== ARM 4: Unified Whole System + Full-Rank 8,192-tok Tuning Fork (Re-Quantized) + KIVI-3 FoldKV ===", flush=True)
+    # --- ARM 4: UNIFIED WHOLE SYSTEM + FULL-RANK 8,192-TOK TUNING FORK (MATCHED 6b RE-QUANT -> 0 B DELTA!) + KIVI-3 ---
+    print("\n=== ARM 4: Unified Whole System + Full-Rank 8,192-tok Tuning Fork (Matched 6b Re-Quant -> 0 B delta) + KIVI-3 ===", flush=True)
     t_h = time.perf_counter()
     tf_rep = heal.heal_closed_form_tuning_fork(model, cal_ids, pristine_targets, batch_size=4, device=dev)
     wq_4 = _requantize_healed_o_proj(
         model, wq_3, bits_o_healed=6, bits_boundary=8, boundary_first=2, boundary_last=2, block_size=64, seed=42
     )
-    ratio_vs_pristine_4 = round((params_pristine * 2) / max(wq_4.packed_total_mib * (1024.0 ** 2), 1.0), 3)
+    if wq_4.packed_linear_bytes != wq_3.packed_linear_bytes:
+        raise RuntimeError(
+            f"Arm 4 vs Arm 3 precision confound: {wq_4.packed_linear_bytes} != {wq_3.packed_linear_bytes}"
+        )
+    post_req_err = _measure_o_proj_rel_err(model, cal_ids, pristine_targets, batch_size=4, device=dev)
+    # Free ~2.88 GiB host-RAM pristine targets BEFORE 131K --offload-cold!
+    del pristine_targets
+    _clear(dev)
+    ratio_vs_pristine_4 = round((params_pristine * 2) / max(wq_4.packed_total_bytes, 1), 3)
     lm_4 = _eval_lm_ce_ppl(model, pg19_eval_ids, dev)
     arc_4 = _eval_arc_mc(model, tok, arc_items, dev)
     bq_4 = _eval_boolq(model, tok, boolq_items, dev)
     print(
-        f"  [Unified Healed] o_proj err {tf_rep.mean_o_proj_err_before:.4f}->{tf_rep.mean_o_proj_err_after:.4f} "
-        f"({time.perf_counter()-t_h:.1f}s) | Packed total={wq_4.packed_total_mib:.1f} MiB ({ratio_vs_pristine_4:.2f}x vs FP16) | "
+        f"  [Unified Healed] o_proj err {tf_rep.mean_o_proj_err_before:.4f}->{tf_rep.mean_o_proj_err_after:.4f} (pre-rq) "
+        f"->{post_req_err['mean_o_proj_err_after_requant']:.4f} (post-rq, delta={wq_4.packed_linear_bytes - wq_3.packed_linear_bytes} B, "
+        f"{time.perf_counter()-t_h:.1f}s) | Packed total={wq_4.packed_total_mib:.2f} MiB ({ratio_vs_pristine_4:.2f}x vs FP16) | "
         f"PG-19 PPL={lm_4['ppl']}, ARC={arc_4['acc']*100:.1f}%, BoolQ={bq_4['acc']*100:.1f}%",
         flush=True,
     )
+    tf_dict = tf_rep.to_dict()
+    tf_dict["mean_o_proj_err_after_requant"] = post_req_err["mean_o_proj_err_after_requant"]
+    tf_dict["o_proj_rel_err_after_requant"] = post_req_err["per_layer_after_requant"]
     arm4: dict[str, Any] = {
-        "tuning_fork": tf_rep.to_dict(),
+        "tuning_fork": tf_dict,
         "weight_quant_after_heal_requant": wq_4.to_dict(),
         "total_weight_ratio_vs_pristine_fp16": ratio_vs_pristine_4,
         "pg19_lm": lm_4,

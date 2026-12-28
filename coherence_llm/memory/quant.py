@@ -321,13 +321,15 @@ def pack_kivi_groupwise(
         s_d = _deterministic_rht_signs(n_kv, d_v, seed=rotate_seed, salt=29, device=vf.device).view(1, n_kv, 1, d_v)
         # Rotate K along token-group dim g_eff (preserves per-channel outlier isolation!)
         k_rot = walsh_hadamard_transform((kf_g * s_t).transpose(-2, -1)).transpose(-2, -1)
-        ksc = k_rot.pow(2).mean(dim=3, keepdim=True).sqrt().clamp_min(1e-8)
+        ksc_f16 = k_rot.pow(2).mean(dim=3, keepdim=True).sqrt().clamp_min(1e-6).to(torch.float16)
+        ksc = ksc_f16.float()
         k_codes = torch.bucketize((k_rot / ksc).contiguous(), bounds).to(torch.uint8)
         k_min_t = None
 
         # Rotate V along head_dim d_v (spreads channel outliers isotropically!)
         v_rot = walsh_hadamard_transform(vf * s_d)
-        vsc = v_rot.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-8)
+        vsc_f16 = v_rot.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-6).to(torch.float16)
+        vsc = vsc_f16.float()
         v_codes = torch.bucketize(v_rot / vsc, bounds).to(torch.uint8)
         v_min_t = None
     else:
@@ -532,7 +534,7 @@ class PackedKIVIArena:
         else:
             if blk.n_bits != self.n_bits:
                 raise ValueError(f"PackedKIVIArena n_bits mismatch: arena={self.n_bits}, block={blk.n_bits}")
-            if blk.codec != self.codec or int(blk.rotate_seed) != self.rotate_seed:
+            if blk.codec != self.codec or (self.codec != "kivi" and int(blk.rotate_seed) != self.rotate_seed):
                 raise ValueError(
                     f"PackedKIVIArena codec mismatch: arena=({self.codec}, {self.rotate_seed}), "
                     f"block=({blk.codec}, {blk.rotate_seed})"
@@ -697,12 +699,14 @@ class PackedKIVIArena:
             s_t = _deterministic_rht_signs(n_kv, g_eff, seed=rotate_seed, salt=11, device=kf_g.device).view(1, 1, n_kv, 1, g_eff, 1)
             s_d = _deterministic_rht_signs(n_kv, d_v, seed=rotate_seed, salt=29, device=vf.device).view(1, 1, n_kv, 1, d_v)
             k_rot = walsh_hadamard_transform((kf_g * s_t).transpose(-2, -1)).transpose(-2, -1)
-            ksc = k_rot.pow(2).mean(dim=4, keepdim=True).sqrt().clamp_min(1e-8)
+            ksc_f16 = k_rot.pow(2).mean(dim=4, keepdim=True).sqrt().clamp_min(1e-6).to(torch.float16)
+            ksc = ksc_f16.float()
             k_codes = torch.bucketize((k_rot / ksc).contiguous(), bounds).to(torch.uint8)
             k_min_d = None
 
             v_rot = walsh_hadamard_transform(vf * s_d)
-            vsc = v_rot.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-8)
+            vsc_f16 = v_rot.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-6).to(torch.float16)
+            vsc = vsc_f16.float()
             v_codes = torch.bucketize(v_rot / vsc, bounds).to(torch.uint8)
             v_min_d = None
         else:
@@ -764,7 +768,7 @@ class PackedKIVIArena:
                 or d_h != self.head_dim
                 or d_v != self.v_head_dim
                 or codec != self.codec
-                or int(rotate_seed) != self.rotate_seed
+                or (self.codec != "kivi" and int(rotate_seed) != self.rotate_seed)
             ):
                 raise ValueError("PackedKIVIArena metadata mismatch in append_blocks_batch")
         if self.count + n_new > self.capacity:

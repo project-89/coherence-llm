@@ -56,9 +56,15 @@ def _packed_bytes_uniform(n_rows: int, n_cols: int, n_bits: int, group_size: int
 
 
 def _packed_bytes_rht(n_rows: int, n_cols: int, n_bits: int, block_size: int, *, dual_scale: bool) -> int:
-    """Exact bit-packed payload + FP16 block scale bytes for RHT quantization (zero rotation storage)."""
+    """Exact bit-packed payload + FP16 block scale bytes for RHT quantization (zero rotation storage).
+
+    RHT mixes zero-padded tail entries across the entire last ``block_size`` block, so exact
+    inverse reconstruction requires storing all ``padded_cols = n_blocks_per_row * block_size``
+    rotated codes per row.
+    """
     n_blocks_per_row = (n_cols + block_size - 1) // block_size
-    payload = math.ceil((n_rows * n_cols * n_bits) / 8.0)
+    padded_cols = n_blocks_per_row * block_size
+    payload = math.ceil((n_rows * padded_cols * n_bits) / 8.0)
     n_scales_per_block = 3 if dual_scale else 1  # 1 RMS/absmax scale (or 1 pre + 2 half-block scales)
     scales = n_rows * n_blocks_per_row * n_scales_per_block * 2
     return int(payload + scales)
@@ -179,6 +185,8 @@ class WeightQuantReport:
     total_params: int
     quantized_linear_params: int
     unquantized_params: int
+    packed_linear_bytes: int
+    packed_total_bytes: int
     fp16_linear_mib: float
     packed_linear_mib: float
     fp16_total_mib: float
@@ -233,6 +241,8 @@ def _build_weight_report(
         total_params=total_params,
         quantized_linear_params=quantized_params,
         unquantized_params=unquant_params,
+        packed_linear_bytes=int(packed_linear_bytes),
+        packed_total_bytes=int(packed_total_bytes),
         fp16_linear_mib=round(fp16_linear_bytes / mib, 2),
         packed_linear_mib=round(packed_linear_bytes / mib, 2),
         fp16_total_mib=round(fp16_total_bytes / mib, 2),
@@ -297,6 +307,7 @@ def quantize_model_clr_tq(
     anatomy_report: LoheAnatomyReport | None = None,
     *,
     bits_attn: int = 4,
+    bits_attn_o: int | None = None,
     bits_ffn_read: int = 4,
     bits_ffn_down: int = 6,
     bits_boundary: int = 8,
@@ -311,13 +322,15 @@ def quantize_model_clr_tq(
     """Coherence tensor-role-aware RHT + Lloyd-Max weight quantization guided by Lohe Anatomy.
 
     Protects boundary layers (first ``boundary_first``, last ``boundary_last``), residual write-back
-    (``down_proj``), and slow-RoPE IR rows of ``SplitUVFactoredLinear``, while applying RHT + N(0,1)
-    Lloyd-Max quantization to attention and FFN-read projections. Optionally assigns ``bits_low_kick``
-    (e.g. 3-bit) to interior FFN-read projections in the lowest Lohe relative-kick layers.
+    (``down_proj`` and optionally ``o_proj`` via ``bits_attn_o``), and slow-RoPE IR rows of
+    ``SplitUVFactoredLinear``, while applying RHT + N(0,1) Lloyd-Max quantization to attention and
+    FFN-read projections. Optionally assigns ``bits_low_kick`` (e.g. 3-bit) to interior FFN-read
+    projections in the lowest Lohe relative-kick layers.
     """
     layers = get_transformer_layers(model)
     n_layers = len(layers)
     boundary_set = set(range(min(boundary_first, n_layers))) | set(range(max(0, n_layers - boundary_last), n_layers))
+    eff_bits_attn_o = bits_attn if bits_attn_o is None else int(bits_attn_o)
 
     low_kick_layers: set[int] = set()
     if bits_low_kick is not None and anatomy_report is not None:
@@ -333,6 +346,7 @@ def quantize_model_clr_tq(
     role_bits_used: dict[str, int] = {
         "boundary": bits_boundary,
         "attn": bits_attn,
+        "attn_o": eff_bits_attn_o,
         "ffn_read": bits_ffn_read,
         "ffn_down": bits_ffn_down,
     }
@@ -346,6 +360,8 @@ def quantize_model_clr_tq(
                 nb = bits_boundary
             elif role == "ffn_down":
                 nb = bits_ffn_down
+            elif role == "attn_o":
+                nb = eff_bits_attn_o
             elif role == "ffn_read":
                 nb = bits_low_kick if (bits_low_kick is not None and li in low_kick_layers) else bits_ffn_read
             else:

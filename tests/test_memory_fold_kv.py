@@ -1694,19 +1694,84 @@ def test_v09_hadamard_lm_cold_kv_and_clr_tq4_unified_stack() -> None:
     assert float((wq_r - w_out).norm().item()) < float((wq_u - w_out).norm().item()) * 0.65
     assert pb_u > 0 and pb_r > 0
 
-    # Full unified composition on Qwen3: Anatomy -> GQA Compact -> SplitUV -> CLR TQ4 -> Tuning Fork -> Hadamard-LM FoldKV!
+    # P2-1 regression: unaligned RHT shape (128x96, block_size=64, W4) accounts for full padded rotated payload (8,704 B)
+    _, pb_unaligned = quantize_tensor_rht_lloyd_max(torch.randn(128, 96), n_bits=4, block_size=64, seed=42)
+    assert pb_unaligned == 8704
+
+    # P1-3 regression: FP64 exact-input chunk invariance on seed=382 proves zero algorithmic chunk defect in hadamard_lm
+    torch.manual_seed(382)
+    m64 = Qwen3ForCausalLM(cfg_m).double().eval()
+    h382 = torch.randint(1, 128, (1, 192))
+    out64, snap64 = {}, {}
+    for ch in (8, 64):
+        with attach_fold_memory(m64, fcfg_h) as c64:
+            with torch.inference_mode(), c64.bulk_prefill():
+                out64[ch] = torch.cat(
+                    [m64(input_ids=h382[:, i : i + ch], past_key_values=c64, use_cache=True).logits for i in range(0, 192, ch)],
+                    dim=1,
+                )
+            snap64[ch] = [
+                (
+                    c64.get_layer(li).cold_blocks_pre.k_codes[: len(c64.get_layer(li).cold_blocks_pre)].clone(),
+                    c64.get_layer(li).cold_blocks_pre.v_codes[: len(c64.get_layer(li).cold_blocks_pre)].clone(),
+                    c64.get_layer(li).cold_blocks_pre.k_scale[: len(c64.get_layer(li).cold_blocks_pre)].clone(),
+                    c64.get_layer(li).cold_blocks_pre.v_scale[: len(c64.get_layer(li).cold_blocks_pre)].clone(),
+                )
+                for li in range(6)
+            ]
+    assert int((out64[8].argmax(-1) != out64[64].argmax(-1)).sum().item()) == 0
+    assert float((out64[8] - out64[64]).abs().max().item()) < 1e-6
+    for li in range(6):
+        for t8, t64 in zip(snap64[8][li], snap64[64][li]):
+            assert torch.equal(t8, t64)
+
+    # P2-3 regression: legacy v0.8 KIVI .lcache (no codec/rotate_seed fields -> defaults to 1337) resumes cleanly on Layer 1+
+    fcfg_k3 = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=0,
+        cold_bits=3, cold_codec="kivi", rebase_positions=True, offload_cold_to_cpu=False,
+    )
+    with attach_fold_memory(model, fcfg_k3) as c_leg:
+        with torch.inference_mode(), c_leg.bulk_prefill():
+            model(input_ids=hist_a[:, :64], past_key_values=c_leg, use_cache=True)
+        with tempfile.TemporaryDirectory() as td:
+            lp_leg, _ = LivingCache.save(c_leg, f"{td}/legacy_kivi.lcache")
+            raw_pl = torch.load(lp_leg, map_location="cpu", weights_only=True)
+            for ls in raw_pl["layers"]:
+                for bk in ls["cold_blocks"] + ls["cold_blocks_pre"]:
+                    bk.pop("codec", None)
+                    bk.pop("rotate_seed", None)
+            raw_pl["fold_config"].pop("cold_codec", None)
+            raw_pl["fold_config"].pop("cold_rotate_seed", None)
+            raw_pl["fold_config"].pop("cold_bits_boundary", None)
+            lp_old = f"{td}/v08_stripped.lcache"
+            torch.save(raw_pl, lp_old)
+            c_old = LivingCache.load(lp_old, device="cpu", verify=False)
+    with attach_fold_memory(model, c_old):
+        with torch.inference_mode(), c_old.bulk_prefill():
+            out_old = model(input_ids=hist_a[:, 64:128], past_key_values=c_old, use_cache=True).logits
+    assert torch.isfinite(out_old).all() and len(c_old.get_layer(1).cold_blocks_pre) > 6
+
+    # Full unified composition on Qwen3: exact 0-byte Stock vs Matched TQ4 + exact 0-byte Arm 3 vs Arm 4 healing!
     cal = torch.randint(1, 128, (8, 32))
     anat = anatomy.scan(model, cal, block_size=8, batch_size=2)
     prist = heal.capture_pristine_targets(model, cal, targets=("o_proj",), batch_size=2)
     model_stock = Qwen3ForCausalLM(cfg_m).eval()
     model_stock.load_state_dict(model.state_dict())
     rep_stock = quantize_model_stock_uniform_w4(model_stock, n_bits=4, group_size=64)
+    model_matched = Qwen3ForCausalLM(cfg_m).eval()
+    model_matched.load_state_dict(model.state_dict())
+    rep_matched = quantize_model_clr_tq(
+        model_matched, anat, bits_attn=4, bits_attn_o=4, bits_ffn_read=4, bits_ffn_down=4,
+        bits_boundary=4, boundary_first=0, boundary_last=0, block_size=64, dual_scale=False, seed=42,
+    )
+    assert rep_stock.packed_linear_bytes == rep_matched.packed_linear_bytes
+    assert rep_stock.avg_linear_bits_effective == rep_matched.avg_linear_bits_effective
     assert rep_stock.linear_compression_ratio > 3.0 and rep_stock.modules_quantized > 0
 
     optimize.fold_kv_groups_mean_bias(model, anat, groups_per_layer=1, layers=[2, 3], compact=True)
     optimize.apply_split_uv_factoring(model, cut_ratio=0.25, block_size=8)
     rep_clr = quantize_model_clr_tq(
-        model, anat, bits_attn=4, bits_ffn_read=4, bits_ffn_down=6, bits_boundary=8,
+        model, anat, bits_attn=4, bits_attn_o=6, bits_ffn_read=4, bits_ffn_down=6, bits_boundary=8,
         bits_low_kick=3, low_kick_frac=0.5, boundary_first=1, boundary_last=1, block_size=32, seed=42,
     )
     assert rep_clr.linear_compression_ratio > 2.2 and rep_clr.modules_quantized > 0
