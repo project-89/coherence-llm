@@ -1552,5 +1552,175 @@ def test_v08_zscore_sync_centered_subblock_ivf_unchopped_bulk_unfold_and_full_st
         )
 
 
+def test_v09_hadamard_lm_cold_kv_and_clr_tq4_unified_stack() -> None:
+    """Verify v0.9 Hadamard-Rotated Lloyd-Max cold KV (2/3-bit) & CLR TQ4 weight quantization end-to-end."""
+    import tempfile
+    import pytest
+    from coherence_llm import LivingCache, anatomy, heal, optimize
+    from coherence_llm.memory.quant import (
+        PackedKIVIArena,
+        pack_kivi_groupwise,
+        unpack_kivi_groupwise,
+        walsh_hadamard_transform,
+    )
+    from coherence_llm.optimize.tq_quant import (
+        quantize_model_clr_tq,
+        quantize_model_stock_uniform_w4,
+        quantize_tensor_group_uniform,
+        quantize_tensor_rht_lloyd_max,
+    )
+
+    # 1. Config validation
+    with pytest.raises(ValueError, match="cold_codec"):
+        FoldKVConfig(cold_codec="invalid")
+    with pytest.raises(ValueError, match="hadamard_lm"):
+        FoldKVConfig(cold_codec="hadamard_lm", cold_bits=5)
+
+    # 2. Walsh-Hadamard orthogonality & bit-exact single-vs-batch + arena unpack parity across 2/3/4-bit
+    torch.manual_seed(901)
+    x = torch.randn(2, 4, 32)
+    hx = walsh_hadamard_transform(x)
+    assert float((walsh_hadamard_transform(hx) - x).abs().max().item()) < 1e-5
+    assert float((hx.norm(dim=-1) - x.norm(dim=-1)).abs().max().item()) < 1e-5
+
+    k_all = torch.randn(1, 2, 64, 16)
+    v_all = torch.randn(1, 2, 64, 16)
+    k_all[..., 3] *= 10.0
+    v_all[..., 5] *= 8.0
+    for bits in (2, 3, 4):
+        a_seq = PackedKIVIArena()
+        for bi in range(4):
+            blk = pack_kivi_groupwise(
+                k_all[:, :, bi * 16 : (bi + 1) * 16, :],
+                v_all[:, :, bi * 16 : (bi + 1) * 16, :],
+                n_bits=bits,
+                group_size=16,
+                offload_to_cpu=False,
+                bit_pack=True,
+                codec="hadamard_lm",
+                rotate_seed=1337,
+            )
+            assert blk.k_min is None and blk.v_min is None and blk.codec == "hadamard_lm"
+            a_seq.append(blk)
+        a_bat = PackedKIVIArena()
+        a_bat.append_blocks_batch(
+            k_all, v_all, block_size=16, n_bits=bits, group_size=16,
+            offload_to_cpu=False, bit_pack=True, codec="hadamard_lm", rotate_seed=1337,
+        )
+        assert torch.equal(a_seq.k_codes[:4], a_bat.k_codes[:4])
+        assert torch.equal(a_seq.v_codes[:4], a_bat.v_codes[:4])
+        assert torch.equal(a_seq.k_scale[:4], a_bat.k_scale[:4])
+        assert torch.equal(a_seq.v_scale[:4], a_bat.v_scale[:4])
+        assert a_bat.k_min is None and a_bat.v_min is None
+
+        # Unpack parity: unpack_kivi_groupwise vs PackedKIVIArena.unpack_unique
+        ku_a, vu_a = a_bat.unpack_unique(torch.arange(4), device=torch.device("cpu"), dtype=torch.float32)
+        for bi in range(4):
+            kb, vb = unpack_kivi_groupwise(a_bat[bi], device="cpu", dtype=torch.float32)
+            assert float((ku_a[:, :, bi] - kb).abs().max().item()) == 0.0
+            assert float((vu_a[:, :, bi] - vb).abs().max().item()) == 0.0
+
+    # Verify real byte reduction: 2-bit hadamard_lm strictly smaller than 3-bit KIVI (~1.5x+ smaller!)
+    a_k3 = PackedKIVIArena()
+    a_k3.append_blocks_batch(k_all, v_all, block_size=16, n_bits=3, group_size=16, offload_to_cpu=False, codec="kivi")
+    a_h2 = PackedKIVIArena()
+    a_h2.append_blocks_batch(k_all, v_all, block_size=16, n_bits=2, group_size=16, offload_to_cpu=False, codec="hadamard_lm")
+    assert a_h2.occupied_tensor_bytes() < a_k3.occupied_tensor_bytes() * 0.72
+    assert a_h2.theoretical_packed_bytes() < a_k3.theoretical_packed_bytes() * 0.72
+
+    # 3. End-to-end FoldKVCache with mixed 2/3-bit hadamard_lm: LivingCache 0.0 drift, causal prefix, batch & chunk invariance!
+    torch.manual_seed(902)
+    cfg_m = Qwen3Config(
+        vocab_size=128, hidden_size=64, intermediate_size=128, num_hidden_layers=6,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=16, max_position_embeddings=64,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    hist_a = torch.randint(1, 128, (1, 192))
+    hist_b = hist_a.clone()
+    hist_b[:, 128:] = (hist_b[:, 128:] + 13) % 127 + 1
+    q_one = torch.randint(1, 128, (1, 4))
+
+    fcfg_h = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=3, prefill_k_unfold=2,
+        cold_bits=2, cold_bits_boundary=3, cold_codec="hadamard_lm", cold_rotate_seed=1337,
+        radar_mode="ir_centroid_clean", radar_center_bath="none", radar_subblocks=4,
+        seam_halo=4, rebase_positions=True, rebase_sync_heads=True, rebase_sync_mode="zscore",
+        offload_cold_to_cpu=False,
+    )
+    with attach_fold_memory(model, fcfg_h) as c_a:
+        # Verify mixed boundary 3-bit / interior 2-bit allocation across 6 layers
+        assert [c_a.get_layer(i).cold_bits for i in range(6)] == [3, 3, 2, 2, 3, 3]
+        with torch.inference_mode():
+            with c_a.bulk_prefill():
+                ha_sm = torch.cat(
+                    [model(input_ids=hist_a[:, i : i + 8], past_key_values=c_a, use_cache=True).logits for i in range(0, 192, 8)],
+                    dim=1,
+                )
+            with tempfile.TemporaryDirectory() as td:
+                lp, _ = LivingCache.save(c_a, f"{td}/had2.lcache")
+                c_rel = LivingCache.load(lp, device="cpu", verify=True)
+            qa_live = model(input_ids=q_one, past_key_values=c_a, use_cache=True).logits
+    with attach_fold_memory(model, c_rel):
+        with torch.inference_mode():
+            qa_rel = model(input_ids=q_one, past_key_values=c_rel, use_cache=True).logits
+    assert float((qa_live - qa_rel).abs().max().item()) == 0.0
+
+    # Chunk invariance (chunk=8 vs chunk=64) & causal prefix independence (hist_a vs hist_b)
+    with attach_fold_memory(model, fcfg_h) as c_lg:
+        with torch.inference_mode():
+            with c_lg.bulk_prefill():
+                ha_lg = torch.cat(
+                    [model(input_ids=hist_a[:, i : i + 64], past_key_values=c_lg, use_cache=True).logits for i in range(0, 192, 64)],
+                    dim=1,
+                )
+            qa_lg = model(input_ids=q_one, past_key_values=c_lg, use_cache=True).logits
+    assert int((ha_sm.argmax(-1) != ha_lg.argmax(-1)).sum().item()) == 0
+    assert int((qa_live.argmax(-1) != qa_lg.argmax(-1)).sum().item()) == 0
+
+    with attach_fold_memory(model, fcfg_h) as c_b:
+        with torch.inference_mode(), c_b.bulk_prefill():
+            hb = torch.cat(
+                [model(input_ids=hist_b[:, i : i + 64], past_key_values=c_b, use_cache=True).logits for i in range(0, 192, 64)],
+                dim=1,
+            )
+    assert float((ha_lg[:, :128] - hb[:, :128]).abs().max().item()) == 0.0
+
+    # 4. CLR TQ4 weight quantization beats uniform group-128 INT4 on outlier-heavy weights & composes full-stack!
+    torch.manual_seed(903)
+    w_out = torch.randn(64, 128)
+    w_out[:, 7] *= 15.0
+    wq_u, pb_u = quantize_tensor_group_uniform(w_out, n_bits=4, group_size=128)
+    wq_r, pb_r = quantize_tensor_rht_lloyd_max(w_out, n_bits=4, block_size=64, seed=42)
+    assert float((wq_r - w_out).norm().item()) < float((wq_u - w_out).norm().item()) * 0.65
+    assert pb_u > 0 and pb_r > 0
+
+    # Full unified composition on Qwen3: Anatomy -> GQA Compact -> SplitUV -> CLR TQ4 -> Tuning Fork -> Hadamard-LM FoldKV!
+    cal = torch.randint(1, 128, (8, 32))
+    anat = anatomy.scan(model, cal, block_size=8, batch_size=2)
+    prist = heal.capture_pristine_targets(model, cal, targets=("o_proj",), batch_size=2)
+    model_stock = Qwen3ForCausalLM(cfg_m).eval()
+    model_stock.load_state_dict(model.state_dict())
+    rep_stock = quantize_model_stock_uniform_w4(model_stock, n_bits=4, group_size=64)
+    assert rep_stock.linear_compression_ratio > 3.0 and rep_stock.modules_quantized > 0
+
+    optimize.fold_kv_groups_mean_bias(model, anat, groups_per_layer=1, layers=[2, 3], compact=True)
+    optimize.apply_split_uv_factoring(model, cut_ratio=0.25, block_size=8)
+    rep_clr = quantize_model_clr_tq(
+        model, anat, bits_attn=4, bits_ffn_read=4, bits_ffn_down=6, bits_boundary=8,
+        bits_low_kick=3, low_kick_frac=0.5, boundary_first=1, boundary_last=1, block_size=32, seed=42,
+    )
+    assert rep_clr.linear_compression_ratio > 2.2 and rep_clr.modules_quantized > 0
+    tf = heal.heal_closed_form_tuning_fork(model, cal, prist, batch_size=2)
+    assert tf.mean_o_proj_err_after <= tf.mean_o_proj_err_before
+
+    with attach_fold_memory(model, fcfg_h) as c_u:
+        with torch.inference_mode():
+            with c_u.bulk_prefill():
+                model(input_ids=hist_a[:, :64], past_key_values=c_u, use_cache=True)
+            out_u = model(input_ids=q_one, past_key_values=c_u, use_cache=True).logits
+    assert torch.isfinite(out_u).all()
+
+
+
 
 

@@ -117,6 +117,55 @@ def bitunpack_last_dim(packed: torch.Tensor, n_bits: int, orig_dim: int) -> torc
     return p[..., :orig_dim]
 
 
+def _is_power_of_two(n: int) -> bool:
+    return n > 0 and (n & (n - 1)) == 0
+
+
+def walsh_hadamard_transform(x: torch.Tensor) -> torch.Tensor:
+    """Normalized orthogonal Walsh-Hadamard transform ``H @ x`` along the last dimension (power-of-2)."""
+    d = int(x.shape[-1])
+    if not _is_power_of_two(d):
+        raise ValueError(f"Walsh-Hadamard transform requires power-of-2 last dim, got {d}")
+    y = x.float()
+    if d == 1:
+        return y
+    orig_shape = y.shape
+    h = 1
+    while h < d:
+        y = y.reshape(*orig_shape[:-1], d // (2 * h), 2, h)
+        a = y[..., 0, :]
+        b = y[..., 1, :]
+        y = torch.stack((a + b, a - b), dim=-2).reshape(orig_shape)
+        h *= 2
+    return y * (1.0 / math.sqrt(float(d)))
+
+
+# Exact optimal Lloyd-Max centroids & decision boundaries for N(0, 1) (zero-mean unit-variance Gaussian)
+_LLOYD_MAX_CENTROIDS_F32: dict[int, tuple[float, ...]] = {
+    2: (-1.5104176, -0.4527800, 0.4527800, 1.5104176),
+    3: (-2.1519457, -1.3439093, -0.7560052, -0.2450942, 0.2450942, 0.7560052, 1.3439093, 2.1519457),
+    4: (
+        -2.7326, -2.0690, -1.6180, -1.2562, -0.9424, -0.6568, -0.3881, -0.1284,
+        0.1284, 0.3881, 0.6568, 0.9424, 1.2562, 1.6180, 2.0690, 2.7326,
+    ),
+}
+
+
+def _lloyd_max_tables(n_bits: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    if n_bits not in _LLOYD_MAX_CENTROIDS_F32:
+        raise ValueError(f"hadamard_lm codec supports n_bits in (2, 3, 4), got {n_bits}")
+    c = torch.tensor(_LLOYD_MAX_CENTROIDS_F32[n_bits], device=device, dtype=torch.float32)
+    b = 0.5 * (c[:-1] + c[1:])
+    return c, b
+
+
+def _deterministic_rht_signs(n_kv: int, length: int, *, seed: int, salt: int, device: torch.device) -> torch.Tensor:
+    """Device-independent deterministic +-1 RHT signs (generated on CPU for bit-exact cross-device parity)."""
+    gen = torch.Generator(device="cpu").manual_seed((int(seed) * 1000003 + int(salt)) & 0x7FFFFFFF)
+    s = torch.randint(0, 2, (n_kv, length), generator=gen, dtype=torch.int8).float() * 2.0 - 1.0
+    return s.to(device=device)
+
+
 @dataclass
 class PackedKIVIBlock:
     """Compressed cold-shadow block stored in bit-packed uint8 + float16 scales (or exact fallback)."""
@@ -127,21 +176,25 @@ class PackedKIVIBlock:
     # Exact lossless path (when n_bits is None or >= 16)
     k_exact: torch.Tensor | None = None
     v_exact: torch.Tensor | None = None
-    # Quantized path (bit-packed or unpacked uint8 codes + float16 min/scale)
+    # Quantized path (bit-packed or unpacked uint8 codes + float16 min/scale; min=None for hadamard_lm)
     k_codes: torch.Tensor | None = None   # [B_batch, n_kv, n_g, g_eff, d_packed or d_h] uint8
-    k_min: torch.Tensor | None = None     # [B_batch, n_kv, n_g, 1, d_h] float16
+    k_min: torch.Tensor | None = None     # [B_batch, n_kv, n_g, 1, d_h] float16 (None for hadamard_lm)
     k_scale: torch.Tensor | None = None   # [B_batch, n_kv, n_g, 1, d_h] float16
     v_codes: torch.Tensor | None = None   # [B_batch, n_kv, n_tok, d_packed or d_h] uint8
-    v_min: torch.Tensor | None = None     # [B_batch, n_kv, n_tok, 1] float16
+    v_min: torch.Tensor | None = None     # [B_batch, n_kv, n_tok, 1] float16 (None for hadamard_lm)
     v_scale: torch.Tensor | None = None   # [B_batch, n_kv, n_tok, 1] float16
     k_pad: int = 0
     bit_packed: bool = False
     head_dim: int = 0
     v_head_dim: int = 0
+    codec: str = "kivi"                   # "kivi" (min/scale uniform) | "hadamard_lm" (RHT_T(K)+RHT_D(V) + N(0,1) Lloyd-Max)
+    rotate_seed: int = 1337
 
     def resolved_head_dim(self) -> int:
         if self.head_dim > 0:
             return self.head_dim
+        if self.k_scale is not None:
+            return int(self.k_scale.shape[-1])
         if self.k_min is not None:
             return int(self.k_min.shape[-1])
         if self.k_exact is not None:
@@ -169,18 +222,16 @@ class PackedKIVIBlock:
                 + self.v_exact.numel() * self.v_exact.element_size()
             )
         assert self.k_codes is not None and self.v_codes is not None
-        assert self.k_min is not None and self.k_scale is not None
-        assert self.v_min is not None and self.v_scale is not None
+        assert self.k_scale is not None and self.v_scale is not None
         b, n_kv = int(self.v_codes.shape[0]), int(self.v_codes.shape[1])
         d_k = self.resolved_head_dim()
         d_v = self.resolved_v_head_dim()
         n_elems = b * n_kv * self.n_tokens * (d_k + d_v)
         payload = math.ceil(n_elems * self.n_bits / 8.0)
-        meta = (
-            self.k_min.numel() * self.k_min.element_size()
-            + self.k_scale.numel() * self.k_scale.element_size()
-            + self.v_min.numel() * self.v_min.element_size()
-            + self.v_scale.numel() * self.v_scale.element_size()
+        meta = sum(
+            int(t.numel() * t.element_size())
+            for t in (self.k_min, self.k_scale, self.v_min, self.v_scale)
+            if t is not None
         )
         return int(payload + meta)
 
@@ -211,17 +262,25 @@ def pack_kivi_groupwise(
     group_size: int = 64,
     offload_to_cpu: bool = True,
     bit_pack: bool = True,
+    codec: str = "kivi",
+    rotate_seed: int = 1337,
 ) -> PackedKIVIBlock:
-    """Pack a cold KV chunk ``[B, n_kv, T, d_h]`` using group-wise KIVI quantization.
+    """Pack a cold KV chunk ``[B, n_kv, T, d_h]`` using group-wise KIVI or ``hadamard_lm``.
 
-    Keys are quantized per-channel along token groups of size ``min(group_size, T)``;
-    values are quantized per-token along ``d_h``. When ``bit_pack=True`` and
-    ``n_bits in (1, 2, 3, 4)``, codes are bit-packed along ``d_h`` so resident storage
-    matches the exact sub-byte theoretical floor.
+    In ``codec="kivi"``, keys are quantized per-channel along token groups of size
+    ``min(group_size, T)`` and values per-token along ``d_h`` using uniform min/scale.
+    In ``codec="hadamard_lm"`` (``n_bits in (2, 3, 4)``), keys undergo an orthogonal
+    Randomized Walsh-Hadamard Transform along the token-group axis (``RHT_T``) and values
+    along the head-dim axis (``RHT_D``), then quantize with optimal N(0,1) Lloyd-Max
+    codebooks and a single FP16 RMS scale per group (zero extra rotation bytes, half
+    the scale metadata).
     """
     if k.ndim != 4 or v.ndim != 4:
         raise ValueError(f"Expected 4D [B, n_kv, T, d_h] tensors, got {k.shape} and {v.shape}")
+    if codec not in ("kivi", "hadamard_lm"):
+        raise ValueError(f"Unsupported cold codec {codec!r}; expected 'kivi' or 'hadamard_lm'")
     B_batch, n_kv, T_len, d_h = k.shape
+    d_v = int(v.shape[-1])
     target_dev = torch.device("cpu") if offload_to_cpu else k.device
 
     if n_bits is None or n_bits >= 16:
@@ -233,13 +292,14 @@ def pack_kivi_groupwise(
             v_exact=v.detach().to(device=target_dev),
             bit_packed=False,
             head_dim=d_h,
-            v_head_dim=int(v.shape[-1]),
+            v_head_dim=d_v,
+            codec=codec,
+            rotate_seed=int(rotate_seed),
         )
 
     if not (1 <= n_bits <= 8):
         raise ValueError(f"n_bits must be in [1, 8] or None/16, got {n_bits}")
 
-    qlevels = float((1 << n_bits) - 1)
     g_eff = min(group_size, T_len)
     pad = (g_eff - (T_len % g_eff)) % g_eff
     kf = k.detach().float()
@@ -247,16 +307,42 @@ def pack_kivi_groupwise(
         kf = torch.cat([kf, kf[:, :, -1:, :].expand(B_batch, n_kv, pad, d_h)], dim=2)
     n_g = (T_len + pad) // g_eff
     kf_g = kf.reshape(B_batch, n_kv, n_g, g_eff, d_h)
-    kmin = kf_g.amin(dim=3, keepdim=True)
-    kmax = kf_g.amax(dim=3, keepdim=True)
-    ksc = (kmax - kmin).clamp_min(1e-8) / qlevels
-    k_codes = torch.round((kf_g - kmin) / ksc).clamp(0.0, qlevels).to(torch.uint8)
-
     vf = v.detach().float()
-    vmin = vf.amin(dim=-1, keepdim=True)
-    vmax = vf.amax(dim=-1, keepdim=True)
-    vsc = (vmax - vmin).clamp_min(1e-8) / qlevels
-    v_codes = torch.round((vf - vmin) / vsc).clamp(0.0, qlevels).to(torch.uint8)
+
+    k_min_t: torch.Tensor | None
+    v_min_t: torch.Tensor | None
+    if codec == "hadamard_lm":
+        if not (_is_power_of_two(g_eff) and _is_power_of_two(d_v)):
+            raise ValueError(
+                f"hadamard_lm requires power-of-2 group length and v_head_dim, got g_eff={g_eff}, d_v={d_v}"
+            )
+        _, bounds = _lloyd_max_tables(n_bits, kf_g.device)
+        s_t = _deterministic_rht_signs(n_kv, g_eff, seed=rotate_seed, salt=11, device=kf_g.device).view(1, n_kv, 1, g_eff, 1)
+        s_d = _deterministic_rht_signs(n_kv, d_v, seed=rotate_seed, salt=29, device=vf.device).view(1, n_kv, 1, d_v)
+        # Rotate K along token-group dim g_eff (preserves per-channel outlier isolation!)
+        k_rot = walsh_hadamard_transform((kf_g * s_t).transpose(-2, -1)).transpose(-2, -1)
+        ksc = k_rot.pow(2).mean(dim=3, keepdim=True).sqrt().clamp_min(1e-8)
+        k_codes = torch.bucketize((k_rot / ksc).contiguous(), bounds).to(torch.uint8)
+        k_min_t = None
+
+        # Rotate V along head_dim d_v (spreads channel outliers isotropically!)
+        v_rot = walsh_hadamard_transform(vf * s_d)
+        vsc = v_rot.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-8)
+        v_codes = torch.bucketize(v_rot / vsc, bounds).to(torch.uint8)
+        v_min_t = None
+    else:
+        qlevels = float((1 << n_bits) - 1)
+        kmin = kf_g.amin(dim=3, keepdim=True)
+        kmax = kf_g.amax(dim=3, keepdim=True)
+        ksc = (kmax - kmin).clamp_min(1e-8) / qlevels
+        k_codes = torch.round((kf_g - kmin) / ksc).clamp(0.0, qlevels).to(torch.uint8)
+        k_min_t = kmin.to(device=target_dev, dtype=torch.float16)
+
+        vmin = vf.amin(dim=-1, keepdim=True)
+        vmax = vf.amax(dim=-1, keepdim=True)
+        vsc = (vmax - vmin).clamp_min(1e-8) / qlevels
+        v_codes = torch.round((vf - vmin) / vsc).clamp(0.0, qlevels).to(torch.uint8)
+        v_min_t = vmin.to(device=target_dev, dtype=torch.float16)
 
     do_bp = bool(bit_pack and n_bits in (1, 2, 3, 4))
     if do_bp:
@@ -268,15 +354,17 @@ def pack_kivi_groupwise(
         group_size=g_eff,
         n_tokens=T_len,
         k_codes=k_codes.to(device=target_dev),
-        k_min=kmin.to(device=target_dev, dtype=torch.float16),
+        k_min=k_min_t,
         k_scale=ksc.to(device=target_dev, dtype=torch.float16),
         v_codes=v_codes.to(device=target_dev),
-        v_min=vmin.to(device=target_dev, dtype=torch.float16),
+        v_min=v_min_t,
         v_scale=vsc.to(device=target_dev, dtype=torch.float16),
         k_pad=pad,
         bit_packed=do_bp,
         head_dim=d_h,
-        v_head_dim=int(v.shape[-1]),
+        v_head_dim=d_v,
+        codec=codec,
+        rotate_seed=int(rotate_seed),
     )
 
 
@@ -293,8 +381,7 @@ def unpack_kivi_groupwise(
         return packed.k_exact.to(device=dev, dtype=dtype), packed.v_exact.to(device=dev, dtype=dtype)
 
     assert packed.k_codes is not None and packed.v_codes is not None
-    assert packed.k_min is not None and packed.k_scale is not None
-    assert packed.v_min is not None and packed.v_scale is not None
+    assert packed.k_scale is not None and packed.v_scale is not None
     dev = torch.device(device) if device is not None else packed.k_codes.device
     d_h = packed.resolved_head_dim()
     d_v = packed.resolved_v_head_dim()
@@ -305,16 +392,32 @@ def unpack_kivi_groupwise(
         kc_raw = bitunpack_last_dim(kc_raw, packed.n_bits, d_h)
         vc_raw = bitunpack_last_dim(vc_raw, packed.n_bits, d_v)
 
+    ksc = packed.k_scale.to(device=dev, dtype=torch.float32)
+    vsc = packed.v_scale.to(device=dev, dtype=torch.float32)
+    if packed.codec == "hadamard_lm":
+        cents, _ = _lloyd_max_tables(packed.n_bits, dev)
+        n_kv = int(kc_raw.shape[1])
+        g_eff = int(kc_raw.shape[3])
+        s_t = _deterministic_rht_signs(n_kv, g_eff, seed=packed.rotate_seed, salt=11, device=dev).view(1, n_kv, 1, g_eff, 1)
+        s_d = _deterministic_rht_signs(n_kv, d_v, seed=packed.rotate_seed, salt=29, device=dev).view(1, n_kv, 1, d_v)
+        k_q = cents[kc_raw.long()] * ksc
+        k_unrot = walsh_hadamard_transform(k_q.transpose(-2, -1)).transpose(-2, -1) * s_t
+        k_rec = k_unrot.reshape(kc_raw.shape[0], n_kv, -1, d_h)
+        if packed.k_pad > 0:
+            k_rec = k_rec[:, :, : packed.n_tokens, :]
+        v_q = cents[vc_raw.long()] * vsc
+        v_rec = walsh_hadamard_transform(v_q) * s_d
+        return k_rec.to(dtype=dtype), v_rec.to(dtype=dtype)
+
+    assert packed.k_min is not None and packed.v_min is not None
     kc = kc_raw.to(dtype=torch.float32)
     kmin = packed.k_min.to(device=dev, dtype=torch.float32)
-    ksc = packed.k_scale.to(device=dev, dtype=torch.float32)
     k_rec = (kc * ksc + kmin).reshape(kc.shape[0], kc.shape[1], -1, kc.shape[-1])
     if packed.k_pad > 0:
         k_rec = k_rec[:, :, : packed.n_tokens, :]
 
     vc = vc_raw.to(dtype=torch.float32)
     vmin = packed.v_min.to(device=dev, dtype=torch.float32)
-    vsc = packed.v_scale.to(device=dev, dtype=torch.float32)
     v_rec = vc * vsc + vmin
     return k_rec.to(dtype=dtype), v_rec.to(dtype=dtype)
 
@@ -343,6 +446,8 @@ def ensure_bit_packed_block(blk: PackedKIVIBlock) -> PackedKIVIBlock:
             bit_packed=True,
             head_dim=d_k,
             v_head_dim=d_v,
+            codec=blk.codec,
+            rotate_seed=blk.rotate_seed,
         )
     return blk
 
@@ -369,6 +474,8 @@ class PackedKIVIArena:
         self.bit_packed: bool = False
         self.head_dim: int = 0
         self.v_head_dim: int = 0
+        self.codec: str = "kivi"
+        self.rotate_seed: int = 1337
         self.k_exact: torch.Tensor | None = None
         self.v_exact: torch.Tensor | None = None
         self.k_codes: torch.Tensor | None = None   # [cap, B, n_kv, n_g, g_eff, d_k_packed]
@@ -420,9 +527,16 @@ class PackedKIVIArena:
             self.bit_packed = blk.bit_packed
             self.head_dim = blk.resolved_head_dim()
             self.v_head_dim = blk.resolved_v_head_dim()
+            self.codec = blk.codec
+            self.rotate_seed = int(blk.rotate_seed)
         else:
             if blk.n_bits != self.n_bits:
                 raise ValueError(f"PackedKIVIArena n_bits mismatch: arena={self.n_bits}, block={blk.n_bits}")
+            if blk.codec != self.codec or int(blk.rotate_seed) != self.rotate_seed:
+                raise ValueError(
+                    f"PackedKIVIArena codec mismatch: arena=({self.codec}, {self.rotate_seed}), "
+                    f"block=({blk.codec}, {blk.rotate_seed})"
+                )
             blk_dk = blk.resolved_head_dim()
             blk_dv = blk.resolved_v_head_dim()
             if blk_dk != self.head_dim or blk_dv != self.v_head_dim:
@@ -448,6 +562,8 @@ class PackedKIVIArena:
                         bit_packed=False,
                         head_dim=self.head_dim,
                         v_head_dim=self.v_head_dim,
+                        codec=blk.codec,
+                        rotate_seed=blk.rotate_seed,
                     )
         if self.count >= self.capacity:
             self._grow(self.count + 1, blk)
@@ -458,15 +574,17 @@ class PackedKIVIArena:
             self.k_exact[idx].copy_(blk.k_exact)
             self.v_exact[idx].copy_(blk.v_exact)
         else:
-            assert self.k_codes is not None and self.k_min is not None and self.k_scale is not None
-            assert self.v_codes is not None and self.v_min is not None and self.v_scale is not None
-            assert blk.k_codes is not None and blk.k_min is not None and blk.k_scale is not None
-            assert blk.v_codes is not None and blk.v_min is not None and blk.v_scale is not None
+            assert self.k_codes is not None and self.k_scale is not None
+            assert self.v_codes is not None and self.v_scale is not None
+            assert blk.k_codes is not None and blk.k_scale is not None
+            assert blk.v_codes is not None and blk.v_scale is not None
             self.k_codes[idx].copy_(blk.k_codes)
-            self.k_min[idx].copy_(blk.k_min)
+            if self.k_min is not None and blk.k_min is not None:
+                self.k_min[idx].copy_(blk.k_min)
             self.k_scale[idx].copy_(blk.k_scale)
             self.v_codes[idx].copy_(blk.v_codes)
-            self.v_min[idx].copy_(blk.v_min)
+            if self.v_min is not None and blk.v_min is not None:
+                self.v_min[idx].copy_(blk.v_min)
             self.v_scale[idx].copy_(blk.v_scale)
         self.count += 1
 
@@ -480,6 +598,8 @@ class PackedKIVIArena:
         group_size: int = 64,
         offload_to_cpu: bool = True,
         bit_pack: bool = True,
+        codec: str = "kivi",
+        rotate_seed: int = 1337,
     ) -> None:
         """Vectorized pack + append of ``N`` contiguous ``block_size``-token blocks in one GPU pass.
 
@@ -488,6 +608,8 @@ class PackedKIVIArena:
         """
         if k_blocks.ndim != 4 or v_blocks.ndim != 4:
             raise ValueError(f"Expected 4D [B, n_kv, N*B_blk, d_h] tensors, got {k_blocks.shape} and {v_blocks.shape}")
+        if codec not in ("kivi", "hadamard_lm"):
+            raise ValueError(f"Unsupported cold codec {codec!r}; expected 'kivi' or 'hadamard_lm'")
         B_batch, n_kv, T_tot, d_h = k_blocks.shape
         d_v = int(v_blocks.shape[-1])
         B_blk = int(block_size)
@@ -505,6 +627,8 @@ class PackedKIVIArena:
                     group_size=group_size,
                     offload_to_cpu=offload_to_cpu,
                     bit_pack=bit_pack,
+                    codec=codec,
+                    rotate_seed=rotate_seed,
                 )
             )
             return
@@ -526,6 +650,8 @@ class PackedKIVIArena:
                 bit_packed=False,
                 head_dim=d_h,
                 v_head_dim=d_v,
+                codec=codec,
+                rotate_seed=int(rotate_seed),
             )
             if self.count == 0:
                 self.n_bits = sample.n_bits
@@ -535,6 +661,8 @@ class PackedKIVIArena:
                 self.bit_packed = False
                 self.head_dim = d_h
                 self.v_head_dim = d_v
+                self.codec = codec
+                self.rotate_seed = int(rotate_seed)
             else:
                 if sample.n_bits != self.n_bits or d_h != self.head_dim or d_v != self.v_head_dim:
                     raise ValueError("PackedKIVIArena metadata mismatch in append_blocks_batch")
@@ -549,7 +677,6 @@ class PackedKIVIArena:
         if not (1 <= n_bits <= 8):
             raise ValueError(f"n_bits must be in [1, 8] or None/16, got {n_bits}")
 
-        qlevels = float((1 << n_bits) - 1)
         g_eff = min(group_size, B_blk)
         pad = (g_eff - (B_blk % g_eff)) % g_eff
         kf = k_nb.float()
@@ -557,16 +684,40 @@ class PackedKIVIArena:
             kf = torch.cat([kf, kf[:, :, :, -1:, :].expand(n_new, B_batch, n_kv, pad, d_h)], dim=3)
         n_g = (B_blk + pad) // g_eff
         kf_g = kf.reshape(n_new, B_batch, n_kv, n_g, g_eff, d_h)
-        kmin = kf_g.amin(dim=4, keepdim=True)
-        kmax = kf_g.amax(dim=4, keepdim=True)
-        ksc = (kmax - kmin).clamp_min(1e-8) / qlevels
-        k_codes = torch.round((kf_g - kmin) / ksc).clamp(0.0, qlevels).to(torch.uint8)
-
         vf = v_nb.float()
-        vmin = vf.amin(dim=-1, keepdim=True)
-        vmax = vf.amax(dim=-1, keepdim=True)
-        vsc = (vmax - vmin).clamp_min(1e-8) / qlevels
-        v_codes = torch.round((vf - vmin) / vsc).clamp(0.0, qlevels).to(torch.uint8)
+
+        k_min_d: torch.Tensor | None
+        v_min_d: torch.Tensor | None
+        if codec == "hadamard_lm":
+            if not (_is_power_of_two(g_eff) and _is_power_of_two(d_v)):
+                raise ValueError(
+                    f"hadamard_lm requires power-of-2 group length and v_head_dim, got g_eff={g_eff}, d_v={d_v}"
+                )
+            _, bounds = _lloyd_max_tables(n_bits, kf_g.device)
+            s_t = _deterministic_rht_signs(n_kv, g_eff, seed=rotate_seed, salt=11, device=kf_g.device).view(1, 1, n_kv, 1, g_eff, 1)
+            s_d = _deterministic_rht_signs(n_kv, d_v, seed=rotate_seed, salt=29, device=vf.device).view(1, 1, n_kv, 1, d_v)
+            k_rot = walsh_hadamard_transform((kf_g * s_t).transpose(-2, -1)).transpose(-2, -1)
+            ksc = k_rot.pow(2).mean(dim=4, keepdim=True).sqrt().clamp_min(1e-8)
+            k_codes = torch.bucketize((k_rot / ksc).contiguous(), bounds).to(torch.uint8)
+            k_min_d = None
+
+            v_rot = walsh_hadamard_transform(vf * s_d)
+            vsc = v_rot.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-8)
+            v_codes = torch.bucketize(v_rot / vsc, bounds).to(torch.uint8)
+            v_min_d = None
+        else:
+            qlevels = float((1 << n_bits) - 1)
+            kmin = kf_g.amin(dim=4, keepdim=True)
+            kmax = kf_g.amax(dim=4, keepdim=True)
+            ksc = (kmax - kmin).clamp_min(1e-8) / qlevels
+            k_codes = torch.round((kf_g - kmin) / ksc).clamp(0.0, qlevels).to(torch.uint8)
+            k_min_d = kmin.to(device=target_dev, dtype=torch.float16)
+
+            vmin = vf.amin(dim=-1, keepdim=True)
+            vmax = vf.amax(dim=-1, keepdim=True)
+            vsc = (vmax - vmin).clamp_min(1e-8) / qlevels
+            v_codes = torch.round((vf - vmin) / vsc).clamp(0.0, qlevels).to(torch.uint8)
+            v_min_d = vmin.to(device=target_dev, dtype=torch.float16)
 
         do_bp = bool(bit_pack and n_bits in (1, 2, 3, 4))
         if self.count > 0 and n_bits in (1, 2, 3, 4):
@@ -576,10 +727,8 @@ class PackedKIVIArena:
             v_codes = bitpack_last_dim(v_codes, n_bits)
 
         k_codes_d = k_codes.to(device=target_dev)
-        k_min_d = kmin.to(device=target_dev, dtype=torch.float16)
         k_scale_d = ksc.to(device=target_dev, dtype=torch.float16)
         v_codes_d = v_codes.to(device=target_dev)
-        v_min_d = vmin.to(device=target_dev, dtype=torch.float16)
         v_scale_d = vsc.to(device=target_dev, dtype=torch.float16)
 
         sample = PackedKIVIBlock(
@@ -587,15 +736,17 @@ class PackedKIVIArena:
             group_size=g_eff,
             n_tokens=B_blk,
             k_codes=k_codes_d[0],
-            k_min=k_min_d[0],
+            k_min=k_min_d[0] if k_min_d is not None else None,
             k_scale=k_scale_d[0],
             v_codes=v_codes_d[0],
-            v_min=v_min_d[0],
+            v_min=v_min_d[0] if v_min_d is not None else None,
             v_scale=v_scale_d[0],
             k_pad=pad,
             bit_packed=do_bp,
             head_dim=d_h,
             v_head_dim=d_v,
+            codec=codec,
+            rotate_seed=int(rotate_seed),
         )
         if self.count == 0:
             self.n_bits = n_bits
@@ -605,19 +756,29 @@ class PackedKIVIArena:
             self.bit_packed = do_bp
             self.head_dim = d_h
             self.v_head_dim = d_v
+            self.codec = codec
+            self.rotate_seed = int(rotate_seed)
         else:
-            if n_bits != self.n_bits or d_h != self.head_dim or d_v != self.v_head_dim:
+            if (
+                n_bits != self.n_bits
+                or d_h != self.head_dim
+                or d_v != self.v_head_dim
+                or codec != self.codec
+                or int(rotate_seed) != self.rotate_seed
+            ):
                 raise ValueError("PackedKIVIArena metadata mismatch in append_blocks_batch")
         if self.count + n_new > self.capacity:
             self._grow(self.count + n_new, sample)
-        assert self.k_codes is not None and self.k_min is not None and self.k_scale is not None
-        assert self.v_codes is not None and self.v_min is not None and self.v_scale is not None
+        assert self.k_codes is not None and self.k_scale is not None
+        assert self.v_codes is not None and self.v_scale is not None
         s0, s1 = self.count, self.count + n_new
         self.k_codes[s0:s1].copy_(k_codes_d)
-        self.k_min[s0:s1].copy_(k_min_d)
+        if self.k_min is not None and k_min_d is not None:
+            self.k_min[s0:s1].copy_(k_min_d)
         self.k_scale[s0:s1].copy_(k_scale_d)
         self.v_codes[s0:s1].copy_(v_codes_d)
-        self.v_min[s0:s1].copy_(v_min_d)
+        if self.v_min is not None and v_min_d is not None:
+            self.v_min[s0:s1].copy_(v_min_d)
         self.v_scale[s0:s1].copy_(v_scale_d)
         self.count += n_new
 
@@ -657,23 +818,27 @@ class PackedKIVIArena:
                 bit_packed=False,
                 head_dim=self.head_dim,
                 v_head_dim=self.v_head_dim,
+                codec=self.codec,
+                rotate_seed=self.rotate_seed,
             )
-        assert self.k_codes is not None and self.k_min is not None and self.k_scale is not None
-        assert self.v_codes is not None and self.v_min is not None and self.v_scale is not None
+        assert self.k_codes is not None and self.k_scale is not None
+        assert self.v_codes is not None and self.v_scale is not None
         return PackedKIVIBlock(
             n_bits=self.n_bits,
             group_size=self.group_size,
             n_tokens=self.n_tokens,
             k_codes=self.k_codes[idx],
-            k_min=self.k_min[idx],
+            k_min=self.k_min[idx] if self.k_min is not None else None,
             k_scale=self.k_scale[idx],
             v_codes=self.v_codes[idx],
-            v_min=self.v_min[idx],
+            v_min=self.v_min[idx] if self.v_min is not None else None,
             v_scale=self.v_scale[idx],
             k_pad=self.k_pad,
             bit_packed=self.bit_packed,
             head_dim=self.head_dim,
             v_head_dim=self.v_head_dim,
+            codec=self.codec,
+            rotate_seed=self.rotate_seed,
         )
 
     def __iter__(self) -> Iterator[PackedKIVIBlock]:
@@ -741,12 +906,15 @@ class PackedKIVIArena:
             v_s = self.v_exact.index_select(0, idx).permute(1, 2, 0, 3, 4).to(device=device, dtype=dtype)
             return k_s, v_s
 
-        assert self.k_codes is not None and self.k_min is not None and self.k_scale is not None
-        assert self.v_codes is not None and self.v_min is not None and self.v_scale is not None
+        assert self.k_codes is not None and self.k_scale is not None
+        assert self.v_codes is not None and self.v_scale is not None
 
-        # Fast path: C++17 native fused 3-bit CPU unpack (symmetric head_dim == v_head_dim only)
+        # Fast path: C++17 native fused 3-bit CPU unpack (symmetric head_dim == v_head_dim, kivi codec only)
         if (
-            self.bit_packed
+            self.codec == "kivi"
+            and self.k_min is not None
+            and self.v_min is not None
+            and self.bit_packed
             and self.n_bits == 3
             and self.k_codes.device.type == "cpu"
             and self.v_head_dim == self.head_dim
@@ -768,15 +936,35 @@ class PackedKIVIArena:
 
         idx = uniq_t.to(device=self.k_codes.device, dtype=torch.long)
         kc_raw = self.k_codes.index_select(0, idx).to(device=device)
-        kmin = self.k_min.index_select(0, idx).to(device=device, dtype=torch.float32)
         ksc = self.k_scale.index_select(0, idx).to(device=device, dtype=torch.float32)
         vc_raw = self.v_codes.index_select(0, idx).to(device=device)
-        vmin = self.v_min.index_select(0, idx).to(device=device, dtype=torch.float32)
         vsc = self.v_scale.index_select(0, idx).to(device=device, dtype=torch.float32)
 
         if self.bit_packed:
             kc_raw = bitunpack_last_dim(kc_raw, self.n_bits, self.head_dim)
             vc_raw = bitunpack_last_dim(vc_raw, self.n_bits, self.v_head_dim)
+
+        if self.codec == "hadamard_lm":
+            cents, _ = _lloyd_max_tables(self.n_bits, device)
+            U_u, B_b, n_kv, n_g, g_eff, d_h = kc_raw.shape
+            s_t = _deterministic_rht_signs(n_kv, g_eff, seed=self.rotate_seed, salt=11, device=device).view(
+                1, 1, n_kv, 1, g_eff, 1
+            )
+            s_d = _deterministic_rht_signs(n_kv, self.v_head_dim, seed=self.rotate_seed, salt=29, device=device).view(
+                1, 1, n_kv, 1, self.v_head_dim
+            )
+            k_q = cents[kc_raw.long()] * ksc
+            k_unrot = walsh_hadamard_transform(k_q.transpose(-2, -1)).transpose(-2, -1) * s_t
+            k_rec = k_unrot.permute(1, 2, 0, 3, 4, 5).reshape(B_b, n_kv, U_u, n_g * g_eff, d_h)
+            if self.k_pad > 0:
+                k_rec = k_rec[:, :, :, : self.n_tokens, :]
+            v_q = cents[vc_raw.long()] * vsc
+            v_rec = (walsh_hadamard_transform(v_q) * s_d).permute(1, 2, 0, 3, 4)
+            return k_rec.to(dtype=dtype), v_rec.to(dtype=dtype)
+
+        assert self.k_min is not None and self.v_min is not None
+        kmin = self.k_min.index_select(0, idx).to(device=device, dtype=torch.float32)
+        vmin = self.v_min.index_select(0, idx).to(device=device, dtype=torch.float32)
 
         kc = kc_raw.to(dtype=torch.float32)
         # [U_u, B, n_kv, n_g, g_eff, d_h] -> [B, n_kv, U_u, n_g * g_eff, d_h]

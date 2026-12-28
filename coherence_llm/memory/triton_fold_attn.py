@@ -235,6 +235,8 @@ def can_use_triton_fold_kivi3(
         return False
     if arena.count == 0 or arena.n_bits != 3 or not arena.bit_packed:
         return False
+    if getattr(arena, "codec", "kivi") != "kivi" or arena.k_min is None or arena.v_min is None:
+        return False
     if arena.k_codes is None or arena.v_codes is None or not arena.k_codes.is_cuda:
         return False
     if arena.v_head_dim != arena.head_dim or arena.v_head_dim != d_h:

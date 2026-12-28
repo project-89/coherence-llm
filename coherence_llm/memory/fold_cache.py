@@ -161,7 +161,10 @@ class FoldKVConfig:
     k_unfold: int = 8
     prefill_k_unfold: int | None = None  # Optional override k_unfold for L_q > 1 prefill (None = same as k_unfold; 0 = fast window-only ingestion)
     prefill_unfold_stride: int = 1       # Inside bulk_prefill() with prefill_k_unfold > 0: unfold every N-th chunk (1 = every chunk; >1 = strided)
-    cold_bits: int | None = 3           # 3 = audited bit-packed KIVI-3 cold shadow; None/16 = exact lossless
+    cold_bits: int | None = 3           # 3 = audited bit-packed KIVI-3 cold shadow; 2 with hadamard_lm; None/16 = exact lossless
+    cold_bits_boundary: int | None = None  # Optional higher cold bit-width on first 2 folded & last 2 layers (mixed-bit cold archive)
+    cold_codec: str = "kivi"            # "kivi" (min/scale uniform) | "hadamard_lm" (RHT_T(K)+RHT_D(V) + N(0,1) Lloyd-Max)
+    cold_rotate_seed: int = 1337        # Deterministic seed for cold_codec="hadamard_lm" orthogonal RHT signs
     kivi_group_size: int = 64
     radar_mode: str = "auto"            # "auto" | "ir_centroid_clean" | "content_ir_box" | "depth_adaptive_ir" | "exact_oracle"
     radar_center_bath: str = "none"     # "none" | "schur_proj" | "unit_centered" (strictly causal Rank-1 bath-mean cone suppression)
@@ -206,6 +209,21 @@ class FoldKVConfig:
             raise ValueError(f"prefill_unfold_stride must be >= 1, got {self.prefill_unfold_stride}")
         if self.rebase_sync_mode not in ("raw", "zscore"):
             raise ValueError(f"Unsupported rebase_sync_mode: {self.rebase_sync_mode!r}")
+        if self.cold_codec not in ("kivi", "hadamard_lm"):
+            raise ValueError(f"Unsupported cold_codec: {self.cold_codec!r}")
+        if self.cold_bits_boundary is not None and not (1 <= int(self.cold_bits_boundary) <= 16):
+            raise ValueError(f"cold_bits_boundary must be in [1, 16] or None, got {self.cold_bits_boundary}")
+        if self.cold_codec == "hadamard_lm":
+            if self.cold_bits is not None and self.cold_bits < 16 and self.cold_bits not in (2, 3, 4):
+                raise ValueError(f"cold_codec='hadamard_lm' supports cold_bits in (2, 3, 4) or None/16, got {self.cold_bits}")
+            if (
+                self.cold_bits_boundary is not None
+                and self.cold_bits_boundary < 16
+                and self.cold_bits_boundary not in (2, 3, 4)
+            ):
+                raise ValueError(
+                    f"cold_codec='hadamard_lm' supports cold_bits_boundary in (2, 3, 4) or None/16, got {self.cold_bits_boundary}"
+                )
         if self.radar_center_bath not in ("none", "schur_proj", "unit_centered"):
             raise ValueError(f"Unsupported radar_center_bath: {self.radar_center_bath!r}")
         if self.radar_subblocks < 1 or (self.block_size % self.radar_subblocks) != 0:
@@ -530,6 +548,7 @@ class FoldKVLayer(CacheLayerMixin):
         backup_dev = torch.device("cpu") if self.config.offload_cold_to_cpu else dev
 
         # 1. Vectorized bit-packed cold shadow pack & append (zero duplicate cold K/V).
+        rot_seed = int(self.config.cold_rotate_seed) + int(self.layer_idx) * 997
         if self.config.rebase_positions:
             self.cold_blocks_pre.append_blocks_batch(
                 k_pre_all,
@@ -539,6 +558,8 @@ class FoldKVLayer(CacheLayerMixin):
                 group_size=self.config.kivi_group_size,
                 offload_to_cpu=self.config.offload_cold_to_cpu,
                 bit_pack=True,
+                codec=self.config.cold_codec,
+                rotate_seed=rot_seed,
             )
         else:
             self.cold_blocks.append_blocks_batch(
@@ -549,6 +570,8 @@ class FoldKVLayer(CacheLayerMixin):
                 group_size=self.config.kivi_group_size,
                 offload_to_cpu=self.config.offload_cold_to_cpu,
                 bit_pack=True,
+                codec=self.config.cold_codec,
+                rotate_seed=rot_seed,
             )
 
         # 2. Vectorized clean 4-bit pre-RoPE IR centroids [B, n_kv, N, d_h]
@@ -1617,6 +1640,12 @@ class FoldKVCache(Cache):
         rebased_dense_fp16 = (
             self.fold_config.dense_rope_mode == "rebased_fp16" and bool(self.fold_config.rebase_positions)
         )
+        folded_indices = [li for li in range(num_layers) if (li in glob_set) and not ((li in dense_set) and not rebased_dense_fp16)]
+        boundary_cold_set = (
+            set(folded_indices[:2]) | set(folded_indices[-2:])
+            if (self.fold_config.cold_bits_boundary is not None and folded_indices)
+            else set()
+        )
         layers = [
             FoldKVLayer(
                 layer_idx=li,
@@ -1629,7 +1658,15 @@ class FoldKVCache(Cache):
                 is_dense_override=((li in dense_set) and (not rebased_dense_fp16)),
                 use_ir_envelope=(resolved_radar == "depth_adaptive_ir" and li < env_cut),
                 envelope_bits=self.fold_config.envelope_bits,
-                cold_bits_override=(None if ((li in dense_set) and rebased_dense_fp16) else self.fold_config.cold_bits),
+                cold_bits_override=(
+                    None
+                    if ((li in dense_set) and rebased_dense_fp16)
+                    else (
+                        self.fold_config.cold_bits_boundary
+                        if (li in boundary_cold_set and self.fold_config.cold_bits_boundary is not None)
+                        else self.fold_config.cold_bits
+                    )
+                ),
                 base_k_unfold_override=(
                     max(self.fold_config.k_unfold, self.fold_config.dense_rebased_k)
                     if ((li in dense_set) and rebased_dense_fp16)

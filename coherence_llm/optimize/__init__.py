@@ -34,11 +34,23 @@ from coherence_llm.optimize.split_uv import (
     SplitUVReport,
     apply_split_uv_factoring,
 )
+from coherence_llm.optimize.tq_quant import (
+    WeightQuantReport,
+    quantize_model_clr_tq,
+    quantize_model_stock_uniform_w4,
+    quantize_tensor_group_uniform,
+    quantize_tensor_rht_lloyd_max,
+)
 
 __all__ = [
     "SplitUVFactoredLinear",
     "SplitUVReport",
     "apply_split_uv_factoring",
+    "WeightQuantReport",
+    "quantize_model_clr_tq",
+    "quantize_model_stock_uniform_w4",
+    "quantize_tensor_group_uniform",
+    "quantize_tensor_rht_lloyd_max",
     "HeadFoldReport",
     "fold_heads_mean_bias",
     "CompactionReport",
