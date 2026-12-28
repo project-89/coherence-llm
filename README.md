@@ -203,7 +203,7 @@ To resolve both the streaming prefill bottleneck and the `131K (4.0×)` precisio
 
 ### 2E. Standalone Pure-LLM Adaptive Tools (`coherence_llm.living` — 5-Model Receipts, Zero External Core)
 
-All six modules under `coherence_llm.living` run purely on standard HuggingFace transformers with **zero external organism binary** and **zero weight updates**:
+The six standalone modules covered in this section (`anatomy_bands.py`, `controller.py`, `kernels.py` + `_native/living_scan.cpp`, `sdpa.py`, `deliberation.py`, and `readwrite_archive.py` in offline metadata mode) run purely on standard HuggingFace transformers with **zero external organism binary** and **zero weight updates** (when bound to a compiled `coherence-core` `U12` handle, `readwrite_archive.py` switches to single-owner compiled-mirror mode; see §2F):
 
 | Standalone Capability | Models Evaluated | Key Measured Result *(with Honest Limits)* | Raw Receipt |
 |---|---|---|---|
@@ -215,11 +215,12 @@ All six modules under `coherence_llm.living` run purely on standard HuggingFace 
 
 ### 2F. Single-Owner Living Voice & Organism Archive (Stage 3B `MouthBPlugin`)
 
-`coherence_llm.living` also provides the Apache-2.0 detachable voice adapter and single-owner provenance mirror for a compiled `coherence-core` organism (strictly zero `living_mind` imports and zero duplicate Python `clr_step` plasticity loops):
+Alongside the six standalone modules in §2E, four optional Stage 3B modules under `coherence_llm.living` (`mouth_b_plugin.py`, `detachable_shell.py`, `geometric_coupler.py`, and `codebase_mind.py`) plus `readwrite_archive.py` in compiled-mirror mode provide the Apache-2.0 detachable voice & archive bridge for a compiled `coherence-core` organism (strictly zero `living_mind` imports and zero duplicate Python `clr_step` plasticity loops):
 
 - **`MouthBPlugin` (`coherence_llm.living.mouth_b_plugin`):** Stateless verbalization plugin implementing `coherence_core.ports.MouthPort` over compiled `ReadoutPacket` outputs (supporting hot-swapping across frozen LLM shells while preserving organism state; receipt: [`stage3b_mouth_b_llama_qwen_receipt.json`](results/stage3b_mouth_b_llama_qwen_receipt.json)).
 - **`DetachableLivingMindSession` & `PurePhysicsU12Bridge` (`coherence_llm.living.detachable_shell`):** Connects compiled `U9`–`U12` organism handles to stateless language shells (`FrozenHFLanguageShell`, `UnpluggedSymbolicShell`) with single-owner compiled `LivingReadWriteFoldCore` visibility mirroring (`readwrite_archive.py`).
 - **`ContinuousGeometricCoupler` (`coherence_llm.living.geometric_coupler`):** Pure-geometry continuous steering interface (`docs/PURE_GEOMETRY_TRANSFER_SPEC_U10.md`).
+- **`LivingCodebaseMind` (`coherence_llm.living.codebase_mind`):** Anti-echo codebase debugging & call-graph episode controller built over the compiled organism bridge.
 - **Organism Preservation (`coherence_llm.foldcore_archive`):** Calibrated site snapshots (`OrganismFrame`, `OrganismSnapshot`, `SensorContinuation`, `OrganismEncoding`) and reflected-chart vault transport ([`docs/organism_archive.md`](docs/organism_archive.md), [`docs/organism_results.md`](docs/organism_results.md)).
 
 ### 3. Companion Compiled C++/Metal/CUDA Runtime ([`project-89/llama.cpp-fold`](https://github.com/project-89/llama.cpp-fold)) — Verified Live to `1,048,576` (`1M`) Tokens

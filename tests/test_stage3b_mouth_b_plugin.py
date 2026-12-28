@@ -267,6 +267,36 @@ def test_apache2_license_firewall_single_owner_no_clr_and_zero_path_leaks() -> N
     fc.cool_superseded_and_dependents({p1}, session=2, retire_roots=True)
     _req(fc.visibility_counts() == {VISIBILITY_HOT: 0, VISIBILITY_COLD_AUDIT: 2, VISIBILITY_RETIRED: 1}, f"Bad counts: {fc.visibility_counts()}")
 
+    # `Astra P2-01`: Offline sparse page_id allocation MUST be monotonic per lineage (no overwrites / self-refs)
+    fc_sparse = LivingReadWriteFoldCore(lineage="lin_sparse")
+    p_explicit = fc_sparse.ingest_page("explicit_page_1", session=1, page_id=1)
+    _req(p_explicit == 1, f"Explicit sparse page_id mismatch: {p_explicit}")
+    p_auto = fc_sparse.ingest_page("auto_page_2", session=1)
+    _req(p_auto == 2, f"Expected monotonic page_id=2 after sparse page_id=1, got {p_auto}")
+    _req(
+        fc_sparse.get_by_key("lin_sparse", 1) is not None
+        and fc_sparse.get_by_key("lin_sparse", 1).text == "explicit_page_1",  # type: ignore[union-attr]
+        "Automatic offline ingest overwrote explicit sparse page_id=1",
+    )
+    p_cons = fc_sparse.write_consolidation(
+        "cons_1_2", session=1, source_pages=(p_explicit, p_auto), certainty=0.9
+    )
+    _req(p_cons == 3, f"Expected monotonic consolidation page_id=3, got {p_cons}")
+    cons_pg = fc_sparse.get_by_key("lin_sparse", 3)
+    _req(
+        cons_pg is not None and p_cons not in cons_pg.source_pages and cons_pg.source_pages == (1, 2),
+        f"Consolidation overwrote source or created self-reference: {cons_pg}",
+    )
+    p_rev = fc_sparse.ingest_page("rev_page_4", session=2, kind="revision")
+    _req(p_rev == 4, f"Expected monotonic revision page_id=4, got {p_rev}")
+    p_patch = fc_sparse.patch_consolidation(p_cons, p_rev, "patched_5", session=2, certainty=0.9)
+    _req(p_patch == 5, f"Expected monotonic patched page_id=5, got {p_patch}")
+    patch_pg = fc_sparse.get_by_key("lin_sparse", 5)
+    _req(
+        patch_pg is not None and p_patch not in patch_pg.source_pages,
+        f"Patch overwrote source or created self-reference: {patch_pg}",
+    )
+
     # `Astra P1-03`: Live native-bound single-owner archive check (when compiled U12 is available):
     # mirror counts MUST equal native U12 after consolidate + patch AND fail closed on local mutations!
     if os.environ.get("COHERENCE_CORE_LIB") or os.environ.get("COHERENCE_CORE_ROOT"):
@@ -383,6 +413,104 @@ def test_apache2_license_firewall_single_owner_no_clr_and_zero_path_leaks() -> N
             )
         finally:
             bridge.close()
+
+
+def test_cross_lineage_attach_page_metadata_preserves_annotations_and_forbids_phantoms() -> None:
+    """`Astra R1 P1` regression: `attach_page_metadata` MUST NOT sync an unbound lineage from a different bound U12 core."""
+    if not (os.environ.get("COHERENCE_CORE_LIB") or os.environ.get("COHERENCE_CORE_ROOT")):
+        return
+
+    dim = 8
+    bridge_a = PurePhysicsU12Bridge(
+        dim=dim, v_cap=16, sink_cap=4, cold_cap=16, archive_m=8, reserved_revision_slots=2, enable_u11=True
+    )
+    bridge_b = PurePhysicsU12Bridge(
+        dim=dim, v_cap=16, sink_cap=4, cold_cap=16, archive_m=8, reserved_revision_slots=2, enable_u11=True
+    )
+    try:
+        for nm in ("alpha", "beta", "gamma", "delta", "eps", "zeta"):
+            bridge_a.admit_symbol(nm)
+            bridge_b.admit_symbol(nm)
+
+        # Direction (a): Larger lineage A (3 native pages; pages 0 & 1 annotated before page 2 added) + bound smaller lineage B (1 native page)
+        bridge_a.teach_fact("alpha", "beta", repeats=1)
+        bridge_a.teach_fact("beta", "gamma", repeats=1)
+        mirror = LivingReadWriteFoldCore(lineage="A", core_org=bridge_a)
+        mirror.attach_page_metadata(0, text="A_note_0", session=1, metadata={"src": "a0"}, lineage="A")
+        mirror.attach_page_metadata(1, text="A_note_1", session=1, metadata={"src": "a1"}, lineage="A")
+
+        # Add a 3rd native page on A without re-syncing the mirror yet
+        bridge_a.teach_fact("delta", "eps", repeats=1)
+        _req(int(bridge_a._org.fold_counts().total) == 3, "Expected 3 native pages on bridge_a")
+        dig_a_0 = bridge_a._org.state_digest()
+
+        # Bind smaller lineage B (1 native page)
+        bridge_b.teach_fact("alpha", "zeta", repeats=1)
+        _req(int(bridge_b._org.fold_counts().total) == 1, "Expected 1 native page on bridge_b")
+        dig_b_0 = bridge_b._org.state_digest()
+        mirror.bind_core(bridge_b, lineage="B")
+
+        # Requesting missing page 2 under unbound lineage A MUST fail with KeyError and NEVER prune A's annotations
+        _expect_raises(
+            KeyError,
+            lambda: mirror.attach_page_metadata(2, text="cross_bad", lineage="A"),
+            "Cross-lineage attach_page_metadata(2, lineage='A') must raise KeyError when B is bound",
+        )
+        _expect_raises(
+            ValueError,
+            lambda: mirror.sync_visibility_from_core(lineage="A"),
+            "Implicit sync_visibility_from_core(lineage='A') must refuse when B is bound",
+        )
+        pg_a0 = mirror.get_by_key("A", 0)
+        pg_a1 = mirror.get_by_key("A", 1)
+        _req(
+            pg_a0 is not None and pg_a0.text == "A_note_0" and pg_a0.metadata.get("src") == "a0",
+            f"Lineage A page 0 annotation corrupted: {pg_a0}",
+        )
+        _req(
+            pg_a1 is not None and pg_a1.text == "A_note_1" and pg_a1.metadata.get("src") == "a1",
+            f"Lineage A page 1 annotation pruned or corrupted: {pg_a1}",
+        )
+        _req(mirror.get_by_key("A", 2) is None, "Unbound lineage A should not have materialized page 2")
+        _req(bridge_a._org.state_digest() == dig_a_0, "bridge_a native digest drifted on rejected cross-lineage call")
+        _req(bridge_b._org.state_digest() == dig_b_0, "bridge_b native digest drifted on rejected cross-lineage call")
+
+        # Rebinding A syncs page 2 while preserving (A, 0) and (A, 1) annotations intact
+        c_rebound = mirror.bind_core(bridge_a, lineage="A")
+        _req(c_rebound[VISIBILITY_HOT] == 3, f"Rebound A expected 3 hot pages, got {c_rebound}")
+        _req(
+            mirror.get_by_key("A", 0) is not None and mirror.get_by_key("A", 0).text == "A_note_0",  # type: ignore[union-attr]
+            "Rebinding A lost page 0 annotation",
+        )
+        _req(
+            mirror.get_by_key("A", 1) is not None and mirror.get_by_key("A", 1).text == "A_note_1",  # type: ignore[union-attr]
+            "Rebinding A lost page 1 annotation",
+        )
+        pg_a2 = mirror.attach_page_metadata(2, text="A_note_2", session=2, lineage="A")
+        _req(pg_a2.page_id == 2 and pg_a2.text == "A_note_2", f"Rebound A page 2 annotation failed: {pg_a2}")
+
+        # Direction (b): Smaller lineage A_small (1 native page) + bound larger lineage B_large (3 native pages)
+        m2 = LivingReadWriteFoldCore(lineage="A_small", core_org=bridge_b)
+        m2.attach_page_metadata(0, text="small_0", session=1, metadata={"tag": "s0"}, lineage="A_small")
+        m2.bind_core(bridge_a, lineage="B_large")
+        _expect_raises(
+            KeyError,
+            lambda: m2.attach_page_metadata(2, text="phantom", lineage="A_small"),
+            "Cross-lineage attach_page_metadata(2, lineage='A_small') must raise KeyError when larger B_large is bound",
+        )
+        small_ids = [p.page_id for p in m2.pages if p.lineage == "A_small"]
+        _req(small_ids == [0], f"Phantom pages injected into A_small: {small_ids}")
+        _req(m2.get_by_key("A_small", 1) is None and m2.get_by_key("A_small", 2) is None, "Phantom keys in A_small")
+        pg_s0 = m2.get_by_key("A_small", 0)
+        _req(
+            pg_s0 is not None and pg_s0.text == "small_0" and pg_s0.metadata.get("tag") == "s0",
+            f"A_small page 0 annotation altered: {pg_s0}",
+        )
+        _req(bridge_a._org.state_digest() == dig_a_0, "bridge_a native digest drifted in direction (b)")
+        _req(bridge_b._org.state_digest() == dig_b_0, "bridge_b native digest drifted in direction (b)")
+    finally:
+        bridge_a.close()
+        bridge_b.close()
 
 
 def test_rank_checked_site_bridge_defect2_train_only_zero_field_and_det_minus_1_reflection() -> None:

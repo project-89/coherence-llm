@@ -160,6 +160,7 @@ class LivingReadWriteFoldCore:
         self.cool_events: list[dict[str, Any]] = []
         self._core_org: Any | None = None
         self._core_owner: Any | None = None
+        self._bound_lineage: str | None = None
         if core_org is not None:
             self.bind_core(core_org, lineage=self.lineage)
 
@@ -174,6 +175,7 @@ class LivingReadWriteFoldCore:
             self.lineage = str(lineage)
         self._core_owner = core_org
         self._core_org = native
+        self._bound_lineage = self.lineage
         return self.sync_visibility_from_core(native, lineage=self.lineage, bind=False)
 
     def _require_offline_metadata_mode(self, op_name: str) -> None:
@@ -220,6 +222,16 @@ class LivingReadWriteFoldCore:
         native = _unwrap_native_org(core_org) if core_org is not None else self._core_org
         if native is None:
             raise RuntimeError("No compiled coherence-core handle provided or bound.")
+        if core_org is None:
+            bound_lin = self._bound_lineage if self._bound_lineage is not None else self.lineage
+            eff_lineage = bound_lin if lineage is None else str(lineage)
+            if self._bound_lineage is not None and eff_lineage != self._bound_lineage:
+                raise ValueError(
+                    f"Cannot sync lineage {eff_lineage!r} from bound core belonging to lineage "
+                    f"{self._bound_lineage!r}; pass an explicit core_org or rebind via bind_core(...)."
+                )
+        else:
+            eff_lineage = self.lineage if lineage is None else str(lineage)
         if bind:
             if core_org is not None:
                 # Preserve a richer bound bridge/organism owner (holding `_lifetime`/`_leaf_id`)
@@ -233,9 +245,8 @@ class LivingReadWriteFoldCore:
                 if not same_native_raw_resync:
                     self._core_owner = core_org
             self._core_org = native
-            if lineage is not None:
-                self.lineage = str(lineage)
-        eff_lineage = self.lineage if lineage is None else str(lineage)
+            self.lineage = eff_lineage
+            self._bound_lineage = eff_lineage
         counts = {VISIBILITY_HOT: 0, VISIBILITY_COLD_AUDIT: 0, VISIBILITY_RETIRED: 0}
         fold_c = native.fold_counts()
         total = int(getattr(fold_c, "total", 0))
@@ -302,10 +313,11 @@ class LivingReadWriteFoldCore:
         outcome = self._core_org.archive_consolidate(
             queries, paths, channels=int(channels), energy=int(energy)
         )
-        counts = self.sync_visibility_from_core(self._core_org, lineage=self.lineage, bind=False)
+        target_lin = self._bound_lineage if self._bound_lineage is not None else self.lineage
+        counts = self.sync_visibility_from_core(self._core_org, lineage=target_lin, bind=False)
         post_total = int(self._core_org.fold_counts().total)
         if post_total > pre_total:
-            pg = self._page_for_id(post_total - 1)
+            pg = self._page_for_id(post_total - 1, lineage=target_lin)
             if pg is not None:
                 if text:
                     pg.text = str(text)
@@ -365,16 +377,17 @@ class LivingReadWriteFoldCore:
         )
         if leaf_id is None and owner is not None and isinstance(getattr(owner, "_leaf_id", None), int):
             setattr(owner, "_leaf_id", int(getattr(owner, "_leaf_id")) + 1)
-        counts = self.sync_visibility_from_core(self._core_org, lineage=self.lineage, bind=False)
+        target_lin = self._bound_lineage if self._bound_lineage is not None else self.lineage
+        counts = self.sync_visibility_from_core(self._core_org, lineage=target_lin, bind=False)
         post_total = int(self._core_org.fold_counts().total)
         if post_total > pre_total:
-            rev_pg = self._page_for_id(pre_total)
+            rev_pg = self._page_for_id(pre_total, lineage=target_lin)
             if rev_pg is not None:
                 if revision_text:
                     rev_pg.text = str(revision_text)
                 rev_pg.session = int(session)
             if post_total > pre_total + 1:
-                sc_pg = self._page_for_id(post_total - 1)
+                sc_pg = self._page_for_id(post_total - 1, lineage=target_lin)
                 if sc_pg is not None:
                     if shortcut_text:
                         sc_pg.text = str(shortcut_text)
@@ -382,6 +395,10 @@ class LivingReadWriteFoldCore:
                     if metadata:
                         sc_pg.metadata.update(dict(metadata))
         return outcome, counts
+
+    def _next_offline_page_id(self, lineage: str | None = None) -> int:
+        eff_lin = self.lineage if lineage is None else str(lineage)
+        return max((k.page_id for k in self._by_key if k.lineage == eff_lin), default=-1) + 1
 
     def attach_page_metadata(
         self,
@@ -397,7 +414,7 @@ class LivingReadWriteFoldCore:
         eff_lin = self.lineage if lineage is None else str(lineage)
         pg = self._page_for_id(page_id, lineage=eff_lin)
         if pg is None:
-            if self._core_org is not None:
+            if self._core_org is not None and eff_lin == self._bound_lineage:
                 self.sync_visibility_from_core(self._core_org, lineage=eff_lin, bind=False)
                 pg = self._page_for_id(page_id, lineage=eff_lin)
             if pg is None:
@@ -424,12 +441,13 @@ class LivingReadWriteFoldCore:
                     "Native-bound ingest_page requires explicit compiled page_id; sync from U12 "
                     "and annotate via `attach_page_metadata(...)` (`P1-03`)."
                 )
-            self.sync_visibility_from_core(self._core_org, lineage=self.lineage, bind=False)
+            target_lin = self._bound_lineage if self._bound_lineage is not None else self.lineage
+            self.sync_visibility_from_core(self._core_org, lineage=target_lin, bind=False)
             pg = self.attach_page_metadata(
-                int(page_id), text=text, session=session, metadata=metadata, lineage=self.lineage
+                int(page_id), text=text, session=session, metadata=metadata, lineage=target_lin
             )
             return pg.page_id
-        pid = len(self.pages) if page_id is None else int(page_id)
+        pid = self._next_offline_page_id(self.lineage) if page_id is None else int(page_id)
         pg = LivingFoldPage(
             page_id=pid,
             session=int(session),
@@ -461,7 +479,7 @@ class LivingReadWriteFoldCore:
                 {"session": int(session), "accepted": False, "certainty": round(cert, 4)}
             )
             return None
-        pid = len(self.pages)
+        pid = self._next_offline_page_id(self.lineage)
         src_tuple = tuple(int(x) for x in source_pages)
         self._register_page(
             LivingFoldPage(
@@ -535,7 +553,7 @@ class LivingReadWriteFoldCore:
         lineage_ids = tuple(
             dict.fromkeys([*old_pg.source_pages, int(old_shortcut_pid), int(revision_pid)])
         )
-        pid = len(self.pages)
+        pid = self._next_offline_page_id(self.lineage)
         self._register_page(
             LivingFoldPage(
                 page_id=pid,
@@ -623,7 +641,8 @@ class LivingReadWriteFoldCore:
             eff_lin = str(lineage)
             return [p for p in self.pages if p.lineage == eff_lin]
         if self.is_native_bound:
-            return [p for p in self.pages if p.lineage == self.lineage]
+            eff_lin = self._bound_lineage if self._bound_lineage is not None else self.lineage
+            return [p for p in self.pages if p.lineage == eff_lin]
         return list(self.pages)
 
     def hot_pages(self, *, lineage: str | None = None) -> list[LivingFoldPage]:
