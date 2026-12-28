@@ -252,29 +252,67 @@ def _make_fold_attention_forward(
             layer_cache.append_tokens(k_dense, v_raw)
             assert layer_cache.k_window is not None and layer_cache.v_window is not None
             L_kv = int(layer_cache.k_window.shape[2])
-            # Pass enable_gqa=True strictly on mask-free FlashAttention paths (L_q == 1 decode
-            # or initial L_kv == L_q chunk); explicit 2D attn_mask + enable_gqa can force Math SDPA!
-            use_gqa = _SDPA_HAS_ENABLE_GQA and (n_groups > 1) and (L_q == 1 or L_kv == L_q)
-            if use_gqa:
-                k_all = layer_cache.k_window
-                v_all = layer_cache.v_window
-            else:
-                k_all = layer_cache.k_window.repeat_interleave(n_groups, dim=1)
-                v_all = layer_cache.v_window.repeat_interleave(n_groups, dim=1)
             sdpa_kw: dict[str, Any] = {"scale": scaling}
-            if use_gqa:
-                sdpa_kw["enable_gqa"] = True
             if L_q == 1:
-                attn_out = F.scaled_dot_product_attention(q_dense, k_all, v_all, is_causal=False, **sdpa_kw)
+                if _SDPA_HAS_ENABLE_GQA and n_groups > 1:
+                    attn_out = F.scaled_dot_product_attention(
+                        q_dense, layer_cache.k_window, layer_cache.v_window, is_causal=False, enable_gqa=True, **sdpa_kw
+                    )
+                elif n_groups > 1:
+                    attn_out = torch.empty_like(q_dense)
+                    for g in range(n_groups):
+                        attn_out[:, g::n_groups] = F.scaled_dot_product_attention(
+                            q_dense[:, g::n_groups].contiguous(),
+                            layer_cache.k_window,
+                            layer_cache.v_window,
+                            is_causal=False,
+                            **sdpa_kw,
+                        )
+                else:
+                    attn_out = F.scaled_dot_product_attention(
+                        q_dense, layer_cache.k_window, layer_cache.v_window, is_causal=False, **sdpa_kw
+                    )
             elif L_kv == L_q:
-                attn_out = F.scaled_dot_product_attention(q_dense, k_all, v_all, is_causal=True, **sdpa_kw)
+                if _SDPA_HAS_ENABLE_GQA and n_groups > 1:
+                    attn_out = F.scaled_dot_product_attention(
+                        q_dense, layer_cache.k_window, layer_cache.v_window, is_causal=True, enable_gqa=True, **sdpa_kw
+                    )
+                elif n_groups > 1:
+                    attn_out = torch.empty_like(q_dense)
+                    for g in range(n_groups):
+                        attn_out[:, g::n_groups] = F.scaled_dot_product_attention(
+                            q_dense[:, g::n_groups].contiguous(),
+                            layer_cache.k_window,
+                            layer_cache.v_window,
+                            is_causal=True,
+                            **sdpa_kw,
+                        )
+                else:
+                    attn_out = F.scaled_dot_product_attention(
+                        q_dense, layer_cache.k_window, layer_cache.v_window, is_causal=True, **sdpa_kw
+                    )
             else:
-                # Causal chunked prefill against prior dense history + causal current chunk
+                # Causal chunked prefill against prior dense history + causal current chunk.
+                # Group-slice q_dense instead of materializing k_window/v_window.repeat_interleave(n_groups)
+                # (eliminates 2.0+ GiB peak VRAM & allocator fragmentation at 131K!).
                 past_len = L_kv - L_q
                 q_pos = torch.arange(L_q, device=dev).unsqueeze(1) + past_len
                 k_pos = torch.arange(L_kv, device=dev).unsqueeze(0)
                 mask = k_pos <= q_pos  # [L_q, L_kv] bool
-                attn_out = F.scaled_dot_product_attention(q_dense, k_all, v_all, attn_mask=mask, **sdpa_kw)
+                if n_groups > 1:
+                    attn_out = torch.empty_like(q_dense)
+                    for g in range(n_groups):
+                        attn_out[:, g::n_groups] = F.scaled_dot_product_attention(
+                            q_dense[:, g::n_groups].contiguous(),
+                            layer_cache.k_window,
+                            layer_cache.v_window,
+                            attn_mask=mask,
+                            **sdpa_kw,
+                        )
+                else:
+                    attn_out = F.scaled_dot_product_attention(
+                        q_dense, layer_cache.k_window, layer_cache.v_window, attn_mask=mask, **sdpa_kw
+                    )
             attn_out = attn_out.transpose(1, 2).reshape(B_batch, L_q, -1).contiguous()
             return self.o_proj(attn_out), None
 
