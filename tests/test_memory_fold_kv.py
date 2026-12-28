@@ -1451,5 +1451,106 @@ def test_v08_zscore_sync_centered_subblock_ivf_unchopped_bulk_unfold_and_full_st
             out_fs_rel = model(input_ids=q_one, past_key_values=c_fs_rel, use_cache=True).logits
     assert float((out_fs_live - out_fs_rel).abs().max().item()) == 0.0
 
+    # 6. Astra R1 P1-1 regression: EXACT chunk-size invariance on un-chopped bulk unfold!
+    # (a) Exact float32 precision (<1e-5) with lossless cold_bits=16 across all 8 combos (rebase x halo x stride)
+    #     plus (b) 1,536-token chunk=32 vs chunk=256 with production cold_bits=3 (unit_centered + none, stride 1 & 4).
+    torch.manual_seed(804)
+    model_ci = Qwen3ForCausalLM(cfg_m).eval()
+    hist_ci = torch.randint(1, 128, (1, 192))
+    q_ci = torch.randint(1, 128, (1, 8))
+    for rebase in (False, True):
+        for halo in (0, 4):
+            for stride in (1, 2):
+                fcfg_ci = FoldKVConfig(
+                    block_size=8, sink_tokens=4, window_size=16, k_unfold=3,
+                    prefill_k_unfold=2, prefill_unfold_stride=stride,
+                    cold_bits=16, radar_mode="depth_adaptive_ir", radar_center_bath="none",
+                    radar_subblocks=4, seam_halo=halo, index_mode="flat",
+                    rebase_positions=rebase, rebase_sync_heads=True, rebase_sync_mode="zscore",
+                )
+                with attach_fold_memory(model_ci, fcfg_ci) as c_sm:
+                    with torch.inference_mode():
+                        with c_sm.bulk_prefill():
+                            h_sm = torch.cat(
+                                [model_ci(input_ids=hist_ci[:, i : i + 8], past_key_values=c_sm, use_cache=True).logits for i in range(0, hist_ci.shape[1], 8)],
+                                dim=1,
+                            )
+                        q_sm = model_ci(input_ids=q_ci, past_key_values=c_sm, use_cache=True).logits
+                with attach_fold_memory(model_ci, fcfg_ci) as c_lg:
+                    with torch.inference_mode():
+                        with c_lg.bulk_prefill():
+                            h_lg = torch.cat(
+                                [model_ci(input_ids=hist_ci[:, i : i + 64], past_key_values=c_lg, use_cache=True).logits for i in range(0, hist_ci.shape[1], 64)],
+                                dim=1,
+                            )
+                        q_lg = model_ci(input_ids=q_ci, past_key_values=c_lg, use_cache=True).logits
+                assert float((h_sm - h_lg).abs().max().item()) < 1e-5, f"History chunk drift (rebase={rebase}, halo={halo}, stride={stride})"
+                assert float((q_sm - q_lg).abs().max().item()) < 1e-5, f"Query chunk drift (rebase={rebase}, halo={halo}, stride={stride})"
+
+    # Production 3-bit KIVI 1,536-tok chunk=32 vs 256 (unit_centered chopped & none un-chopped, stride=1 & 4)
+    hist_big = torch.randint(1, 128, (1, 1536))
+    for center in ("none", "unit_centered"):
+        for stride in (1, 4):
+            fcfg_big = FoldKVConfig(
+                block_size=32, sink_tokens=4, window_size=256, k_unfold=4,
+                prefill_k_unfold=4, prefill_unfold_stride=stride,
+                cold_bits=3, radar_mode="depth_adaptive_ir", radar_center_bath=center,
+                radar_subblocks=4, seam_halo=8, index_mode="flat",
+                rebase_positions=True, rebase_sync_heads=True, rebase_sync_mode="zscore",
+            )
+            with attach_fold_memory(model_ci, fcfg_big) as c32:
+                with torch.inference_mode():
+                    with c32.bulk_prefill():
+                        h32 = torch.cat(
+                            [model_ci(input_ids=hist_big[:, i : i + 32], past_key_values=c32, use_cache=True).logits for i in range(0, hist_big.shape[1], 32)],
+                            dim=1,
+                        )
+                    q32 = model_ci(input_ids=q_ci, past_key_values=c32, use_cache=True).logits
+            with attach_fold_memory(model_ci, fcfg_big) as c256:
+                with torch.inference_mode():
+                    with c256.bulk_prefill():
+                        h256 = torch.cat(
+                            [model_ci(input_ids=hist_big[:, i : i + 256], past_key_values=c256, use_cache=True).logits for i in range(0, hist_big.shape[1], 256)],
+                            dim=1,
+                        )
+                    q256 = model_ci(input_ids=q_ci, past_key_values=c256, use_cache=True).logits
+            assert int((h32.argmax(-1) != h256.argmax(-1)).sum().item()) == 0
+            assert int((q32.argmax(-1) != q256.argmax(-1)).sum().item()) == 0
+            assert float((q32 - q256).abs().max().item()) < 5e-4
+
+    # 7. Astra R1 P1-2 regression: diag_beyond_native_131k rank_diag matches ACTUAL post-IVF selection 100%!
+    from gates.diag_beyond_native_131k import _run_prefill_and_eval
+
+    class _DummyTok:
+        eos_token_id = None
+        def decode(self, ids, skip_special_tokens=True):
+            return " ".join(str(x) for x in ids)
+
+    torch.manual_seed(805)
+    hist_ivf = torch.randint(1, 128, (1, 1024))[0].tolist()
+    q_ivf_ids = torch.randint(1, 128, (1, 8))[0].tolist()
+    fcfg_diag_ivf = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=16, prefill_k_unfold=0,
+        cold_bits=3, radar_mode="ir_centroid_clean", radar_center_bath="unit_centered",
+        radar_subblocks=4, index_mode="ivf", ivf_clusters=8, ivf_nprobe=1,
+        rebase_positions=True, rebase_sync_heads=True, rebase_sync_mode="zscore",
+    )
+    res_ivf = _run_prefill_and_eval(
+        model_ci,
+        _DummyTok(),
+        {"hist_ids": hist_ivf, "q_ids": q_ivf_ids, "targets": ["1"], "max_new_tokens": 2},
+        fcfg_diag_ivf,
+        task_name="niah_single",
+        device=torch.device("cpu"),
+        prefill_chunk=64,
+        record_target_ranks=[10],
+    )
+    for li_s, info in res_ivf["rank_summary"]["per_layer"].items():
+        actual_hits = int(info["hit_heads_of_nkv"].split("/")[0])
+        assert info["top16_heads"] == actual_hits, (
+            f"Layer {li_s} post-IVF top16_heads={info['top16_heads']} disagreed with actual hits={actual_hits}!"
+        )
+
+
 
 

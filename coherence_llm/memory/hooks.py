@@ -312,34 +312,48 @@ def _make_fold_attention_forward(
             sink_rem = max(0, S_cfg - cur_s)
             win_rem = max(1, (W_cfg + B_cfg) - cur_w)
             # Fast un-chopped bulk path: when sinks are full and either bulk k_unfold==0 OR explicitly inside
-            # bulk_prefill() with prefill_k_unfold > 0 (optionally strided), process the entire W_chunk in ONE
-            # exact block-sliding attention call + vectorized batch archive (eliminating 8x subchunk chopping)!
+            # bulk_prefill() with prefill_k_unfold > 0 under stateless per-block radar (radar_center_bath=="none",
+            # index_mode=="flat"), pre-archive evicted blocks and apply exact per-query causal eligibility
+            # (preserving exact chunk-size invariance while eliminating 8x subchunk chopping!).
+            stride_cfg = int(layer_cache.config.prefill_unfold_stride)
+            W_stride = max(1, W_cfg)
+            k_pre_raw = layer_cache.config.prefill_k_unfold
+            can_unchop_unfold = (
+                layer_cache.config.radar_center_bath == "none"
+                and layer_cache.config.index_mode == "flat"
+                and layer_cache.radar_mode != "exact_oracle"
+            )
+            stride_rem = W_chunk
+            if bulk_flag and k_pre_raw is not None and int(k_pre_raw) > 0 and stride_cfg > 1:
+                pos0 = int(pos_full[c0].item())
+                step_slot = pos0 // W_stride
+                next_boundary = (step_slot + 1) * W_stride
+                stride_rem = max(1, next_boundary - pos0)
+                eff_k_pre: int | None = int(k_pre_raw) if ((step_slot % stride_cfg) == 0) else 0
+            else:
+                eff_k_pre = int(k_pre_raw) if k_pre_raw is not None else None
+
             fast_bulk_k0 = (
                 (bulk_flag or (bulk_tail_start > 0 and c0 < bulk_tail_start))
-                and layer_cache.config.prefill_k_unfold == 0
+                and eff_k_pre == 0
                 and cur_s >= S_cfg
             )
             fast_bulk_unfold = (
                 bulk_flag
-                and layer_cache.config.prefill_k_unfold is not None
-                and int(layer_cache.config.prefill_k_unfold) > 0
+                and eff_k_pre is not None
+                and eff_k_pre > 0
                 and cur_s >= S_cfg
+                and can_unchop_unfold
             )
-            max_step = W_chunk if (fast_bulk_k0 or fast_bulk_unfold) else min(W_chunk, sink_rem + win_rem)
+            if fast_bulk_k0 or fast_bulk_unfold:
+                max_step = min(W_chunk, stride_rem)
+            else:
+                max_step = min(W_chunk, sink_rem + win_rem, stride_rem)
             c1 = min(L_q, c0 + max_step)
             if bulk_tail_start > 0 and c0 < bulk_tail_start < c1:
                 c1 = bulk_tail_start
             is_bulk_sub = bulk_flag or (bulk_tail_start > 0 and c1 <= bulk_tail_start)
-            if is_bulk_sub and layer_cache.config.prefill_k_unfold is not None:
-                k_pre_cfg = int(layer_cache.config.prefill_k_unfold)
-                stride_cfg = int(layer_cache.config.prefill_unfold_stride)
-                if bulk_flag and k_pre_cfg > 0 and stride_cfg > 1:
-                    step_slot = int(pos_full[c0].item()) // max(1, W_chunk)
-                    k_unfold_sub: int | None = k_pre_cfg if ((step_slot % stride_cfg) == 0) else 0
-                else:
-                    k_unfold_sub = k_pre_cfg
-            else:
-                k_unfold_sub = None
+            k_unfold_sub: int | None = eff_k_pre if (is_bulk_sub and eff_k_pre is not None) else None
             allow_adapt_sub = (
                 k_unfold_sub is None
                 and int(layer_cache.config.adaptive_k_max) > layer_cache.base_k_unfold
@@ -477,11 +491,16 @@ def _step_chunk_attention(
     n_b = layer_cache.num_archived_blocks
     k_base = layer_cache.base_k_unfold if k_unfold_override is None else int(k_unfold_override)
 
-    def _select_with_optional_lock(q_s: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def _select_with_optional_lock(
+        q_s: torch.Tensor,
+        *,
+        max_blocks_per_q: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         can_lock = (
             is_decode_step
             and L_c == 1
             and k_unfold_override is None
+            and max_blocks_per_q is None
             and layer_cache.config.decode_lock_chart
         )
         if (
@@ -494,7 +513,12 @@ def _step_chunk_attention(
             layer_cache._locked_remaining -= 1
             return layer_cache._locked_top_blk, layer_cache._locked_blk_valid
         tb, bv = layer_cache.select_blocks_adaptive(
-            q_s, q_pre=q_pre_c, scaling=scaling, k_unfold=k_unfold_override, allow_adaptive=allow_adaptive
+            q_s,
+            q_pre=q_pre_c,
+            scaling=scaling,
+            k_unfold=k_unfold_override,
+            allow_adaptive=allow_adaptive,
+            max_blocks_per_q=max_blocks_per_q,
         )
         if can_lock:
             layer_cache._locked_top_blk = tb
@@ -503,6 +527,7 @@ def _step_chunk_attention(
             layer_cache._locked_n_b = n_b
         return tb, bv
 
+    already_appended = False
     if not layer_cache.config.rebase_positions or layer_cache.inv_freq is None:
         # --- Standard M7+M8 reversible virtual memory ---
         parts_k: list[torch.Tensor] = []
@@ -527,6 +552,7 @@ def _step_chunk_attention(
         W_cfg_s = layer_cache.config.window_size
         B_cfg_s = layer_cache.config.block_size
         is_unchopped_std = (W_prev_s + L_c) > (W_cfg_s + B_cfg_s)
+        max_blk_std: torch.Tensor | None = None
         if is_unchopped_std:
             q_i = torch.arange(L_c, device=dev)
             evict_off = torch.div(W_prev_s + q_i - W_cfg_s, B_cfg_s, rounding_mode="floor").clamp_min(0) * B_cfg_s
@@ -534,10 +560,19 @@ def _step_chunk_attention(
             blk_mask = (k_j <= (S_cur + W_prev_s + q_i.unsqueeze(1))) & (
                 (k_j < S_cur) | (k_j >= (S_cur + evict_off.unsqueeze(1)))
             )
+            if k_base > 0:
+                # Pre-archive newly evicted blocks & enforce exact per-query causal eligibility (chunk-invariant!)
+                max_blk_std = n_b + torch.div(evict_off, B_cfg_s, rounding_mode="floor")
+                layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
+                already_appended = True
+                n_b = layer_cache.num_archived_blocks
         else:
             blk_mask = None
 
-        if (n_b == 0 or k_base == 0) and is_unchopped_std:
+        has_cold_std = (n_b > 0 and k_base > 0) and (
+            max_blk_std is None or int(max_blk_std.max().item()) > 0
+        )
+        if (not has_cold_std) and is_unchopped_std:
             # Un-chopped fast bulk k=0 SDPA with exact block-sliding causal window mask!
             out = F.scaled_dot_product_attention(
                 q_lab_c.to(dtype=work_dt),
@@ -557,14 +592,14 @@ def _step_chunk_attention(
                 )
                 sc_sw[:, :, :, tail_start:] = sc_sw[:, :, :, tail_start:] + causal_triu
 
-            if n_b == 0 or k_base == 0:
+            if not has_cold_std:
                 probs = F.softmax(sc_sw, dim=-1)
                 out = torch.matmul(probs, v_sw_e.float()).to(dtype=dt)
             else:
-                top_blk, blk_valid = _select_with_optional_lock(q_lab_c)
+                top_blk, blk_valid = _select_with_optional_lock(q_lab_c, max_blocks_per_q=max_blk_std)
                 halo = int(getattr(layer_cache.config, "seam_halo", 0))
                 blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
-                    top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=False
+                    top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=False, max_blocks_per_q=max_blk_std
                 )
                 q_g_all = q_lab_c.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups, L_c, d_h).transpose(2, 3)
 
@@ -596,7 +631,8 @@ def _step_chunk_attention(
                     sc_sw, v_sw_e, out_unf, lse_unf, work_dt=work_dt, out_dt=dt
                 )
 
-        layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
+        if not already_appended:
+            layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
         return out
 
     # --- Gate 17D / Lean Module 22: Window-Anchored Content-Frame Position Re-Basing ---
@@ -604,8 +640,9 @@ def _step_chunk_attention(
     rot_d = int(inv_f.numel() * 2)
     S_len = 0 if layer_cache.k_sink_pre is None else int(layer_cache.k_sink_pre.shape[2])
     W_prev = 0 if layer_cache.k_window_pre is None else int(layer_cache.k_window_pre.shape[2])
-    k_eff = min(k_base, n_b)
-    U_len = k_eff * layer_cache.config.block_size
+    W_cfg_r = layer_cache.config.window_size
+    B_cfg_r = layer_cache.config.block_size
+    is_unchopped_r = (W_prev + L_c) > (W_cfg_r + B_cfg_r)
 
     k_loc_parts: list[torch.Tensor] = []
     v_loc_parts: list[torch.Tensor] = []
@@ -628,6 +665,23 @@ def _step_chunk_attention(
     w_pre_parts.append(k_pre_c)
     v_loc_parts.append(v_c)
 
+    evict_off_r: torch.Tensor | None = None
+    max_blk_r: torch.Tensor | None = None
+    if is_unchopped_r:
+        q_i = torch.arange(L_c, device=dev)
+        evict_off_r = torch.div(W_prev + q_i - W_cfg_r, B_cfg_r, rounding_mode="floor").clamp_min(0) * B_cfg_r
+        if k_base > 0:
+            # Pre-archive newly evicted blocks & enforce exact per-query causal eligibility (chunk-invariant!)
+            max_blk_r = n_b + torch.div(evict_off_r, B_cfg_r, rounding_mode="floor")
+            layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
+            already_appended = True
+            n_b = layer_cache.num_archived_blocks
+
+    k_eff = min(k_base, n_b)
+    if max_blk_r is not None and int(max_blk_r.max().item()) == 0:
+        k_eff = 0
+    U_len = k_eff * layer_cache.config.block_size
+
     k_w_all_pre = torch.cat(w_pre_parts, dim=2)
     W_total = int(k_w_all_pre.shape[2])
     pos_w = torch.arange(S_len + U_len, S_len + U_len + W_total, device=dev, dtype=torch.float32)
@@ -648,17 +702,14 @@ def _step_chunk_attention(
     k_loc_e = k_loc.repeat_interleave(n_groups, dim=1)
     v_loc_e = v_loc.float().repeat_interleave(n_groups, dim=1)
 
-    W_cfg_r = layer_cache.config.window_size
-    B_cfg_r = layer_cache.config.block_size
-    is_unchopped_r = (W_prev + L_c) > (W_cfg_r + B_cfg_r)
     if U_len == 0 and is_unchopped_r:
+        assert evict_off_r is not None
         # Un-chopped fast bulk k=0 rebased attention with EXACT eviction-adjusted sink RoPE phase!
         # Window/chunk pairs depend only on translation-invariant relative distance (W_prev + i - j),
         # while stationary sinks [0..S_len) use exact per-query rebased position (S_len + W_prev + i - evict_off[i]).
         q_i = torch.arange(L_c, device=dev)
-        evict_off = torch.div(W_prev + q_i - W_cfg_r, B_cfg_r, rounding_mode="floor").clamp_min(0) * B_cfg_r
         k_w_j = torch.arange(W_total, device=dev).unsqueeze(0)
-        win_mask = (k_w_j <= (W_prev + q_i.unsqueeze(1))) & (k_w_j >= evict_off.unsqueeze(1))
+        win_mask = (k_w_j <= (W_prev + q_i.unsqueeze(1))) & (k_w_j >= evict_off_r.unsqueeze(1))
 
         # Window/chunk scores [B, n_q, L_c, W_total]
         k_win_e = k_loc_parts[-1].repeat_interleave(n_groups, dim=1)
@@ -666,7 +717,7 @@ def _step_chunk_attention(
         sc_win = sc_win.masked_fill(~win_mask.view(1, 1, L_c, W_total), float("-inf"))
 
         if S_len > 0:
-            pos_q_sink = (S_len + W_prev + q_i - evict_off).to(dtype=torch.float32)
+            pos_q_sink = (S_len + W_prev + q_i - evict_off_r).to(dtype=torch.float32)
             cs_qs, sn_qs = rope_cos_sin(inv_f, pos_q_sink)
             q_re_sink = apply_rope(
                 q_pre_c.float(),
@@ -684,10 +735,9 @@ def _step_chunk_attention(
         probs = F.softmax(sc_all, dim=-1).to(dtype=work_dt)
         out = torch.matmul(probs, v_loc_e.to(dtype=work_dt)).to(dtype=dt)
     else:
-        evict_off_r: torch.Tensor | None = None
         if is_unchopped_r:
+            assert evict_off_r is not None
             q_i = torch.arange(L_c, device=dev)
-            evict_off_r = torch.div(W_prev + q_i - W_cfg_r, B_cfg_r, rounding_mode="floor").clamp_min(0) * B_cfg_r
             k_w_j = torch.arange(W_total, device=dev).unsqueeze(0)
             win_mask_r = (k_w_j <= (W_prev + q_i.unsqueeze(1))) & (k_w_j >= evict_off_r.unsqueeze(1))
             k_win_e = k_loc_parts[-1].repeat_interleave(n_groups, dim=1)
@@ -707,10 +757,10 @@ def _step_chunk_attention(
             probs = F.softmax(sc_loc, dim=-1)
             out = torch.matmul(probs, v_loc_e).to(dtype=dt)
         else:
-            top_blk, blk_valid = _select_with_optional_lock(q_re)
+            top_blk, blk_valid = _select_with_optional_lock(q_re, max_blocks_per_q=max_blk_r)
             halo = int(getattr(layer_cache.config, "seam_halo", 0))
             blk_ids, in_blk, keep_m = layer_cache.build_token_gather_indices(
-                top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=True
+                top_blk, halo=halo, blk_valid=blk_valid, blocks_sorted=True, max_blocks_per_q=max_blk_r
             )
             U_actual = int(blk_ids.shape[-1])
 
@@ -784,7 +834,8 @@ def _step_chunk_attention(
                 sc_loc, v_loc_e, out_unf, lse_unf, work_dt=work_dt, out_dt=dt
             )
 
-    layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
+    if not already_appended:
+        layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
     return out
 
 

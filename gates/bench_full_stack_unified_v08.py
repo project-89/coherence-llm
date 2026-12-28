@@ -292,6 +292,7 @@ def main() -> int:
     ap.add_argument("--compact-frac", type=float, default=0.28, help="Fraction of middle layers losing 1 GQA KV group")
     ap.add_argument("--offload-cold", action="store_true", help="Offload 3-bit cold blocks to CPU (e.g. 4B on 15 GiB T4)")
     ap.add_argument("--skip-16k", action="store_true")
+    ap.add_argument("--allow-synthetic-fallback", action="store_true")
     args = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -310,6 +311,8 @@ def main() -> int:
     native_pos = int(getattr(model.config, "max_position_embeddings", 32768))
 
     book_text, book_src, book_sha = _load_corpus(args.corpus, min_chars=2_500_000)
+    if book_src == "synthetic_fallback" and not args.allow_synthetic_fallback:
+        raise RuntimeError("Refusing silent synthetic_fallback corpus; pass a verified PG-19 file or --allow-synthetic-fallback.")
     cal_ids, cal_src, cal_sha = _load_wikitext2_calibration(tok, total_tokens=args.cal_tokens, seq_len=256)
     cal_tiny_ids = cal_ids[:3, :]  # 3 * 256 = 768 tokens (reproducing underdetermined tiny calibration!)
     pg19_eval_ids = _build_pg19_eval_blocks(tok, book_text, n_blocks=16, seq_len=256)
@@ -475,23 +478,27 @@ def main() -> int:
     )
 
     # LivingCache SHA-256 exact 0.0 logits round-trip on the compressed+factored+healed model!
+    # Use 1,024 tokens (>= 24 archived blocks > k_unfold=16) to exercise real synchronized zscore selection!
     _clear(dev)
-    probe_ids = pg19_eval_ids[:2].reshape(1, -1).to(dev)  # 512 tokens
+    probe_ids = pg19_eval_ids[:5].reshape(1, -1).to(dev)  # 1,280 tokens
     with attach_fold_memory(model, fcfg_long) as fc_live:
         with torch.inference_mode():
             with fc_live.bulk_prefill():
-                model(input_ids=probe_ids[:, :480], past_key_values=fc_live, use_cache=True)
+                for c0 in range(0, 1024, 256):
+                    model(input_ids=probe_ids[:, c0 : c0 + 256], past_key_values=fc_live, use_cache=True)
             with tempfile.TemporaryDirectory() as td:
                 lpath, sha = LivingCache.save(fc_live, Path(td) / "full_stack_v08.lcache")
                 fc_rel = LivingCache.load(lpath, device=dev, verify=True)
                 file_mib = round(lpath.stat().st_size / (1024.0**2), 3)
-            out_live = model(input_ids=probe_ids[:, 480:496], past_key_values=fc_live, use_cache=True).logits
+            archived_saved = int(fc_live.memory_stats()["archived_blocks_per_layer"])
+            out_live = model(input_ids=probe_ids[:, 1024:1040], past_key_values=fc_live, use_cache=True).logits
     with attach_fold_memory(model, fc_rel):
         with torch.inference_mode():
-            out_rel = model(input_ids=probe_ids[:, 480:496], past_key_values=fc_rel, use_cache=True).logits
+            out_rel = model(input_ids=probe_ids[:, 1024:1040], past_key_values=fc_rel, use_cache=True).logits
     lc_max_diff = float((out_live - out_rel).abs().max().item())
     arm2b["living_cache_roundtrip"] = {
-        "seq_len_saved": 480,
+        "seq_len_saved": 1024,
+        "archived_blocks_per_layer": archived_saved,
         "file_mib": file_mib,
         "sha256_prefix": sha[:16],
         "resume_max_logit_diff": lc_max_diff,

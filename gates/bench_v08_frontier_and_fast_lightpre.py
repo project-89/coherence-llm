@@ -62,6 +62,7 @@ def main() -> int:
     ap.add_argument("--out", default="/content/bench_v08_frontier_and_fast_lightpre_t4.json")
     ap.add_argument("--phase", default="all", choices=("all", "bench16k", "frontier"))
     ap.add_argument("--prefill-chunk", type=int, default=256)
+    ap.add_argument("--allow-synthetic-fallback", action="store_true")
     args = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -75,6 +76,8 @@ def main() -> int:
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dt).to(dev).eval()
     native_pos = int(getattr(model.config, "max_position_embeddings", 32768))
     book_text, book_src, book_sha = _load_corpus(args.corpus, min_chars=2_500_000)
+    if book_src == "synthetic_fallback" and not args.allow_synthetic_fallback:
+        raise RuntimeError("Refusing silent synthetic_fallback corpus; pass a verified PG-19 file or --allow-synthetic-fallback.")
 
     out_path = Path(args.out)
     report: dict[str, Any] = {
@@ -88,7 +91,8 @@ def main() -> int:
         "book_sha256": book_sha,
         "prefill_chunk": args.prefill_chunk,
         "seed_16k": 2027,
-        "seed_frontier": 2035,
+        "seed_frontier_196k": 2035,
+        "seed_frontier_262k": 2036,
         "phase_16k": {},
         "phase_196k": {},
         "phase_262k": {},
@@ -124,7 +128,7 @@ def main() -> int:
                 ),
             ),
             (
-                "v08_unchopped_lightpre4_stride1_zscore_unitcent_sub4",
+                "v08_lightpre4_stride1_zscore_unitcent_sub4",
                 FoldKVConfig(
                     block_size=32, sink_tokens=4, window_size=256, k_unfold=16,
                     prefill_k_unfold=4, prefill_unfold_stride=1, keep_inactive_radars=False, cold_bits=3,
@@ -268,7 +272,7 @@ def main() -> int:
             _, _, wname, wcfg = best_196
             print(f"\n--- Phase 3: Frontier Push ({wname}) to 262,144 (8.0x Native) ---", flush=True)
             tasks_262 = build_varied_depth_niah_tasks(
-                tok, book_text, hist_len=262144, depths=(0.25, 0.75), window_size=256, sink_tokens=4, seed=2035
+                tok, book_text, hist_len=262144, depths=(0.25, 0.75), window_size=256, sink_tokens=4, seed=2036
             )
             locs_262 = [_find_needle_blocks(it["hist_ids"], it["targets"][0], tok, sink_tokens=4, block_size=32) for it in tasks_262]
             report["needle_locs_262k"] = [{**loc, "target_depth_frac": it["target_depth_frac"], "key": it["key"]} for loc, it in zip(locs_262, tasks_262)]

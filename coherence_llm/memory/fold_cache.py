@@ -386,6 +386,10 @@ class FoldKVLayer(CacheLayerMixin):
         self._locked_remaining: int = 0
         self._locked_n_b: int = 0
 
+        # Optional diagnostic hook capture (off by default -> 0 overhead in production)
+        self._capture_diag_scores: bool = False
+        self._last_diag_blk_score: torch.Tensor | None = None
+
         # Active unfolded slice (optional, used by standard Cache.update() without query hooks)
         self._active_unfolded_k: torch.Tensor | None = None
         self._active_unfolded_v: torch.Tensor | None = None
@@ -863,13 +867,14 @@ class FoldKVLayer(CacheLayerMixin):
         scaling: float = 1.0,
         k_unfold: int | None = None,
         allow_adaptive: bool | None = None,
+        max_blocks_per_q: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Score archived blocks using the audited radar and optionally widen ``k`` via Participation Ratio.
 
         Returns ``(top_blk, blk_valid)`` where ``top_blk`` has shape ``[B, n_kv, L_q, k_slice]``
         and ``blk_valid`` is either ``None`` (fixed ``k_unfold``) or a per-``(b, h, q, rank)``
         boolean mask of shape ``[B, n_kv, L_q, k_slice]`` ensuring exact causal prefix and batch
-        independence whenever ``adaptive_k_max > k_unfold``.
+        independence whenever ``adaptive_k_max > k_unfold`` or ``max_blocks_per_q`` is set.
         """
         n_b = self.num_archived_blocks
         B_batch, n_q, L_q, d_h = q_lab.shape
@@ -885,13 +890,18 @@ class FoldKVLayer(CacheLayerMixin):
             self.last_radar_pr_mean = 0.0
             self.last_adaptive_k_mean = 0.0
             self.last_adaptive_k_max = 0
+            if self._capture_diag_scores:
+                self._last_diag_blk_score = None
             return torch.empty((B_batch, n_kv, L_q, 0), dtype=torch.long, device=dev), None
-        if k_eff >= n_b:
+        if k_eff >= n_b and not self._capture_diag_scores:
             self.last_radar_pr_mean = float(n_b)
             self.last_adaptive_k_mean = float(n_b)
             self.last_adaptive_k_max = n_b
-            idx = torch.arange(n_b, device=dev, dtype=torch.long).view(1, 1, 1, n_b)
-            return idx.expand(B_batch, n_kv, L_q, n_b).contiguous(), None
+            idx = torch.arange(n_b, device=dev, dtype=torch.long).view(1, 1, 1, n_b).expand(B_batch, n_kv, L_q, n_b).contiguous()
+            if max_blocks_per_q is not None:
+                mb = max_blocks_per_q.to(device=dev, dtype=torch.long).view(1, 1, L_q, 1)
+                return idx, (idx < mb)
+            return idx, None
 
         if allow_adaptive is None:
             adapt_on = (
@@ -1013,6 +1023,7 @@ class FoldKVLayer(CacheLayerMixin):
             masked = blk_score.masked_fill(~cand_mask, float("-inf"))
             blk_score = torch.where(has_enough, masked, blk_score)
             n_clusters = float(ivf_list[0].num_clusters)
+            # Logical IVF candidate count (note: current PyTorch prototype applies cand_mask over dense GEMM scores)
             eff_scanned = torch.where(
                 has_enough.squeeze(-1),
                 n_clusters + cand_counts.squeeze(-1).float(),
@@ -1021,6 +1032,13 @@ class FoldKVLayer(CacheLayerMixin):
             self._last_ivf_scanned_val = eff_scanned.mean().detach()
         else:
             self._last_ivf_scanned_val = float(n_b)
+
+        if max_blocks_per_q is not None:
+            mb_q = max_blocks_per_q.to(device=dev, dtype=torch.long).view(1, 1, L_q, 1)
+            blk_idx_all = torch.arange(n_b, device=dev, dtype=torch.long).view(1, 1, 1, n_b)
+            blk_score = blk_score.masked_fill(blk_idx_all >= mb_q, float("-inf"))
+        else:
+            mb_q = None
 
         if self.config.rebase_sync_heads and n_kv > 1:
             # Layer-synchronized shared virtual page chart: zero cross-head virtual-distance mismatch!
@@ -1041,6 +1059,9 @@ class FoldKVLayer(CacheLayerMixin):
             else:
                 blk_score = blk_score.amax(dim=1, keepdim=True).expand(B_batch, n_kv, L_q, n_b)
 
+        if self._capture_diag_scores:
+            self._last_diag_blk_score = blk_score[0, :, -1, :].detach()
+
         top_vals, top_blk = torch.topk(blk_score, k=k_cap, dim=-1)
         if adapt_on and k_cap > k_eff:
             # Pure Coherence Participation Ratio PR(p) = 1 / sum(p^2) in [1, k_cap] per (b, h, q)
@@ -1057,6 +1078,8 @@ class FoldKVLayer(CacheLayerMixin):
             probs = F.softmax(shifted, dim=-1)
             pr = 1.0 / (probs * probs).sum(dim=-1).clamp_min(1e-12)  # [B, n_kv, L_q]
             k_per_q = torch.ceil(pr * float(self.config.adaptive_k_pr_gain)).to(torch.long).clamp(min=k_eff, max=k_cap)
+            if mb_q is not None:
+                k_per_q = torch.minimum(k_per_q, mb_q.squeeze(-1).expand_as(k_per_q))
             k_slice = int(k_per_q.max().item())
             top_blk = top_blk[..., :k_slice]
             rank_idx = torch.arange(k_slice, device=dev, dtype=torch.long).view(1, 1, 1, k_slice)
@@ -1075,6 +1098,15 @@ class FoldKVLayer(CacheLayerMixin):
         self._last_radar_pr_val = 0.0
         self._last_adaptive_k_val = float(k_eff)
         self.last_adaptive_k_max = k_eff
+        if mb_q is not None:
+            rank_idx = torch.arange(k_cap, device=dev, dtype=torch.long).view(1, 1, 1, k_cap)
+            blk_valid_mb = (rank_idx < mb_q) & torch.isfinite(top_vals)
+            if self.config.rebase_positions:
+                sort_key = torch.where(blk_valid_mb, top_blk, torch.full_like(top_blk, n_b + 1))
+                sorted_key, _ = torch.sort(sort_key, dim=-1)
+                blk_valid_mb = sorted_key < n_b
+                top_blk = sorted_key.clamp(0, n_b - 1)
+            return top_blk, blk_valid_mb
         if self.config.rebase_positions:
             top_blk = top_blk.sort(dim=-1).values
         return top_blk, None
@@ -1104,6 +1136,7 @@ class FoldKVLayer(CacheLayerMixin):
         halo: int = 0,
         blk_valid: torch.Tensor | None = None,
         blocks_sorted: bool = False,
+        max_blocks_per_q: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute ascending deduplicated ``(blk_ids, in_blk, keep_mask)`` of shape ``[B, n_kv, L_q, U]``."""
         B_batch, n_kv, L_q, k_eff = top_blk.shape
@@ -1134,7 +1167,11 @@ class FoldKVLayer(CacheLayerMixin):
         span = B_blk + 2 * h_eff
         offsets = torch.arange(-h_eff, B_blk + h_eff, device=dev, dtype=torch.long)
         pos = top_blk.unsqueeze(-1) * B_blk + offsets.view(1, 1, 1, 1, span)
-        valid = (pos >= 0) & (pos < n_arch)
+        if max_blocks_per_q is not None:
+            n_arch_q = (max_blocks_per_q.to(device=dev, dtype=torch.long) * B_blk).view(1, 1, L_q, 1, 1)
+            valid = (pos >= 0) & (pos < n_arch_q)
+        else:
+            valid = (pos >= 0) & (pos < n_arch)
         if blk_valid is not None:
             valid = valid & blk_valid.unsqueeze(-1)
 

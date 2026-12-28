@@ -815,18 +815,23 @@ def quantize_nbit_clean(
         xmin = xf.amin(dim=-1, keepdim=True)
         xmax = xf.amax(dim=-1, keepdim=True)
 
-    sc = (xmax - xmin).clamp_min(1e-8) / qmax
-    q = (xf - xmin) / sc
+    denom = (xmax - xmin).clamp_min(1e-8)
+    sc = denom / qmax
+    q = (xf - xmin) * (qmax / denom)
     if mode == "floor":
-        q = torch.floor(q)
+        # Preserve exact endpoint xf == xmax -> qmax (avoids IEEE-754 floor(qmax - 1 ULP) = qmax - 1 cliff)
+        q = torch.where(xf >= xmax, torch.full_like(q, qmax), torch.floor(q))
+        out = torch.where(xf >= xmax, xmax, q.clamp(0.0, qmax) * sc + xmin)
     elif mode == "ceil":
-        q = torch.ceil(q)
+        # Preserve exact endpoint xf == xmin -> 0 (avoids IEEE-754 ceil(0 + 1 ULP) = 1 cliff)
+        q = torch.where(xf <= xmin, torch.zeros_like(q), torch.ceil(q))
+        out = torch.where(xf <= xmin, xmin, q.clamp(0.0, qmax) * sc + xmin)
     elif mode == "nearest":
         q = torch.round(q)
+        out = q.clamp(0.0, qmax) * sc + xmin
     else:
         raise ValueError(f"Unknown rounding mode {mode!r}; expected 'nearest', 'floor', or 'ceil'.")
 
-    out = q.clamp(0.0, qmax) * sc + xmin
     if m is not None:
         out = torch.where(m, out, torch.zeros_like(out))
     return out.to(dtype=x.dtype)

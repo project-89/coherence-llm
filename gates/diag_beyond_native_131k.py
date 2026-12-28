@@ -172,26 +172,32 @@ def _run_prefill_and_eval(
                         scaling: float = 1.0,
                         k_unfold: int | None = None,
                         allow_adaptive: bool | None = None,
+                        max_blocks_per_q: torch.Tensor | None = None,
                     ):
-                        tb, bv = base_fn(
-                            q_lab, q_pre=q_pre, scaling=scaling, k_unfold=k_unfold, allow_adaptive=allow_adaptive
-                        )
+                        want_diag = record_target_ranks is not None and active_diag_flag["mode"] == "question"
+                        prev_cap = layer_obj._capture_diag_scores
+                        layer_obj._capture_diag_scores = want_diag
+                        try:
+                            tb, bv = base_fn(
+                                q_lab,
+                                q_pre=q_pre,
+                                scaling=scaling,
+                                k_unfold=k_unfold,
+                                allow_adaptive=allow_adaptive,
+                                max_blocks_per_q=max_blocks_per_q,
+                            )
+                            sc_prod = layer_obj._last_diag_blk_score if want_diag else None
+                        finally:
+                            layer_obj._capture_diag_scores = prev_cap
+                            layer_obj._last_diag_blk_score = None
                         if active_diag_flag["mode"] == "off" or tb.shape[-1] == 0:
                             return tb, bv
 
-                        # Record the ACTUAL final question token by overwriting across question subchunks
-                        # and freezing once mode transitions to "decode" before greedy generation.
-                        if record_target_ranks is not None and active_diag_flag["mode"] == "question":
-                            # Compute exact rank of target block(s) on the last query token
+                        # Record the ACTUAL final question token from production post-mask, post-fusion scores
+                        # (guaranteeing 100% agreement between reported ranks/top-k and real IVF + z-score selection!).
+                        if want_diag and sc_prod is not None:
                             n_b = layer_obj.num_archived_blocks
-                            B_b, n_q, L_q, d_h = q_lab.shape
-                            dev = q_lab.device
                             n_kv = tb.shape[1]
-                            n_g = max(1, n_q // n_kv)
-                            q_last_lab = q_lab[:, :, -1:, :]
-                            q_last_pre = q_pre[:, :, -1:, :] if q_pre is not None else q_last_lab
-                            # Reuse select_blocks_adaptive with k_unfold=n_b? Better: score full blocks via topk(n_b)
-                            # by calling base_fn with k_unfold=min(n_b, 128) for top-128 rank check!
                             tb_top = tb[0, :, -1, :]  # [n_kv, k_slice]
                             bv_top = bv[0, :, -1, :] if bv is not None else torch.ones_like(tb_top, dtype=torch.bool)
                             hit_heads = 0
@@ -199,77 +205,21 @@ def _run_prefill_and_eval(
                                 sel = set(tb_top[hi][bv_top[hi]].tolist())
                                 if sel & tgt_set:
                                     hit_heads += 1
-                            # Also compute exact full ranking across all n_b blocks for the last query token
-                            rad_dt = torch.float16 if dev.type == "cuda" else torch.float32
-                            qlg = q_last_lab.to(dtype=rad_dt).reshape(1, n_kv, n_g, 1, d_h)
-                            qpg = q_last_pre.to(dtype=rad_dt).reshape(1, n_kv, n_g, 1, d_h)
                             use_env = layer_obj.use_ir_envelope and (
                                 (layer_obj.config.rebase_positions and len(layer_obj.radar_box_min_pre) == n_b)
                                 or ((not layer_obj.config.rebase_positions) and len(layer_obj.radar_box_min) == n_b)
                             )
-                            if use_env:
-                                kmin = (layer_obj.radar_box_min_pre if layer_obj.config.rebase_positions else layer_obj.radar_box_min).as_tensor(dev, dtype=rad_dt)
-                                kmax = (layer_obj.radar_box_max_pre if layer_obj.config.rebase_positions else layer_obj.radar_box_max).as_tensor(dev, dtype=rad_dt)
-                                qu = qpg if layer_obj.config.rebase_positions else qlg
-                                qp = F.relu(qu).reshape(1, n_kv, n_g, d_h)
-                                qn = qu.reshape(1, n_kv, n_g, d_h) - qp
-                                sc = ((torch.matmul(qp, kmax.transpose(-2, -1)) + torch.matmul(qn, kmin.transpose(-2, -1))).float() * scaling).amax(dim=2)[0]
-                            else:
-                                m_sub = int(layer_obj.config.radar_subblocks)
-                                use_sub = m_sub > 1 and (
-                                    (layer_obj.config.rebase_positions and len(layer_obj.radar_sub_pre) == n_b * m_sub)
-                                    or ((not layer_obj.config.rebase_positions) and len(layer_obj.radar_sub_lab) == n_b * m_sub)
-                                )
-                                if use_sub:
-                                    n_rad = n_b * m_sub
-                                    rad = (layer_obj.radar_sub_pre if layer_obj.config.rebase_positions else layer_obj.radar_sub_lab).as_tensor(dev, dtype=rad_dt)
-                                    bsum = layer_obj._sub_bath_sum_pre if layer_obj.config.rebase_positions else layer_obj._sub_bath_sum_lab
-                                else:
-                                    m_sub = 1
-                                    n_rad = n_b
-                                    rad = (layer_obj.radar_centroids_pre if layer_obj.config.rebase_positions else layer_obj.radar_centroids_lab).as_tensor(dev, dtype=rad_dt)
-                                    bsum = layer_obj._bath_sum_pre if layer_obj.config.rebase_positions else layer_obj._bath_sum_lab
-                                qf = (qpg if layer_obj.config.rebase_positions else qlg).reshape(1, n_kv, n_g, d_h)
-                                if layer_obj.config.radar_center_bath != "none" and bsum is not None:
-                                    mu = bsum.to(device=dev, dtype=torch.float32) / float(n_rad)
-                                    if layer_obj.config.radar_center_bath == "schur_proj":
-                                        mh = F.normalize(mu, dim=-1, eps=1e-6)
-                                        rd = torch.matmul(qf, rad.transpose(-2, -1)).float()
-                                        qpj = torch.matmul(qf.float(), mh.transpose(-2, -1))
-                                        cpj = (rad.float() * mh).sum(dim=-1).unsqueeze(2)
-                                        raw_s = (rd - qpj * cpj) * scaling
-                                    else:
-                                        rc = F.normalize(rad.float() - mu, dim=-1, eps=1e-6).to(dtype=rad_dt)
-                                        raw_s = torch.matmul(qf, rc.transpose(-2, -1)).float() * scaling
-                                else:
-                                    raw_s = torch.matmul(qf, rad.transpose(-2, -1)).float() * scaling
-                                if m_sub > 1:
-                                    sc = raw_s.reshape(1, n_kv, n_g, n_b, m_sub).amax(dim=(2, 4))[0]
-                                else:
-                                    sc = raw_s.amax(dim=2)[0]
-                            if layer_obj.config.rebase_sync_heads and n_kv > 1:
-                                if getattr(layer_obj.config, "rebase_sync_mode", "raw") == "zscore":
-                                    fin_h = torch.isfinite(sc)
-                                    cnt_h = fin_h.sum(dim=-1, keepdim=True).clamp_min(1).float()
-                                    safe_h = torch.where(fin_h, sc, torch.zeros_like(sc))
-                                    mean_h = safe_h.sum(dim=-1, keepdim=True) / cnt_h
-                                    var_h = (
-                                        torch.where(fin_h, (sc - mean_h).pow(2), torch.zeros_like(sc)).sum(dim=-1, keepdim=True)
-                                        / cnt_h
-                                    )
-                                    std_h = var_h.sqrt().clamp_min(1e-6)
-                                    z_h = torch.where(fin_h, (sc - mean_h) / std_h, torch.full_like(sc, float("-inf")))
-                                    sc = z_h.amax(dim=0, keepdim=True).expand(n_kv, n_b)
-                                else:
-                                    sc = sc.amax(dim=0, keepdim=True).expand(n_kv, n_b)
-                            # Exact rank of best target block per KV head (1-based)
+                            # Exact rank of best target block per KV head (1-based; masked -inf -> n_b + 1)
                             best_ranks = []
                             for hi in range(n_kv):
-                                row = sc[hi]
-                                r_best = n_b
+                                row = sc_prod[hi]
+                                r_best = n_b + 1
                                 for tbid in tgt_set:
                                     if 0 <= tbid < n_b:
-                                        r_this = int((row > row[tbid]).sum().item()) + 1
+                                        if torch.isfinite(row[tbid]):
+                                            r_this = int((row > row[tbid]).sum().item()) + 1
+                                        else:
+                                            r_this = n_b + 1
                                         if r_this < r_best:
                                             r_best = r_this
                                 best_ranks.append(r_best)

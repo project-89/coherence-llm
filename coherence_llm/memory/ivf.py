@@ -157,7 +157,9 @@ class SphericalIVFIndex:
         candidate_mask:
             Boolean mask ``[n_kv, L, N_b]`` indicating which fine blocks pass Level-1 IVF.
         mean_scanned_nodes:
-            Exact average number of Level-1 + Level-2 nodes scanned per query.
+            Logical average Level-1 + Level-2 node count passing the IVF cluster filter per query
+            (note: current PyTorch prototype applies the candidate mask over the dense radar score
+            buffer rather than a sparse gather kernel, so this tracks logical selectivity, not avoided GEMM FLOPs).
         """
         n_kv, _, L_q, _ = q_ir.shape
         cent = self.centroids.to(device=q_ir.device, dtype=torch.float32)
