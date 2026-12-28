@@ -15,14 +15,14 @@ In `v0.9` ([`bench_v09_unified_qwen3_4b_t4.json`](../results/bench_v09_unified_q
      $$(Q(W D H)\, H D)\, x = Q(W D H)\, \bigl(H (D x)\bigr)$$
    - Keep weights permanently bit-packed in GPU/host memory (`3`-bit = `8→3 B`, `4`-bit = `2→1 B`, `6`-bit = `4→3 B`, `8`-bit = `int8`) with `FP16` block scales and zero rotation storage. Rotate only the small incoming activation vector $x$ online ($O(d \log d)$).
 2. **Fused Triton CUDA Kernels (`coherence_llm/runtime/triton_tq_gemv.py`):**
-   - Direct bit-packed `W3` / `W4` / `W6` Lloyd-Max and `W8` symmetric dequant-GEMV (`M <= 8`) and tiled GEMM (`M > 8`) reading packed `uint8` bytes directly into registers — never materializing full FP16 weight matrices in VRAM.
+   - Direct bit-packed `W3`/`W4` Lloyd-Max and `W4`/`W6`/`W8` symmetric uniform dequant-GEMV (`M <= 4`) and tiled unpack + cuBLAS GEMM (`M > 4`, `TILE_N=1024`, `<= 24 MiB` peak FP16 tile at `K=12,288`) reading packed `uint8`/`int8` bytes directly into registers — never materializing full FP16 weight matrices in VRAM.
    - Tiled CPU/MPS fallback so non-CUDA devices also avoid full-matrix memory spikes.
 3. **Zero-FP16-Peak Serialization & Local Runtime CLI (`coherence_llm/runtime/`):**
-   - `pack_model_in_place(...)`, `save_packed_model(...)`, and `load_packed_model(...)` with fail-closed SHA-256 manifests (`packed_model.safetensors` + `clr_pack_manifest.json`) loading directly into packed VRAM.
-   - `coherence-llm pack` and `coherence-llm serve` (OpenAI-compatible `/v1/chat/completions` server wired directly to `FoldKVCache` + `LivingCache` persistent sessions).
+   - `pack_model_in_place(...)`, `save_packed_model(...)`, and `load_packed_model(...)` with fail-closed streaming SHA-256 manifests (`packed_weights.safetensors` + `clr_pack_manifest.json`) assigning loaded tensors directly into a `meta` skeleton (`1.0×` single-copy peak memory).
+   - `coherence-llm pack` and `coherence-llm serve` (OpenAI-compatible `/v1/chat/completions` server wired directly to `FoldKVCache` + `LivingCache` persistent sessions with exact prefix-verified multi-turn suffix appending).
 4. **Falsifiable Phase A1 Gates (Cloud GPU):**
-   - Real `torch.cuda.max_memory_allocated()` reduction matches theoretical packed footprint (`~2.5–3.0 GiB` weights for `Qwen3-4B`, `~5.0–5.8 GiB` for `Qwen3-8B`).
-   - Exact numerical parity vs `v0.9` fake-quant (`max_diff < 1e-3` FP16, identical PG-19 PPL / ARC-Easy / BoolQ).
+   - Real `torch.cuda.max_memory_allocated()` reduction matches theoretical packed footprint (`~2.5–3.0 GiB` weights for `Qwen3-4B`, `~5.0–6.6 GiB` for `Qwen3-8B`).
+   - Exact numerical parity vs `v0.9` fake-quant (FP32 `max_diff < 1e-4`, FP16 `M=1` rel err `< 1e-3`, FP16 `M=256` rel err `< 2e-3`, verified matched fake-quant PG-19 PPL / ARC-Easy / BoolQ).
    - **`Qwen/Qwen3-4B-Base` runs `131K (4.0×)` 100% GPU-resident on a `15 GiB` T4** (no `--offload-cold`!), slashing `131K` question TTFT & lifting decode throughput sharply over `v0.9`'s CPU-offloaded `13.5 s / 2.16 t/s`.
    - **`Qwen/Qwen3-8B` (`~16 GiB` FP16, OOM on `15 GiB` T4) runs live + `131K` FoldKV inside `15 GiB` T4** with exact verbatim recall.
 

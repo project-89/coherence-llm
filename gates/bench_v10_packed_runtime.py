@@ -35,9 +35,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from coherence_llm import FoldKVConfig
-from coherence_llm.optimize.tq_quant import quantize_tensor_group_uniform, quantize_tensor_rht_lloyd_max
+from coherence_llm.optimize.tq_quant import (
+    quantize_model_clr_tq,
+    quantize_model_stock_uniform_w4,
+    quantize_tensor_group_uniform,
+    quantize_tensor_rht_lloyd_max,
+)
 from coherence_llm.runtime import (
+    HAS_TRITON,
     PackedTQLinear,
+    can_use_triton_tq,
     load_packed_model,
     measure_model_resident_bytes,
     pack_hf_checkpoint_streaming,
@@ -86,6 +93,8 @@ def _time_cuda_fn(fn, *, warmup: int = 20, iters: int = 100) -> float:
 def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     assert dev.type == "cuda", "Kernel microbenchmark requires CUDA"
+    if not HAS_TRITON and not args.allow_fallback:
+        raise RuntimeError("Triton is unavailable; refusing silent PyTorch fallback in kernel benchmark.")
     dt = {"float16": torch.float16, "bfloat16": torch.bfloat16}[args.dtype]
     gpu_name = torch.cuda.get_device_name(0)
 
@@ -106,10 +115,14 @@ def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
     ]
 
     rows: list[dict[str, Any]] = []
+    all_passed = True
     torch.manual_seed(1001)
     for sname, in_f, out_f in shapes:
+        lin_f32 = nn.Linear(in_f, out_f, bias=False).to(device=dev, dtype=torch.float32).eval()
         lin = nn.Linear(in_f, out_f, bias=False).to(device=dev, dtype=dt).eval()
-        x1 = torch.randn(1, 1, in_f, device=dev, dtype=dt)
+        lin.weight.data.copy_(lin_f32.weight.data.to(dtype=dt))
+        x1_f32 = torch.randn(1, 1, in_f, device=dev, dtype=torch.float32)
+        x1 = x1_f32.to(dtype=dt)
         x256 = torch.randn(1, 256, in_f, device=dev, dtype=dt)
         fp16_bytes = in_f * out_f * 2
         fp16_m1_ms = _time_cuda_fn(lambda: lin(x1))
@@ -118,23 +131,44 @@ def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
         for cname, nb, blk, mode in configs:
             if sname == "unaligned_128x96" and blk == 128:
                 continue
+            if not can_use_triton_tq(dev, nb, blk) and not args.allow_fallback:
+                raise RuntimeError(f"Triton dispatch unavailable for {(nb, blk)}; refusing silent fallback.")
+
+            # 1. Exact FP32 parity check (< 1e-4 absolute)
             if mode.startswith("rht"):
+                wq32, _ = quantize_tensor_rht_lloyd_max(lin_f32.weight.data, n_bits=nb, block_size=blk, seed=42, dual_scale=False)
                 wq, pb_ref = quantize_tensor_rht_lloyd_max(lin.weight.data, n_bits=nb, block_size=blk, seed=42, dual_scale=False)
             else:
+                wq32, _ = quantize_tensor_group_uniform(lin_f32.weight.data, n_bits=nb, group_size=blk)
                 wq, pb_ref = quantize_tensor_group_uniform(lin.weight.data, n_bits=nb, group_size=blk)
+            pk32 = PackedTQLinear.from_linear(lin_f32, n_bits=nb, block_size=blk, mode=mode, seed=42)
             pk = PackedTQLinear.from_linear(lin, n_bits=nb, block_size=blk, mode=mode, seed=42)
 
             with torch.inference_mode():
+                d1_f32 = float((pk32(x1_f32) - F.linear(x1_f32, wq32)).abs().max().item())
                 y_ref1 = F.linear(x1, wq)
                 y_pk1 = pk(x1)
+                m1_backend = pk._last_backend
                 y_ref256 = F.linear(x256, wq)
                 y_pk256 = pk(x256)
+                m256_backend = pk._last_backend
                 d1 = float((y_pk1.float() - y_ref1.float()).abs().max().item())
                 d256 = float((y_pk256.float() - y_ref256.float()).abs().max().item())
                 rel1 = float((y_pk1.float() - y_ref1.float()).norm().item() / y_ref1.float().norm().clamp_min(1e-8).item())
+                rel256 = float((y_pk256.float() - y_ref256.float()).norm().item() / y_ref256.float().norm().clamp_min(1e-8).item())
+
+            if not args.allow_fallback:
+                if m1_backend != "triton_gemv" or m256_backend != "triton_tile":
+                    raise RuntimeError(
+                        f"Expected triton_gemv/triton_tile for {cname}, got {m1_backend}/{m256_backend}"
+                    )
 
             pk_m1_ms = _time_cuda_fn(lambda: pk(x1))
             pk_m256_ms = _time_cuda_fn(lambda: pk(x256), warmup=10, iters=30)
+            byte_ok = pk.resident_weight_bytes == pb_ref or (not mode.startswith("rht") and in_f % blk != 0)
+            row_pass = bool(byte_ok and d1_f32 < 1e-4 and rel1 < 1e-3 and rel256 < 2e-3)
+            if not row_pass:
+                all_passed = False
             row = {
                 "shape": sname,
                 "in_features": in_f,
@@ -143,31 +177,42 @@ def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
                 "n_bits": nb,
                 "block_size": blk,
                 "mode": mode,
+                "m1_backend": m1_backend,
+                "m256_backend": m256_backend,
                 "fp16_bytes": fp16_bytes,
                 "resident_bytes": pk.resident_weight_bytes,
                 "ref_packed_bytes": pb_ref,
-                "exact_byte_match": pk.resident_weight_bytes == pb_ref or (not mode.startswith("rht") and in_f % blk != 0),
+                "exact_byte_match": byte_ok,
                 "compression_ratio": round(fp16_bytes / max(pk.resident_weight_bytes, 1), 3),
+                "fp32_m1_max_diff": round(d1_f32, 7),
                 "m1_max_diff": round(d1, 6),
                 "m1_rel_err": round(rel1, 6),
                 "m256_max_diff": round(d256, 6),
+                "m256_rel_err": round(rel256, 6),
                 "fp16_m1_ms": round(fp16_m1_ms, 4),
                 "packed_m1_ms": round(pk_m1_ms, 4),
                 "m1_speedup_vs_fp16": round(fp16_m1_ms / max(pk_m1_ms, 1e-6), 3),
                 "fp16_m256_ms": round(fp16_m256_ms, 4),
                 "packed_m256_ms": round(pk_m256_ms, 4),
                 "m256_ratio_vs_fp16": round(fp16_m256_ms / max(pk_m256_ms, 1e-6), 3),
+                "pass": row_pass,
             }
             rows.append(row)
             print(
-                f"  [{sname:26s} | {cname:15s}] {row['compression_ratio']:.2f}x | "
-                f"M1 diff={d1:.2e} ({rel1:.2e}) {pk_m1_ms:.3f}ms vs FP16 {fp16_m1_ms:.3f}ms ({row['m1_speedup_vs_fp16']:.2f}x) | "
-                f"M256 diff={d256:.2e} {pk_m256_ms:.2f}ms vs {fp16_m256_ms:.2f}ms",
+                f"  [{sname:26s} | {cname:15s} | {m1_backend}] {row['compression_ratio']:.2f}x | "
+                f"fp32={d1_f32:.1e} rel1={rel1:.1e} rel256={rel256:.1e} | "
+                f"M1 {pk_m1_ms:.3f}ms vs FP16 {fp16_m1_ms:.3f}ms ({row['m1_speedup_vs_fp16']:.2f}x) | "
+                f"M256 {pk_m256_ms:.2f}ms vs {fp16_m256_ms:.2f}ms | {'PASS' if row_pass else 'FAIL'}",
                 flush=True,
             )
 
+    if not all_passed:
+        raise RuntimeError("One or more CUDA Triton parity/byte gates FAILED.")
+
     return {
         "benchmark": "v10_packed_tq_cuda_kernel_parity_and_speed",
+        "verdict": "PASS" if all_passed else "FAIL",
+        "thresholds": {"fp32_m1_max_diff": 1e-4, "fp16_m1_rel_err": 1e-3, "fp16_m256_rel_err": 2e-3},
         "locked_sha": _git_head(),
         "device": gpu_name,
         "torch_version": torch.__version__,
@@ -278,6 +323,35 @@ def run_model_mode(args: argparse.Namespace) -> dict[str, Any]:
             "resident_stats": fp16_res,
             "short_decode": fp16_dec,
         }
+        # Also run exact matched fake-quant quality control on the SAME loaded model (P1-6 equivalent control!)
+        print(f"\n--- Running Exact Matched Fake-Quant Control ({args.preset}) ---", flush=True)
+        if args.preset == "stock_w4":
+            fq_rep = quantize_model_stock_uniform_w4(m_fp16, n_bits=4, group_size=128)
+        elif args.preset == "matched":
+            fq_rep = quantize_model_clr_tq(
+                m_fp16, None, bits_attn=4, bits_attn_o=4, bits_ffn_read=4, bits_ffn_down=4,
+                bits_boundary=4, bits_low_kick=None, boundary_first=0, boundary_last=0,
+                block_size=128, dual_scale=False, seed=42,
+            )
+        else:
+            fq_rep = quantize_model_clr_tq(
+                m_fp16, None, bits_attn=4, bits_attn_o=6, bits_ffn_read=4, bits_ffn_down=6,
+                bits_boundary=8, bits_low_kick=None, boundary_first=2, boundary_last=2,
+                block_size=args.block_size, dual_scale=False, seed=42,
+            )
+        fq_lm = _eval_lm_ce_ppl(m_fp16, pg19_eval_ids, dev)
+        fq_arc = _eval_arc_mc(m_fp16, tok, arc_items, dev)
+        fq_bq = _eval_boolq(m_fp16, tok, boolq_items, dev)
+        print(
+            f"  [Fake-Quant Matched Control] PG-19 PPL={fq_lm['ppl']}, ARC={fq_arc['acc']*100:.1f}%, BoolQ={fq_bq['acc']*100:.1f}%",
+            flush=True,
+        )
+        report["matched_fake_quant_control"] = {
+            "quant_report": fq_rep.to_dict(),
+            "pg19_lm": fq_lm,
+            "arc_easy": fq_arc,
+            "boolq": fq_bq,
+        }
         del m_fp16
         _clear(dev)
 
@@ -330,10 +404,14 @@ def run_model_mode(args: argparse.Namespace) -> dict[str, Any]:
             "cuda_peak_during_load_mib": cuda_peak_load_mib,
         }
 
-        # 3. Short-context real decode speedup vs FP16!
+        # 3. Short-context real decode speedup vs FP16 & verify active Triton backend!
         pk_dec = _bench_short_decode(model, prompt_short, n_new=64, runs=3)
+        backends = sorted({m._last_backend for m in model.modules() if isinstance(m, PackedTQLinear)})
+        if dev.type == "cuda" and not args.allow_fallback and "triton_gemv" not in backends:
+            raise RuntimeError(f"Expected triton_gemv dispatch during CUDA decode, got backends={backends}")
         report["packed_runtime"]["short_decode"] = pk_dec
-        print(f"  [Packed Short Decode] median={pk_dec['median_decode_tok_s']} tok/s ({pk_dec['all_tok_s']})", flush=True)
+        report["packed_runtime"]["decode_backends_observed"] = backends
+        print(f"  [Packed Short Decode] median={pk_dec['median_decode_tok_s']} tok/s ({pk_dec['all_tok_s']}), backends={backends}", flush=True)
 
         # 4. Quality verification (PG-19 PPL + ARC-Easy + BoolQ)
         lm_pk = _eval_lm_ce_ppl(model, pg19_eval_ids, dev)
@@ -414,6 +492,7 @@ def main() -> int:
     ap.add_argument("--dense-first-layers", type=int, default=2)
     ap.add_argument("--offload-cold", action="store_true")
     ap.add_argument("--compare-fp16", action="store_true")
+    ap.add_argument("--allow-fallback", action="store_true")
     ap.add_argument("--allow-synthetic-fallback", action="store_true")
     args = ap.parse_args()
 

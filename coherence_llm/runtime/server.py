@@ -12,8 +12,10 @@ Supports:
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any
@@ -73,14 +75,31 @@ class CoherenceRuntimeEngine:
             self.session_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self.resident_stats = measure_model_resident_bytes(model)
+        cfg = getattr(model, "config", None)
+        fp_src = json.dumps(
+            {
+                "model_name": self.model_name,
+                "model_type": getattr(cfg, "model_type", None),
+                "vocab_size": getattr(cfg, "vocab_size", None),
+                "num_hidden_layers": getattr(cfg, "num_hidden_layers", None),
+                "hidden_size": getattr(cfg, "hidden_size", None),
+                "tokenizer_class": type(tokenizer).__name__,
+                "eos_token_id": getattr(tokenizer, "eos_token_id", None),
+                "resident_bytes": self.resident_stats["total_resident_bytes"],
+            },
+            sort_keys=True,
+        )
+        self.model_fingerprint = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:24]
 
     def _safe_session_path(self, session_id: str) -> Path:
         if self.session_dir is None:
             raise ValueError("session_dir is not configured")
-        clean = "".join(ch for ch in str(session_id) if ch.isalnum() or ch in ("-", "_"))
-        if not clean:
-            raise ValueError("session_id must contain alphanumeric characters")
-        return self.session_dir / f"{clean}.lcache"
+        sid = str(session_id)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
+            raise ValueError(
+                f"Invalid session_id {sid!r}: must match ^[A-Za-z0-9_-]{{1,64}}$ (no dots, slashes, or spaces)."
+            )
+        return self.session_dir / f"{sid}.lcache"
 
     def _format_messages(self, messages: list[dict[str, Any]]) -> str:
         if hasattr(self.tokenizer, "apply_chat_template") and getattr(self.tokenizer, "chat_template", None):
@@ -97,7 +116,7 @@ class CoherenceRuntimeEngine:
             role = str(m.get("role", "user")).capitalize()
             content = str(m.get("content", ""))
             lines.append(f"{role}: {content}")
-        lines.append("Assistant:")
+        lines.append("Assistant: ")
         return "\n".join(lines)
 
     @torch.inference_mode()
@@ -111,31 +130,57 @@ class CoherenceRuntimeEngine:
     ) -> dict[str, Any]:
         prompt = self._format_messages(messages)
         input_ids = self.tokenizer.encode(prompt, return_tensors="pt").to(self.device)
-        prompt_len = int(input_ids.shape[1])
+        full_prompt_ids = [int(x) for x in input_ids[0].tolist()]
+        prompt_len = len(full_prompt_ids)
         eos_id = getattr(self.tokenizer, "eos_token_id", None)
         max_new = max(1, min(int(max_tokens), 4096))
 
         t0 = time.perf_counter()
         with self._lock:
             generated: list[int] = []
+            finish_reason = "length"
             cache_stats: dict[str, Any] | None = None
             session_sha: str | None = None
 
             if self.use_fold_kv:
                 loaded_cache = None
+                feed_ids = input_ids
                 if session_id and self.session_dir is not None:
                     sp = self._safe_session_path(session_id)
                     if sp.exists():
+                        man_p = sp.with_suffix(sp.suffix + ".sha256.json")
+                        if not man_p.exists():
+                            raise ValueError(f"Missing session manifest for {session_id!r}")
+                        man = json.loads(man_p.read_text())
+                        meta = man.get("metadata", {})
+                        if meta.get("model_fingerprint") != self.model_fingerprint:
+                            raise ValueError(
+                                f"Session {session_id!r} belongs to a different model/tokenizer fingerprint."
+                            )
+                        cached_toks = meta.get("cached_token_ids")
+                        if not isinstance(cached_toks, list):
+                            raise ValueError(f"Session {session_id!r} lacks cached_token_ids prefix binding.")
                         loaded_cache = LivingCache.load(sp, device=self.device, verify=True)
+                        if len(cached_toks) != loaded_cache.get_seq_length():
+                            raise ValueError(
+                                f"Session {session_id!r} token metadata length {len(cached_toks)} != cache seq_len {loaded_cache.get_seq_length()}."
+                            )
+                        if prompt_len <= len(cached_toks) or full_prompt_ids[: len(cached_toks)] != cached_toks:
+                            raise ValueError(
+                                f"Prompt does not extend cached session {session_id!r} prefix ({len(cached_toks)} tokens); "
+                                "start a new session_id for a diverging conversation."
+                            )
+                        feed_ids = input_ids[:, len(cached_toks) :]
 
                 ctx_target = loaded_cache if loaded_cache is not None else self.fold_config
+                feed_len = int(feed_ids.shape[1])
                 with attach_fold_memory(self.model, ctx_target) as fc:
                     with fc.bulk_prefill():
-                        # Stream prefill in 256-token chunks so long prompts stay bounded in peak VRAM
+                        # Stream only the new prompt suffix in 256-token chunks
                         out = None
-                        for c0 in range(0, prompt_len, 256):
+                        for c0 in range(0, feed_len, 256):
                             out = self.model(
-                                input_ids=input_ids[:, c0 : c0 + 256],
+                                input_ids=feed_ids[:, c0 : c0 + 256],
                                 past_key_values=fc,
                                 use_cache=True,
                             )
@@ -149,12 +194,21 @@ class CoherenceRuntimeEngine:
                             nxt = logits.argmax(dim=-1, keepdim=True)
                         tok_id = int(nxt.item())
                         if eos_id is not None and tok_id == eos_id:
+                            finish_reason = "stop"
                             break
                         generated.append(tok_id)
                         logits = self.model(input_ids=nxt, past_key_values=fc, use_cache=True).logits[:, -1, :]
                     cache_stats = fc.memory_stats()
                     if session_id and self.session_dir is not None:
-                        _, session_sha = LivingCache.save(fc, self._safe_session_path(session_id))
+                        updated_toks = full_prompt_ids + generated
+                        _, session_sha = LivingCache.save(
+                            fc,
+                            self._safe_session_path(session_id),
+                            metadata={
+                                "model_fingerprint": self.model_fingerprint,
+                                "cached_token_ids": updated_toks,
+                            },
+                        )
             else:
                 out = self.model(input_ids=input_ids, use_cache=True)
                 past = out.past_key_values
@@ -167,6 +221,7 @@ class CoherenceRuntimeEngine:
                         nxt = logits.argmax(dim=-1, keepdim=True)
                     tok_id = int(nxt.item())
                     if eos_id is not None and tok_id == eos_id:
+                        finish_reason = "stop"
                         break
                     generated.append(tok_id)
                     out = self.model(input_ids=nxt, past_key_values=past, use_cache=True)
@@ -184,7 +239,7 @@ class CoherenceRuntimeEngine:
                 {
                     "index": 0,
                     "message": {"role": "assistant", "content": text},
-                    "finish_reason": "stop",
+                    "finish_reason": finish_reason,
                 }
             ],
             "usage": {
@@ -263,6 +318,8 @@ def build_http_server(
                     session_id=req.get("session_id"),
                 )
                 self._send_json(200, res)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
 

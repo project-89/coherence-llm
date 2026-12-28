@@ -327,3 +327,192 @@ def test_streaming_checkpoint_packer_and_http_server() -> None:
             d2 = float((m2_rel(input_ids=x_ids, use_cache=False).logits - m2_mem(input_ids=x_ids, use_cache=False).logits).abs().max().item())
         assert d2 == 0.0
         assert m2_rel.model.layers[0].self_attn.q_proj.bias is not None
+
+
+def test_r1_regressions_memory_session_tied_factored_and_dtype() -> None:
+    """Regression suite covering all 7 Astra R1 P1s + P2-1/P2-3."""
+    import hashlib
+    import urllib.error
+    from safetensors.torch import save_file
+    from coherence_llm.optimize.casimir_asvd import FactoredLinear
+    from coherence_llm.runtime.packed_tq import _sha256_file
+
+    torch.manual_seed(105)
+    cfg = Qwen3Config(
+        vocab_size=128,
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=32,
+        max_position_embeddings=256,
+        tie_word_embeddings=True,
+    )
+    m_base = Qwen3ForCausalLM(cfg).eval()
+    x_ids = torch.randint(1, 128, (1, 16))
+
+    # P1-7: pack_model_stock_uniform_w4 must pass group_size into PackedFactoredLinear.from_factored!
+    m_fac_fake = Qwen3ForCausalLM(cfg).eval()
+    m_fac_fake.load_state_dict(m_base.state_dict())
+    m_fac_pack = Qwen3ForCausalLM(cfg).eval()
+    m_fac_pack.load_state_dict(m_base.state_dict())
+    u_f, s_f, vh_f = torch.linalg.svd(m_base.model.layers[1].mlp.down_proj.weight.data.float(), full_matrices=False)
+    r_fac = 128
+    down_f = (s_f[:r_fac].sqrt().unsqueeze(1) * vh_f[:r_fac, :]).contiguous()
+    up_f = (u_f[:, :r_fac] * s_f[:r_fac].sqrt().unsqueeze(0)).contiguous()
+    for m_cur in (m_fac_fake, m_fac_pack):
+        m_cur.model.layers[1].mlp.down_proj = FactoredLinear(down_f, up_f)
+    rep_ff = quantize_model_stock_uniform_w4(m_fac_fake, n_bits=4, group_size=128)
+    rep_fp = pack_model_stock_uniform_w4(m_fac_pack, n_bits=4, group_size=128)
+    assert rep_ff.packed_linear_bytes == rep_fp.packed_linear_bytes
+    assert m_fac_pack.model.layers[1].mlp.down_proj.down.block_size == 128
+    assert m_fac_pack.model.layers[1].mlp.down_proj.up.block_size == 128
+    with torch.inference_mode():
+        diff_fac = float((m_fac_fake(input_ids=x_ids, use_cache=False).logits - m_fac_pack(input_ids=x_ids, use_cache=False).logits).abs().max().item())
+    assert diff_fac < 1e-4
+    # P1-5: Backend tracking on CPU
+    assert m_fac_pack.model.layers[0].self_attn.q_proj._last_backend == "pytorch_fallback"
+
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        # P1-1: chunked _sha256_file matches hashlib.sha256 & load_packed_model leaves zero meta tensors
+        probe = tdp / "chunk.bin"
+        probe.write_bytes(b"coherence-lattice" * 1000)
+        assert _sha256_file(probe, chunk_bytes=128) == hashlib.sha256(probe.read_bytes()).hexdigest()
+
+        # P2-1: FP32 safetensors stream-packed with dtype=float16 matches cast-first in-memory FP16 pack (0.0 diff)
+        hf_f32 = tdp / "hf_f32"
+        m_base.save_pretrained(hf_f32, safe_serialization=True)
+        pk_f16 = tdp / "pk_f16"
+        pack_hf_checkpoint_streaming(
+            hf_f32, pk_f16, preset="matched", seed=42, pack_device="cpu", dtype=torch.float16
+        )
+        m_str_f16, _, _ = load_packed_model(pk_f16, device="cpu", dtype=torch.float32, verify=True, load_tokenizer=False)
+        assert all(t.device.type != "meta" for t in list(m_str_f16.parameters()) + list(m_str_f16.buffers()))
+        m_mem_f16 = Qwen3ForCausalLM(cfg).eval()
+        m_mem_f16.load_state_dict({k: v.to(dtype=torch.float16) for k, v in m_base.state_dict().items()})
+        pack_model_clr_tq(
+            m_mem_f16, None, bits_attn=4, bits_attn_o=4, bits_ffn_read=4, bits_ffn_down=4,
+            bits_boundary=4, bits_low_kick=None, boundary_first=0, boundary_last=0, block_size=128, seed=42,
+        )
+        m_mem_f16 = m_mem_f16.float()
+        # Note: scales stay fp16 inside PackedTQLinear while embeddings/norms cast cleanly to fp32
+        for mod in m_mem_f16.modules():
+            if isinstance(mod, PackedTQLinear):
+                mod.scales = mod.scales.to(dtype=torch.float16)
+        with torch.inference_mode():
+            d_f16 = float((m_str_f16(input_ids=x_ids, use_cache=False).logits - m_mem_f16(input_ids=x_ids, use_cache=False).logits).abs().max().item())
+        assert d_f16 == 0.0
+
+        # P1-4: Tied-weight canonicalization for (a) BOTH embed_tokens & lm_head saved, and (b) head-only saved!
+        base_sd = {k: v.detach().cpu().contiguous() for k, v in m_base.state_dict().items()}
+        # (a) Both present and equal
+        hf_both = tdp / "hf_both"
+        hf_both.mkdir()
+        cfg.save_pretrained(hf_both)
+        sd_both = dict(base_sd)
+        sd_both["lm_head.weight"] = base_sd["model.embed_tokens.weight"].clone()
+        save_file(sd_both, str(hf_both / "model.safetensors"))
+        pk_both = tdp / "pk_both"
+        _, _, man_both = pack_hf_checkpoint_streaming(
+            hf_both, pk_both, preset="matched", seed=42, pack_device="cpu", dtype=torch.float32
+        )
+        assert man_both["tied_weights"] == {"lm_head.weight": "model.embed_tokens.weight"}
+        m_both, _, _ = load_packed_model(pk_both, device="cpu", dtype=torch.float32, verify=True, load_tokenizer=False)
+        assert m_both.lm_head.weight.data_ptr() == m_both.model.embed_tokens.weight.data_ptr()
+
+        # (b) Head-only present (no model.embed_tokens.weight key)
+        hf_head = tdp / "hf_head"
+        hf_head.mkdir()
+        cfg.save_pretrained(hf_head)
+        sd_head = {k: v for k, v in base_sd.items() if k != "model.embed_tokens.weight"}
+        sd_head["lm_head.weight"] = base_sd["model.embed_tokens.weight"].clone()
+        save_file(sd_head, str(hf_head / "model.safetensors"))
+        pk_head = tdp / "pk_head"
+        _, _, man_head = pack_hf_checkpoint_streaming(
+            hf_head, pk_head, preset="matched", seed=42, pack_device="cpu", dtype=torch.float32
+        )
+        assert man_head["tied_weights"] == {"lm_head.weight": "model.embed_tokens.weight"}
+        m_head, _, _ = load_packed_model(pk_head, device="cpu", dtype=torch.float32, verify=True, load_tokenizer=False)
+        assert m_head.lm_head.weight.data_ptr() == m_head.model.embed_tokens.weight.data_ptr()
+        with torch.inference_mode():
+            d_tied = float((m_both(input_ids=x_ids, use_cache=False).logits - m_head(input_ids=x_ids, use_cache=False).logits).abs().max().item())
+        assert d_tied == 0.0
+
+        # P1-2, P1-3, P2-3: Multi-turn prefix-verified session resume, strict session_id, fingerprint binding & finish_reason
+        class _BijectiveCharTok:
+            eos_token_id = 0
+
+            def encode(self, text: str, return_tensors: str | None = None):
+                ids = [max(1, min(127, ord(c))) for c in text] or [1]
+                return torch.tensor([ids], dtype=torch.long) if return_tensors == "pt" else ids
+
+            def decode(self, ids, skip_special_tokens: bool = True) -> str:
+                return "".join(chr(int(i)) for i in ids if not (skip_special_tokens and int(i) == 0))
+
+        tok = _BijectiveCharTok()
+        fcfg = FoldKVConfig(
+            block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=0,
+            cold_bits=3, cold_codec="kivi", radar_subblocks=2, dense_first_layers=1,
+            rebase_positions=True, offload_cold_to_cpu=False,
+        )
+        sess_dir = tdp / "sessions"
+        engine = CoherenceRuntimeEngine(
+            m_both, tok, model_name="tiny-qwen3-a", fold_config=fcfg, session_dir=sess_dir, use_fold_kv=True
+        )
+        # Turn 1 (hits max_tokens -> finish_reason == "length", P2-3)
+        r1 = engine.generate_chat(
+            [{"role": "user", "content": "Hi"}], max_tokens=4, temperature=0.0, session_id="chat_01"
+        )
+        assert r1["choices"][0]["finish_reason"] == "length"
+        seq1 = r1["coherence_telemetry"]["fold_kv"]["seq_len"]
+        assert seq1 == r1["usage"]["total_tokens"]
+
+        # Turn 2 extends Turn 1: MUST append ONLY new suffix (no repeated history!)
+        msgs2 = [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": r1["choices"][0]["message"]["content"]},
+            {"role": "user", "content": "Next"},
+        ]
+        r2 = engine.generate_chat(msgs2, max_tokens=4, temperature=0.0, session_id="chat_01")
+        assert r2["coherence_telemetry"]["fold_kv"]["seq_len"] == r2["usage"]["total_tokens"]
+        assert r2["coherence_telemetry"]["fold_kv"]["seq_len"] < seq1 + r2["usage"]["total_tokens"]
+
+        # Diverging prompt on same session_id MUST fail closed (P1-2)
+        try:
+            engine.generate_chat([{"role": "user", "content": "Completely different"}], max_tokens=2, session_id="chat_01")
+            assert False, "Expected ValueError for diverging prompt on existing session_id"
+        except ValueError as exc:
+            assert "prefix" in str(exc).lower()
+
+        # Different model fingerprint MUST fail closed on same session_id (P1-3)
+        engine_b = CoherenceRuntimeEngine(
+            m_both, tok, model_name="tiny-qwen3-b", fold_config=fcfg, session_dir=sess_dir, use_fold_kv=True
+        )
+        try:
+            engine_b.generate_chat(msgs2 + [{"role": "user", "content": "More"}], max_tokens=2, session_id="chat_01")
+            assert False, "Expected ValueError for cross-model session reuse"
+        except ValueError as exc:
+            assert "fingerprint" in str(exc).lower()
+
+        # Invalid session_id with dot ("ab.c") MUST fail closed with HTTP 400 (P1-3)
+        srv = build_http_server(engine, host="127.0.0.1", port=0)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            bad_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/chat/completions",
+                data=json.dumps({"messages": [{"role": "user", "content": "Hi"}], "session_id": "ab.c"}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(bad_req, timeout=5)
+                assert False, "Expected HTTP 400 on dotted session_id"
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
+        finally:
+            srv.shutdown()
+            srv.server_close()

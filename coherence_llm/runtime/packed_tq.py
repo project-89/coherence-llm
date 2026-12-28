@@ -52,6 +52,18 @@ from coherence_llm.runtime.triton_tq_gemv import triton_tq_linear
 PACKED_MODEL_SCHEMA = "coherence-packed-model-v1"
 
 
+def _sha256_file(path: Path, *, chunk_bytes: int = 16 * 1024 * 1024) -> str:
+    """Stream SHA-256 digest in fixed chunks so large packed checkpoints never double RAM."""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(chunk_bytes)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _centroids_tensor(n_bits: int, device: torch.device) -> torch.Tensor:
     if n_bits not in _WEIGHT_LM_CENTROIDS:
         raise ValueError(f"Lloyd-Max centroids defined for n_bits in (2, 3, 4), got {n_bits}")
@@ -156,6 +168,7 @@ class PackedTQLinear(nn.Module):
         # Non-persistent runtime caches (0 bytes on disk!)
         self.register_buffer("_signs_cache", None, persistent=False)
         self.register_buffer("_centroids_cache", None, persistent=False)
+        self._last_backend: str = "none"
 
     @classmethod
     @torch.no_grad()
@@ -303,7 +316,10 @@ class PackedTQLinear(nn.Module):
             centroids=self._get_centroids(x_rot.device),
             tile_n=1024,
         )
-        if out is None:
+        if out is not None:
+            self._last_backend = "triton_gemv" if M <= 4 else "triton_tile"
+        else:
+            self._last_backend = "pytorch_fallback"
             # Tiled PyTorch fallback (CPU / MPS / n_bits=2): never materializes full FP16 weight matrix
             out = torch.empty((M, self.out_features), device=x_rot.device, dtype=orig_dtype)
             step = 1024
@@ -438,10 +454,15 @@ class PackedFactoredLinear(nn.Module):
         mod: FactoredLinear,
         *,
         n_bits: int = 4,
+        block_size: int = 64,
         seed: int = 42,
     ) -> "PackedFactoredLinear":
-        d_lin = PackedTQLinear.from_weight(mod.down.data, None, n_bits=n_bits, block_size=64, mode="uniform", seed=seed)
-        u_lin = PackedTQLinear.from_weight(mod.up.data, None, n_bits=n_bits, block_size=64, mode="uniform", seed=seed + 1)
+        d_lin = PackedTQLinear.from_weight(
+            mod.down.data, None, n_bits=n_bits, block_size=block_size, mode="uniform", seed=seed
+        )
+        u_lin = PackedTQLinear.from_weight(
+            mod.up.data, None, n_bits=n_bits, block_size=block_size, mode="uniform", seed=seed + 1
+        )
         return cls(
             mod.in_features,
             mod.out_features,
@@ -619,7 +640,7 @@ def pack_model_stock_uniform_w4(
                 packed_bytes += packed_s.resident_weight_bytes
                 mod_cnt += 1
             elif isinstance(mod, FactoredLinear):
-                packed_f = PackedFactoredLinear.from_factored(mod, n_bits=n_bits, seed=0)
+                packed_f = PackedFactoredLinear.from_factored(mod, n_bits=n_bits, block_size=group_size, seed=0)
                 _set_layer_proj(layer, name, packed_f)
                 q_params += packed_f.num_logical_weight_params
                 packed_bytes += packed_f.resident_weight_bytes
@@ -897,7 +918,9 @@ def save_packed_model(
 
     weights_path = out / "packed_weights.safetensors"
     save_file(tensors_to_save, str(weights_path))
-    sha256 = hashlib.sha256(weights_path.read_bytes()).hexdigest()
+    del tensors_to_save, raw_sd
+    gc.collect()
+    sha256 = _sha256_file(weights_path)
 
     manifest = {
         "schema": PACKED_MODEL_SCHEMA,
@@ -939,7 +962,7 @@ def load_packed_model(
     if verify:
         if not weights_path.exists():
             raise ValueError(f"Missing weights file {weights_path}")
-        actual_sha = hashlib.sha256(weights_path.read_bytes()).hexdigest()
+        actual_sha = _sha256_file(weights_path)
         expected_sha = str(manifest["weights_sha256"])
         if actual_sha != expected_sha:
             raise ValueError(
@@ -968,10 +991,9 @@ def load_packed_model(
             if hasattr(attn, attr):
                 setattr(attn, attr, int(val))
 
-    # 4. Materialize empty packed + non-linear tensors directly onto target device
-    model = model.to_empty(device=dev)
-
-    # 5. Re-initialize non-persistent rotary embedding modules cleanly (never stored in state_dict!)
+    # 4. Re-initialize non-persistent rotary embedding modules directly on dev (never stored in state_dict!)
+    #    NOTE: We deliberately skip model.to_empty(device=dev) so assign=True binds loaded safetensors
+    #    storage directly onto the meta skeleton with 1.0x peak memory (zero 2x duplication!).
     for qualname, mod in list(model.named_modules()):
         if hasattr(mod, "inv_freq") and not any(True for _ in mod.parameters()):
             try:
@@ -984,23 +1006,36 @@ def load_packed_model(
                 except Exception:
                     pass
 
-    # 6. Stream packed safetensors directly into target device buffers/parameters
+    # 5. Stream packed safetensors directly into target device and assign directly onto meta skeleton (1.0x peak!)
     load_dev = str(dev) if dev.type in ("cpu", "cuda") else "cpu"
     sd = load_file(str(weights_path), device=load_dev)
     if load_dev != str(dev):
-        sd = {k: v.to(device=dev) for k, v in sd.items()}
-    # Restore tied weights before loading
+        for k in list(sd.keys()):
+            sd[k] = sd[k].to(device=dev)
+
+    # Cast non-packed floating tensors (embeddings, norms, biases) BEFORE aliasing tied weights (0 duplicate alloc!)
+    for k in list(sd.keys()):
+        v = sd[k]
+        if v.is_floating_point() and not k.endswith(".scales") and v.dtype != dtype:
+            sd[k] = v.to(dtype=dtype)
+
+    # Restore tied weights before assign
     for alias_k, src_k in manifest.get("tied_weights", {}).items():
         if src_k in sd and alias_k not in sd:
             sd[alias_k] = sd[src_k]
 
-    # Cast non-packed floating tensors (embeddings, norms, biases) to requested compute dtype
-    for k, v in list(sd.items()):
-        if v.is_floating_point() and not k.endswith(".scales"):
-            sd[k] = v.to(dtype=dtype)
-
     missing, unexpected = model.load_state_dict(sd, strict=True, assign=True)
+    del sd
     assert not missing and not unexpected, f"State dict mismatch: missing={missing}, unexpected={unexpected}"
+
+    # Verify zero unmaterialized meta tensors survive
+    stray_meta = [
+        name
+        for name, t in list(model.named_parameters()) + list(model.named_buffers())
+        if t is not None and t.device.type == "meta"
+    ]
+    if stray_meta:
+        raise RuntimeError(f"Unmaterialized meta tensors after packed load: {stray_meta[:8]}")
 
     # Re-bind tied Parameter objects so data_ptr stays truly shared (0 duplicate memory)
     if manifest.get("tied_weights") and hasattr(model, "tie_weights"):
@@ -1164,7 +1199,7 @@ def pack_hf_checkpoint_streaming(
                             mode = "rht_lm" if nb in (2, 3, 4) else "rht_uniform"
                             blk_sz = block_size
 
-                    w_work = w_cpu.to(device=pdev)
+                    w_work = w_cpu.to(device=pdev, dtype=dtype)
                     q_packed, scales, _ = _pack_weight_tensor(
                         w_work, n_bits=nb, block_size=blk_sz, mode=mode, seed=s_mod
                     )
@@ -1196,13 +1231,27 @@ def pack_hf_checkpoint_streaming(
                     unquant_params += int(t_cpu.numel())
         _clear_dev(pdev)
 
-    if getattr(cfg, "tie_word_embeddings", False) and "model.embed_tokens.weight" in tensors_to_save:
-        if "lm_head.weight" not in tensors_to_save:
+    if getattr(cfg, "tie_word_embeddings", False):
+        has_emb = "model.embed_tokens.weight" in tensors_to_save
+        has_head = "lm_head.weight" in tensors_to_save
+        if has_emb and has_head:
+            emb_t = tensors_to_save["model.embed_tokens.weight"]
+            head_t = tensors_to_save["lm_head.weight"]
+            if emb_t.shape == head_t.shape and torch.equal(emb_t, head_t):
+                del tensors_to_save["lm_head.weight"]
+                unquant_params -= int(head_t.numel())
+                tied_weights["lm_head.weight"] = "model.embed_tokens.weight"
+        elif has_head and not has_emb:
+            tensors_to_save["model.embed_tokens.weight"] = tensors_to_save.pop("lm_head.weight")
+            tied_weights["lm_head.weight"] = "model.embed_tokens.weight"
+        elif has_emb and not has_head:
             tied_weights["lm_head.weight"] = "model.embed_tokens.weight"
 
     weights_path = out / "packed_weights.safetensors"
     save_file(tensors_to_save, str(weights_path))
-    sha256 = hashlib.sha256(weights_path.read_bytes()).hexdigest()
+    del tensors_to_save
+    gc.collect()
+    sha256 = _sha256_file(weights_path)
 
     total_params = logical_q_params + unquant_params
     fp16_lin = logical_q_params * 2
