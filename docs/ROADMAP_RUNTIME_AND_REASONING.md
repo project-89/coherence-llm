@@ -9,22 +9,21 @@
 ### Motivation & Gap Closed
 In `v0.9` ([`bench_v09_unified_qwen3_4b_t4.json`](../results/bench_v09_unified_qwen3_4b_t4.json)), `CLR TQ4` (Randomized Walsh-Hadamard Transform + optimal $N(0,1)$ Lloyd-Max quantization) beat fair external Stock Uniform `W4/G128` across **every metric at exact `0 B` delta** on `Qwen/Qwen3-4B-Base` (`PPL 28.09 vs 29.08`, `ARC 71% vs 69%`, `BoolQ 78% vs 76%`), while the full unified stack (`2.60×` weights + `4.86×` 3-bit KIVI cold KV) held `3/3 (100%)` exact `131K (4.0× native)` recall and `0.0`-drift `LivingCache` resume. However, `v0.9` used fake-quant weight evaluation (unpacking back to FP16 in VRAM), which prevented realizing the `2.6–3.0×` weight VRAM reduction and forced `Qwen3-4B` `131K` to offload cold KV to CPU (`13.5 s` TTFT / `2.16 t/s`).
 
-### Phase A1 — Real Packed Weight Runtime + Fused Kernels in `coherence-llm` (`v1.0`)
+### Phase A1 — Real Packed Weight Runtime + Fused Kernels in `coherence-llm` (`v1.0` — **COMPLETED & VERIFIED LIVE ON T4**)
 1. **True Bit-Packed `PackedTQLinear` & `PackedSplitUVLinear` (Zero FP16 Weight Residency):**
    - Exploit exact WHT orthogonality ($H^\top = H$, $H^2 = I$, $D = \mathrm{diag}(s)$):
      $$(Q(W D H)\, H D)\, x = Q(W D H)\, \bigl(H (D x)\bigr)$$
-   - Keep weights permanently bit-packed in GPU/host memory (`3`-bit = `8→3 B`, `4`-bit = `2→1 B`, `6`-bit = `4→3 B`, `8`-bit = `int8`) with `FP16` block scales and zero rotation storage. Rotate only the small incoming activation vector $x$ online ($O(d \log d)$).
+   - Keep weights permanently bit-packed in GPU/host memory (`3`-bit = `8→3 B`, `4`-bit = `2→1 B`, `6`-bit = `4→3 B`, `8`-bit = `int8`) with `FP16` block scales and zero rotation storage. Rotate only the small incoming activation vector $x$ online via a single L1-cached orthonormal Hadamard GEMM (`8–32 KiB`).
 2. **Fused Triton CUDA Kernels (`coherence_llm/runtime/triton_tq_gemv.py`):**
    - Direct bit-packed `W3`/`W4` register-LUT Lloyd-Max and `W4`/`W6`/`W8` symmetric uniform dequant-GEMV (`M <= 4`) and tiled unpack + cuBLAS GEMM (`M > 4`, `TILE_N=2048`, `<= 48 MiB` peak FP16 tile at `K=12,288`) reading packed `uint8`/`int8` bytes directly into registers — never materializing full FP16 weight matrices in VRAM.
    - Tiled CPU/MPS fallback so non-CUDA devices also avoid full-matrix memory spikes.
 3. **Zero-FP16-Peak Serialization & Local Runtime CLI (`coherence_llm/runtime/`):**
-   - `pack_model_clr_tq(...)`, `pack_model_stock_uniform_w4(...)`, `pack_hf_checkpoint_streaming(...)`, `save_packed_model(...)`, and `load_packed_model(...)` with fail-closed streaming SHA-256 manifests (`packed_weights.safetensors` + `clr_pack_manifest.json`) assigning loaded tensors directly onto a `meta` skeleton (`assign=True`, eliminating `to_empty` double-allocation; exact CUDA peak allocation verified in the GPU benchmark).
+   - `pack_model_clr_tq(...)`, `pack_model_stock_uniform_w4(...)`, `pack_hf_checkpoint_streaming(...)`, `save_packed_model(...)`, and `load_packed_model(...)` with fail-closed streaming SHA-256 manifests (`packed_weights.safetensors` + `clr_pack_manifest.json`) assigning loaded tensors directly onto a `meta` skeleton (`assign=True`, verified **`1.000×` CUDA peak during load**).
    - `coherence-llm pack` and `coherence-llm serve` (OpenAI-compatible `/v1/chat/completions` server wired directly to `FoldKVCache` + `LivingCache` persistent sessions with prefix-verified multi-turn suffix appending and exact `0.0`-drift live-session continuity).
-4. **Falsifiable Phase A1 Gates (Cloud GPU):**
-   - Real `torch.cuda.max_memory_allocated()` reduction matches theoretical packed footprint (`~2.5–3.0 GiB` weights for `Qwen3-4B`, `~5.0–6.6 GiB` for `Qwen3-8B`).
-   - Exact numerical parity vs `v0.9` fake-quant (FP32 `max_diff < 1e-4`, FP16 `M=1` rel err `< 1e-3`, FP16 `M=256` rel err `< 2e-3`, verified matched fake-quant PG-19 PPL / ARC-Easy / BoolQ).
-   - **`Qwen/Qwen3-4B-Base` runs `131K (4.0×)` 100% GPU-resident on a `15 GiB` T4** (no `--offload-cold`!), slashing `131K` question TTFT & lifting decode throughput sharply over `v0.9`'s CPU-offloaded `13.5 s / 2.16 t/s`.
-   - **`Qwen/Qwen3-8B` (`~16 GiB` FP16, OOM on `15 GiB` T4) runs live + `131K` FoldKV inside `15 GiB` T4** with exact verbatim recall.
+4. **Falsifiable Phase A1 Gates (Cloud GPU — ALL CLEARED, commit `f132ea0` / `429f9f2`):**
+   - **Kernel Parity & Speed ([`v10_cuda_kernel_parity_t4.json`](../results/v10_cuda_kernel_parity_t4.json)):** `27/27 PASS`, `100%` exact byte match, FP32 `<= 1.3e-6`, FP16 `rel1 <= 4.8e-4`, `W4/G128` `M=1` GEMV up to `2.08×` faster than FP16 cuBLAS.
+   - **`Qwen/Qwen3-4B-Base` `role` ([`bench_v10_packed_qwen3_4b_role_t4.json`](../results/bench_v10_packed_qwen3_4b_role_t4.json)):** `3,047.7 MiB` real CUDA alloc (`1.000×` peak load vs `7,672.3 MiB` FP16), exact matched fake-quant quality (`PPL 26.5599 vs 26.5593`, `ARC 72% vs 71%`, `BoolQ 79% vs 79%`), **`3/3 (100%)` 100% GPU-resident `131K (4.0×)` in `9.75 GiB` VRAM** (`1.60–1.64 s` warm TTFT = `8.3×` faster than `v0.9`, `4.45 t/s`, `0.0` `LivingCache` drift).
+   - **`Qwen/Qwen3-8B-Base` `matched` ([`bench_v10_packed_qwen3_8b_matched_t4.json`](../results/bench_v10_packed_qwen3_8b_matched_t4.json)):** FP16 (`15.26 GiB`) cannot even load on a `14.56 GiB` T4; stream-packed on `12 GiB` host RAM, loaded at **`5,790.1 MiB` (`1.000×` peak load)**, `PPL 25.33`, `ARC 78%`, `BoolQ 79%`, **`3/3 (100%)` 100% GPU-resident `131K (4.0×)` in `12.44 GiB` VRAM** (`1.60 s` mean TTFT, `4.43 t/s`, `0.0` `LivingCache` drift).
 
 ### Phase A2 — Native C++/Metal/CUDA Port (`project-89/llama.cpp-fold`)
 1. Port audited `v0.8` `FoldKVCache` mechanics into `llama.cpp-fold`:
