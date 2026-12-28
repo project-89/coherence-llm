@@ -51,6 +51,20 @@ from coherence_llm.runtime.triton_tq_gemv import triton_tq_linear
 
 PACKED_MODEL_SCHEMA = "coherence-packed-model-v1"
 
+# Shared tiny L1-resident orthonormal Hadamard matrices H_B (8 KiB for B=64, 32 KiB for B=128)
+# so online activation-side WHT executes in 1 single TensorCore GEMM instead of 25 Python butterfly launches!
+_HADAMARD_CACHE: dict[tuple[int, str, torch.dtype], torch.Tensor] = {}
+
+
+def _get_hadamard_matrix(block_size: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    key = (int(block_size), str(device), dtype)
+    mat = _HADAMARD_CACHE.get(key)
+    if mat is None:
+        h = walsh_hadamard_transform(torch.eye(int(block_size), dtype=torch.float32))
+        mat = h.to(device=device, dtype=dtype).contiguous()
+        _HADAMARD_CACHE[key] = mat
+    return mat
+
 
 def _sha256_file(path: Path, *, chunk_bytes: int = 16 * 1024 * 1024) -> str:
     """Stream SHA-256 digest in fixed chunks so large packed checkpoints never double RAM."""
@@ -100,7 +114,8 @@ def _pack_weight_tensor(
 
     if mode.startswith("rht"):
         signs = _rht_weight_signs(n_blk, block_size, seed=seed, device=wf.device)
-        wt = walsh_hadamard_transform(wb * signs)
+        h_mat = _get_hadamard_matrix(block_size, wf.device, torch.float32)
+        wt = torch.matmul((wb * signs).reshape(-1, block_size), h_mat).reshape(rows, n_blk, block_size)
     else:
         wt = wb
 
@@ -247,9 +262,9 @@ class PackedTQLinear(nn.Module):
             "has_bias": self.bias is not None,
         }
 
-    def _get_signs(self, device: torch.device) -> torch.Tensor:
-        if self._signs_cache is None or self._signs_cache.device != device:
-            self._signs_cache = _rht_weight_signs(self.n_blk, self.block_size, seed=self.seed, device=device)
+    def _get_signs(self, device: torch.device, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+        if self._signs_cache is None or self._signs_cache.device != device or self._signs_cache.dtype != dtype:
+            self._signs_cache = _rht_weight_signs(self.n_blk, self.block_size, seed=self.seed, device=device).to(dtype=dtype)
         return self._signs_cache
 
     def _get_centroids(self, device: torch.device) -> torch.Tensor | None:
@@ -309,10 +324,12 @@ class PackedTQLinear(nn.Module):
                 x_pad = torch.cat([x2d, torch.zeros((M, pad), device=x2d.device, dtype=orig_dtype)], dim=1)
             else:
                 x_pad = x2d
-            signs = self._get_signs(x_pad.device)
-            x_rot = walsh_hadamard_transform(
-                x_pad.reshape(M, self.n_blk, self.block_size).float() * signs
-            ).reshape(M, self.padded_in).to(dtype=orig_dtype)
+            signs = self._get_signs(x_pad.device, orig_dtype)
+            h_mat = _get_hadamard_matrix(self.block_size, x_pad.device, orig_dtype)
+            x_rot = torch.matmul(
+                (x_pad.reshape(M, self.n_blk, self.block_size) * signs).reshape(-1, self.block_size),
+                h_mat,
+            ).reshape(M, self.padded_in)
         else:
             x_rot = x2d
 
@@ -325,7 +342,7 @@ class PackedTQLinear(nn.Module):
                 block_size=self.block_size,
                 use_lut=(self.mode == "rht_lm"),
                 centroids=self._get_centroids(x_rot.device),
-                tile_n=1024,
+                tile_n=2048,
             )
         else:
             out = None
