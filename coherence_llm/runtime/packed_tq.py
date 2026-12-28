@@ -114,8 +114,7 @@ def _pack_weight_tensor(
 
     if mode.startswith("rht"):
         signs = _rht_weight_signs(n_blk, block_size, seed=seed, device=wf.device)
-        h_mat = _get_hadamard_matrix(block_size, wf.device, torch.float32)
-        wt = torch.matmul((wb * signs).reshape(-1, block_size), h_mat).reshape(rows, n_blk, block_size)
+        wt = walsh_hadamard_transform(wb * signs)
     else:
         wt = wb
 
