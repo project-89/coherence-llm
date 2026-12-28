@@ -1,0 +1,36 @@
+{
+  "locked_sha": "16be1a3272f38a883f7bb53e2b84f239e3172c18",
+  "device": "Tesla T4",
+  "torch_version": "2.14.1+cu130",
+  "pg19_sha256": "b15c97fa9035e415c66112dde9fac6a75e6b072a7dbca088ca62b09ced0d5355",
+  "wht_involution_max_err_cuda": 4.76837158203125e-07,
+  "hadamard_lm_cuda_parity": {
+    "2bit": {
+      "seq_vs_batch_codes_exact": true,
+      "arena_vs_single_k_max_diff": 0.0,
+      "arena_vs_single_v_max_diff": 0.0,
+      "triton_excluded": true,
+      "occupied_bytes": 75776,
+      "theoretical_bytes": 75776
+    },
+    "3bit": {
+      "seq_vs_batch_codes_exact": true,
+      "arena_vs_single_k_max_diff": 0.0,
+      "arena_vs_single_v_max_diff": 0.0,
+      "triton_excluded": true,
+      "occupied_bytes": 108544,
+      "theoretical_bytes": 108544
+    },
+    "4bit": {
+      "seq_vs_batch_codes_exact": true,
+      "arena_vs_single_k_max_diff": 0.0,
+      "arena_vs_single_v_max_diff": 0.0,
+      "triton_excluded": true,
+      "occupied_bytes": 141312,
+      "theoretical_bytes": 141312
+    }
+  },
+  "cuda_living_cache_hadamard2_max_diff": 0.0,
+  "tq4_rht_gpu_vs_cpu_max_diff": 0.0,
+  "tq4_packed_bytes_match": true
+}
