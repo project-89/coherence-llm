@@ -1,0 +1,25 @@
+{
+  "locked_sha": "95c923a008dec65a08537c421c59cc6288f0aa1a",
+  "gpu": "Tesla T4",
+  "pg19_sha256": "b925f5f8b3b7c782d908e7702fdcf0068b9d12293104e31ed73deb2037d53059",
+  "checks": {
+    "cuda_fp16_unchopped_stride1": {
+      "h_max": 0.216796875,
+      "q_max": 0.1473388671875,
+      "h_flips": 17,
+      "q_flips": 1
+    },
+    "cuda_fp16_unchopped_stride4": {
+      "h_max": 0.1243896484375,
+      "q_max": 0.11041259765625,
+      "h_flips": 3,
+      "q_flips": 0
+    },
+    "cuda_fp16_triton_vs_fallback_unchopped_256": {
+      "h_max": 0.0,
+      "q_max": 0.0,
+      "h_flips": 0,
+      "q_flips": 0
+    }
+  }
+}

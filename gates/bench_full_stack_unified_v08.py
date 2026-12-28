@@ -478,7 +478,7 @@ def main() -> int:
     )
 
     # LivingCache SHA-256 exact 0.0 logits round-trip on the compressed+factored+healed model!
-    # Use 1,024 tokens (>= 24 archived blocks > k_unfold=16) to exercise real synchronized zscore selection!
+    # Use 1,024 tokens (23 archived blocks/layer > k_unfold=16) to exercise real synchronized zscore selection!
     _clear(dev)
     probe_ids = pg19_eval_ids[:5].reshape(1, -1).to(dev)  # 1,280 tokens
     with attach_fold_memory(model, fcfg_long) as fc_live:

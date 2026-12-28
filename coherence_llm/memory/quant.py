@@ -819,13 +819,13 @@ def quantize_nbit_clean(
     sc = denom / qmax
     q = (xf - xmin) * (qmax / denom)
     if mode == "floor":
-        # Preserve exact endpoint xf == xmax -> qmax (avoids IEEE-754 floor(qmax - 1 ULP) = qmax - 1 cliff)
+        # Preserve exact endpoint xf == xmax -> qmax and enforce strict out <= xf (0-ULP conservative lower bound)
         q = torch.where(xf >= xmax, torch.full_like(q, qmax), torch.floor(q))
-        out = torch.where(xf >= xmax, xmax, q.clamp(0.0, qmax) * sc + xmin)
+        out = torch.minimum(torch.where(xf >= xmax, xmax, q.clamp(0.0, qmax) * sc + xmin), xf)
     elif mode == "ceil":
-        # Preserve exact endpoint xf == xmin -> 0 (avoids IEEE-754 ceil(0 + 1 ULP) = 1 cliff)
+        # Preserve exact endpoint xf == xmin -> 0 and enforce strict out >= xf (0-ULP conservative upper bound)
         q = torch.where(xf <= xmin, torch.zeros_like(q), torch.ceil(q))
-        out = torch.where(xf <= xmin, xmin, q.clamp(0.0, qmax) * sc + xmin)
+        out = torch.maximum(torch.where(xf <= xmin, xmin, q.clamp(0.0, qmax) * sc + xmin), xf)
     elif mode == "nearest":
         q = torch.round(q)
         out = q.clamp(0.0, qmax) * sc + xmin
