@@ -1,0 +1,15 @@
+{
+  "gpu": "Tesla T4",
+  "compute_capability": "sm_75",
+  "torch_version": "2.14.1+cu130",
+  "locked_sha": "1d50fc01a7d54661fcb08e3662fed11bcb3f956f",
+  "pg19_sha256": "b925f5f8b3b7c782d908e7702fdcf0068b9d12293104e31ed73deb2037d53059",
+  "cuda_batch_archive_3bit_byte_diff": 0,
+  "triton_rebase_out_max_diff": 0.00042426586151123047,
+  "triton_rebase_lse_max_diff": 0.00011444091796875,
+  "cuda_bulk_chunk4_vs_256_hist_max_diff": 2.980232238769531e-07,
+  "cuda_bulk_chunk4_vs_256_query_max_diff": 2.726912498474121e-06,
+  "cuda_bulk_chunk4_vs_256_hist_argmax_flips": 0,
+  "cuda_bulk_chunk4_vs_256_query_argmax_flips": 0,
+  "elapsed_sec": 7.88
+}
