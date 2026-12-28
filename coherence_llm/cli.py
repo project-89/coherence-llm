@@ -4,6 +4,8 @@ Commands:
   coherence-llm info <model>       Inspect RoPE UV/IR geometry & project KV virtual memory ratios (config-only)
   coherence-llm scan <model>       Run a deterministic Lohe Dynamical Anatomy scan
   coherence-llm imatrix <model>    Generate a Lohe-kick llama.cpp binary importance matrix
+  coherence-llm pack <model>       Stream-pack a HF model into bit-packed CLR TQ4 weights (zero FP16 peak)
+  coherence-llm serve <model>      Serve a packed or HF model over OpenAI-compatible HTTP + FoldKVCache
   coherence-llm verify             Run quick in-process math, healing & parity self-checks (CPU, zero downloads)
 """
 
@@ -264,6 +266,109 @@ def _cmd_verify(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pack(args: argparse.Namespace) -> int:
+    from coherence_llm.runtime import pack_hf_checkpoint_streaming
+
+    dtype_map = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}
+    out_dir, sha, manifest = pack_hf_checkpoint_streaming(
+        args.model,
+        args.output,
+        preset=args.preset,
+        block_size=args.block_size,
+        seed=args.seed,
+        pack_device=args.device,
+        dtype=dtype_map[args.dtype],
+    )
+    print(
+        json.dumps(
+            {
+                "status": "OK",
+                "output": str(out_dir),
+                "sha256": sha[:16],
+                "quant_report": manifest["quant_report"],
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from coherence_llm.memory import FoldKVConfig
+    from coherence_llm.runtime import CoherenceRuntimeEngine, build_http_server, load_packed_model
+
+    dtype_map = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}
+    dt = dtype_map[args.dtype]
+    p = Path(args.model)
+    if (p / "clr_pack_manifest.json").exists():
+        model, tok, _ = load_packed_model(p, device=args.device, dtype=dt, verify=True)
+    else:
+        dev = (
+            torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+            if args.device == "auto"
+            else torch.device(args.device)
+        )
+        tok = AutoTokenizer.from_pretrained(args.model)
+        model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dt, low_cpu_mem_usage=True).to(dev).eval()
+    assert tok is not None, "Tokenizer not found in model directory."
+
+    fcfg = FoldKVConfig(
+        block_size=32,
+        sink_tokens=4,
+        window_size=args.window_size,
+        k_unfold=args.k_unfold,
+        prefill_k_unfold=0,
+        keep_inactive_radars=False,
+        cold_bits=3,
+        cold_codec="kivi",
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        seam_halo=8,
+        dense_first_layers=args.dense_first_layers,
+        adaptive_k_max=48,
+        adaptive_k_temp=0.5,
+        adaptive_k_calibrate="std",
+        adaptive_k_prefill=False,
+        rebase_positions=True,
+        rebase_sync_heads=True,
+        rebase_sync_mode="zscore",
+        decode_lock_chart=True,
+        decode_lock_steps=16,
+        offload_cold_to_cpu=bool(args.offload_cold),
+    )
+    engine = CoherenceRuntimeEngine(
+        model,
+        tok,
+        model_name=str(args.model),
+        fold_config=fcfg,
+        session_dir=args.session_dir,
+        use_fold_kv=not args.no_fold_kv,
+    )
+    srv = build_http_server(engine, host=args.host, port=args.port)
+    print(
+        json.dumps(
+            {
+                "status": "SERVING",
+                "url": f"http://{args.host}:{args.port}",
+                "model": args.model,
+                "resident_weights": engine.resident_stats,
+                "fold_kv": not args.no_fold_kv,
+            },
+            indent=2,
+        ),
+        flush=True,
+    )
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="coherence-llm",
@@ -306,6 +411,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_im.add_argument("--dtype", default="float32", choices=["float32", "float16", "bfloat16"])
     p_im.add_argument("--trust-remote-code", action="store_true")
     p_im.set_defaults(func=_cmd_imatrix)
+
+    p_pk = sub.add_parser("pack", help="Stream-pack a HuggingFace model into true bit-packed CLR TQ4 weights.")
+    p_pk.add_argument("model", help="HuggingFace model ID or local safetensors directory")
+    p_pk.add_argument("--output", "-o", required=True, help="Output directory for packed checkpoint")
+    p_pk.add_argument("--preset", default="role", choices=["role", "matched", "stock_w4"])
+    p_pk.add_argument("--block-size", type=int, default=64)
+    p_pk.add_argument("--seed", type=int, default=42)
+    p_pk.add_argument("--device", default="auto")
+    p_pk.add_argument("--dtype", default="float16", choices=["float16", "bfloat16", "float32"])
+    p_pk.set_defaults(func=_cmd_pack)
+
+    p_sv = sub.add_parser("serve", help="Serve a packed or HF model over OpenAI-compatible HTTP + FoldKVCache.")
+    p_sv.add_argument("model", help="Packed checkpoint directory or HuggingFace model ID")
+    p_sv.add_argument("--host", default="127.0.0.1")
+    p_sv.add_argument("--port", type=int, default=8000)
+    p_sv.add_argument("--device", default="auto")
+    p_sv.add_argument("--dtype", default="float16", choices=["float16", "bfloat16", "float32"])
+    p_sv.add_argument("--window-size", type=int, default=256)
+    p_sv.add_argument("--k-unfold", type=int, default=16)
+    p_sv.add_argument("--dense-first-layers", type=int, default=2)
+    p_sv.add_argument("--offload-cold", action="store_true")
+    p_sv.add_argument("--no-fold-kv", action="store_true")
+    p_sv.add_argument("--session-dir", default=None, help="Directory for SHA-256 LivingCache session persistence")
+    p_sv.set_defaults(func=_cmd_serve)
 
     p_ver = sub.add_parser("verify", help="Run built-in CPU math, healing & invariant self-checks (no downloads).")
     p_ver.set_defaults(func=_cmd_verify)

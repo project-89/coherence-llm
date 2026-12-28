@@ -395,6 +395,7 @@ coherence-llm/
 ├── README.md                  # Crisp 4-track engineering front door (this file)
 ├── docs/
 │   ├── METHODS_AND_BENCHMARKS.md  # Zero-jargon plain-ML guide, pruning methodology & full eval provenance matrix
+│   ├── ROADMAP_RUNTIME_AND_REASONING.md  # Forward roadmap: Goal A (v1.0 real packed runtime) & Goal B (pure-geometry reasoning amplification)
 │   ├── foldcore_archive.md        # Pure-NumPy FoldCoreArchive & ordered affine path transport guide
 │   ├── organism_archive.md        # Calibrated organism site snapshots & reflected-chart vault continuation
 │   ├── PURE_GEOMETRY_TRANSFER_SPEC_U10.md  # Continuous pure-geometry steering specification

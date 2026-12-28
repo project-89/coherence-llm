@@ -26,6 +26,8 @@ from coherence_llm.memory.native_kivi import unpack_kivi3_arena_cpu_native
 
 def packed_dim_size(orig_dim: int, n_bits: int) -> int:
     """Byte width of ``orig_dim`` elements bit-packed at ``n_bits`` bits/element."""
+    if n_bits == 6:
+        return ((orig_dim + 3) // 4) * 3
     if n_bits == 3:
         return ((orig_dim + 7) // 8) * 3
     if n_bits == 4:
@@ -44,6 +46,15 @@ def bitpack_last_dim(codes: torch.Tensor, n_bits: int) -> torch.Tensor:
     prefix = c.shape[:-1]
     if n_bits == 8:
         return c
+    if n_bits == 6:
+        pad = (4 - (d % 4)) % 4
+        if pad > 0:
+            c = torch.cat([c, torch.zeros((*prefix, pad), dtype=torch.uint8, device=c.device)], dim=-1)
+        g = c.reshape(*prefix, -1, 4) & 0x3F
+        b0 = g[..., 0] | ((g[..., 1] & 0x03) << 6)
+        b1 = (g[..., 1] >> 2) | ((g[..., 2] & 0x0F) << 4)
+        b2 = (g[..., 2] >> 4) | (g[..., 3] << 2)
+        return torch.stack((b0, b1, b2), dim=-1).reshape(*prefix, -1).contiguous()
     if n_bits == 3:
         pad = (8 - (d % 8)) % 8
         if pad > 0:
@@ -88,6 +99,14 @@ def bitunpack_last_dim(packed: torch.Tensor, n_bits: int, orig_dim: int) -> torc
     prefix = p.shape[:-1]
     if n_bits == 8:
         return p[..., :orig_dim]
+    if n_bits == 6:
+        g = p.reshape(*prefix, -1, 3)
+        b0, b1, b2 = g[..., 0], g[..., 1], g[..., 2]
+        q0 = b0 & 0x3F
+        q1 = ((b0 >> 6) & 0x03) | ((b1 & 0x0F) << 2)
+        q2 = ((b1 >> 4) & 0x0F) | ((b2 & 0x03) << 4)
+        q3 = (b2 >> 2) & 0x3F
+        return torch.stack((q0, q1, q2, q3), dim=-1).reshape(*prefix, -1)[..., :orig_dim]
     if n_bits == 3:
         g = p.reshape(*prefix, -1, 3)
         b0, b1, b2 = g[..., 0], g[..., 1], g[..., 2]

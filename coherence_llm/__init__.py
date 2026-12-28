@@ -37,6 +37,15 @@ _EXPORTS = {
     "memory": "memory",
     "optimize": "optimize",
     "portable": "portable",
+    "runtime": "runtime",
+    # Real bit-packed high-compression runtime (`coherence_llm.runtime`)
+    "PackedTQLinear": "runtime",
+    "PackedSplitUVLinear": "runtime",
+    "pack_model_clr_tq": "runtime",
+    "pack_model_stock_uniform_w4": "runtime",
+    "save_packed_model": "runtime",
+    "load_packed_model": "runtime",
+    "measure_model_resident_bytes": "runtime",
     # Living coherence adaptive tools & Stage 3B single-owner voice (`coherence_llm.living`)
     "BandDiscoveryReport": "living",
     "ContinuousGeometricCoupler": "living",
