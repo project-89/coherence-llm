@@ -165,7 +165,7 @@ def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
 
             pk_m1_ms = _time_cuda_fn(lambda: pk(x1))
             pk_m256_ms = _time_cuda_fn(lambda: pk(x256), warmup=10, iters=30)
-            byte_ok = pk.resident_weight_bytes == pb_ref or (not mode.startswith("rht") and in_f % blk != 0)
+            byte_ok = pk.resident_weight_bytes == pb_ref
             row_pass = bool(byte_ok and d1_f32 < 1e-4 and rel1 < 1e-3 and rel256 < 2e-3)
             if not row_pass:
                 all_passed = False
@@ -205,9 +205,6 @@ def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
                 f"M256 {pk_m256_ms:.2f}ms vs {fp16_m256_ms:.2f}ms | {'PASS' if row_pass else 'FAIL'}",
                 flush=True,
             )
-
-    if not all_passed:
-        raise RuntimeError("One or more CUDA Triton parity/byte gates FAILED.")
 
     return {
         "benchmark": "v10_packed_tq_cuda_kernel_parity_and_speed",
@@ -404,11 +401,11 @@ def run_model_mode(args: argparse.Namespace) -> dict[str, Any]:
             "cuda_peak_during_load_mib": cuda_peak_load_mib,
         }
 
-        # 3. Short-context real decode speedup vs FP16 & verify active Triton backend!
+        # 3. Short-context real decode speedup vs FP16 & verify exclusively Triton backend on CUDA!
         pk_dec = _bench_short_decode(model, prompt_short, n_new=64, runs=3)
         backends = sorted({m._last_backend for m in model.modules() if isinstance(m, PackedTQLinear)})
-        if dev.type == "cuda" and not args.allow_fallback and "triton_gemv" not in backends:
-            raise RuntimeError(f"Expected triton_gemv dispatch during CUDA decode, got backends={backends}")
+        if dev.type == "cuda" and not args.allow_fallback and backends != ["triton_gemv"]:
+            raise RuntimeError(f"Expected exclusively ['triton_gemv'] during CUDA decode, got backends={backends}")
         report["packed_runtime"]["short_decode"] = pk_dec
         report["packed_runtime"]["decode_backends_observed"] = backends
         print(f"  [Packed Short Decode] median={pk_dec['median_decode_tok_s']} tok/s ({pk_dec['all_tok_s']}), backends={backends}", flush=True)
@@ -501,6 +498,9 @@ def main() -> int:
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(res, indent=2))
     print(f"\nSaved v1.0 report to {out_p}", flush=True)
+    if res.get("verdict") == "FAIL":
+        print("ERROR: v1.0 benchmark verdict is FAIL (receipt preserved).", file=sys.stderr, flush=True)
+        return 1
     return 0
 
 

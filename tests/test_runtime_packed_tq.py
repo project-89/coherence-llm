@@ -75,11 +75,10 @@ def test_packed_tq_linear_exact_mathematical_parity_all_modes_and_unaligned() ->
         max_diff = float((y_pk - y_ref).abs().max().item())
         assert max_diff < 5e-5, f"Parity failed for {(in_f, out_f, nb, blk, mode)}: {max_diff}"
 
-        # Resident bytes MUST match theoretical formula (for aligned dims; for unaligned RHT matches padded)
-        if mode.startswith("rht") or (in_f % blk == 0):
-            assert packed.resident_weight_bytes == pb_ref, (
-                f"Bytes mismatch {(in_f, out_f, nb, blk, mode)}: {packed.resident_weight_bytes} != {pb_ref}"
-            )
+        # Resident bytes MUST match theoretical formula unconditionally across aligned and unaligned shapes
+        assert packed.resident_weight_bytes == pb_ref, (
+            f"Bytes mismatch {(in_f, out_f, nb, blk, mode)}: {packed.resident_weight_bytes} != {pb_ref}"
+        )
         # Dequantized full weight matches fake-quant weight
         w_rec = packed.dequantize_full_weight(dtype=torch.float32)
         assert float((w_rec - wq).abs().max().item()) < 5e-5
@@ -352,25 +351,25 @@ def test_r1_regressions_memory_session_tied_factored_and_dtype() -> None:
     m_base = Qwen3ForCausalLM(cfg).eval()
     x_ids = torch.randint(1, 128, (1, 16))
 
-    # P1-7: pack_model_stock_uniform_w4 must pass group_size into PackedFactoredLinear.from_factored!
-    m_fac_fake = Qwen3ForCausalLM(cfg).eval()
-    m_fac_fake.load_state_dict(m_base.state_dict())
-    m_fac_pack = Qwen3ForCausalLM(cfg).eval()
-    m_fac_pack.load_state_dict(m_base.state_dict())
+    # P1-7: Exact byte + logit parity on BOTH aligned (rank=128) AND unaligned (rank=64, group_size=128) FactoredLinear!
     u_f, s_f, vh_f = torch.linalg.svd(m_base.model.layers[1].mlp.down_proj.weight.data.float(), full_matrices=False)
-    r_fac = 128
-    down_f = (s_f[:r_fac].sqrt().unsqueeze(1) * vh_f[:r_fac, :]).contiguous()
-    up_f = (u_f[:, :r_fac] * s_f[:r_fac].sqrt().unsqueeze(0)).contiguous()
-    for m_cur in (m_fac_fake, m_fac_pack):
-        m_cur.model.layers[1].mlp.down_proj = FactoredLinear(down_f, up_f)
-    rep_ff = quantize_model_stock_uniform_w4(m_fac_fake, n_bits=4, group_size=128)
-    rep_fp = pack_model_stock_uniform_w4(m_fac_pack, n_bits=4, group_size=128)
-    assert rep_ff.packed_linear_bytes == rep_fp.packed_linear_bytes
-    assert m_fac_pack.model.layers[1].mlp.down_proj.down.block_size == 128
-    assert m_fac_pack.model.layers[1].mlp.down_proj.up.block_size == 128
-    with torch.inference_mode():
-        diff_fac = float((m_fac_fake(input_ids=x_ids, use_cache=False).logits - m_fac_pack(input_ids=x_ids, use_cache=False).logits).abs().max().item())
-    assert diff_fac < 1e-4
+    for r_fac in (128, 64):
+        m_fac_fake = Qwen3ForCausalLM(cfg).eval()
+        m_fac_fake.load_state_dict(m_base.state_dict())
+        m_fac_pack = Qwen3ForCausalLM(cfg).eval()
+        m_fac_pack.load_state_dict(m_base.state_dict())
+        down_f = (s_f[:r_fac].sqrt().unsqueeze(1) * vh_f[:r_fac, :]).contiguous()
+        up_f = (u_f[:, :r_fac] * s_f[:r_fac].sqrt().unsqueeze(0)).contiguous()
+        for m_cur in (m_fac_fake, m_fac_pack):
+            m_cur.model.layers[1].mlp.down_proj = FactoredLinear(down_f, up_f)
+        rep_ff = quantize_model_stock_uniform_w4(m_fac_fake, n_bits=4, group_size=128)
+        rep_fp = pack_model_stock_uniform_w4(m_fac_pack, n_bits=4, group_size=128)
+        assert rep_ff.packed_linear_bytes == rep_fp.packed_linear_bytes, f"rank={r_fac}: {rep_ff.packed_linear_bytes} != {rep_fp.packed_linear_bytes}"
+        assert m_fac_pack.model.layers[1].mlp.down_proj.down.block_size == 128
+        assert m_fac_pack.model.layers[1].mlp.down_proj.up.block_size == 128
+        with torch.inference_mode():
+            diff_fac = float((m_fac_fake(input_ids=x_ids, use_cache=False).logits - m_fac_pack(input_ids=x_ids, use_cache=False).logits).abs().max().item())
+        assert diff_fac < 1e-4
     # P1-5: Backend tracking on CPU
     assert m_fac_pack.model.layers[0].self_attn.q_proj._last_backend == "pytorch_fallback"
 
@@ -486,33 +485,117 @@ def test_r1_regressions_memory_session_tied_factored_and_dtype() -> None:
         except ValueError as exc:
             assert "prefix" in str(exc).lower()
 
-        # Different model fingerprint MUST fail closed on same session_id (P1-3)
-        engine_b = CoherenceRuntimeEngine(
-            m_both, tok, model_name="tiny-qwen3-b", fold_config=fcfg, session_dir=sess_dir, use_fold_kv=True
+        # Different weights under IDENTICAL model_name, arch, tokenizer & resident_bytes MUST fail closed (P1-3)!
+        torch.manual_seed(999)
+        m_other_weights = Qwen3ForCausalLM(cfg).eval()
+        pack_model_clr_tq(
+            m_other_weights, None, bits_attn=4, bits_attn_o=4, bits_ffn_read=4, bits_ffn_down=4,
+            bits_boundary=4, bits_low_kick=None, boundary_first=0, boundary_last=0, block_size=128, seed=42,
         )
+        engine_same_name_diff_w = CoherenceRuntimeEngine(
+            m_other_weights, tok, model_name="tiny-qwen3-a", fold_config=fcfg, session_dir=sess_dir, use_fold_kv=True
+        )
+        assert engine_same_name_diff_w.model_fingerprint != engine.model_fingerprint
         try:
-            engine_b.generate_chat(msgs2 + [{"role": "user", "content": "More"}], max_tokens=2, session_id="chat_01")
-            assert False, "Expected ValueError for cross-model session reuse"
+            engine_same_name_diff_w.generate_chat(msgs2 + [{"role": "user", "content": "More"}], max_tokens=2, session_id="chat_01")
+            assert False, "Expected ValueError when different weights reuse same model_name session"
         except ValueError as exc:
             assert "fingerprint" in str(exc).lower()
 
-        # Invalid session_id with dot ("ab.c") MUST fail closed with HTTP 400 (P1-3)
+        # P1-2: Post-eviction session equivalence (Astra R2 untied Qwen3 seed-107 cold-eviction repro!)
+        torch.manual_seed(107)
+        cfg_u = Qwen3Config(
+            vocab_size=128, hidden_size=128, intermediate_size=256, num_hidden_layers=4,
+            num_attention_heads=4, num_key_value_heads=2, head_dim=32, max_position_embeddings=256,
+            tie_word_embeddings=False,
+        )
+        m_u = Qwen3ForCausalLM(cfg_u).eval()
+        pack_model_clr_tq(
+            m_u, None, bits_attn=4, bits_attn_o=4, bits_ffn_read=4, bits_ffn_down=4,
+            bits_boundary=4, bits_low_kick=None, boundary_first=0, boundary_last=0, block_size=128, seed=42,
+        )
+        long_u1 = "A" * 52  # forces multiple cold-block evictions past window=16, block_size=8!
+        # (a) With prefill_k_unfold == k_unfold == 2: resumed session matches FRESH replay to < 1e-5 & identical tokens!
+        fcfg_eq = FoldKVConfig(
+            block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=2,
+            cold_bits=3, cold_codec="kivi", radar_subblocks=2, dense_first_layers=1,
+            rebase_positions=True, offload_cold_to_cpu=False,
+        )
+        eng_eq = CoherenceRuntimeEngine(
+            m_u, tok, model_name="untied-eq", fold_config=fcfg_eq, session_dir=tdp / "sess_eq", use_fold_kv=True
+        )
+        eq_r1 = eng_eq.generate_chat([{"role": "user", "content": long_u1}], max_tokens=8, temperature=0.0, session_id="evict_eq")
+        assert eq_r1["coherence_telemetry"]["session_equivalence"] == "live_exact_and_fresh_exact"
+        assert eq_r1["coherence_telemetry"]["fold_kv"]["cold_packed_mib"] > 0
+        eq_msgs2 = [
+            {"role": "user", "content": long_u1},
+            {"role": "assistant", "content": eq_r1["choices"][0]["message"]["content"]},
+            {"role": "user", "content": "Followup question"},
+        ]
+        eq_r2_resumed = eng_eq.generate_chat(eq_msgs2, max_tokens=8, temperature=0.0, session_id="evict_eq")
+        eq_r2_fresh = eng_eq.generate_chat(eq_msgs2, max_tokens=8, temperature=0.0, session_id=None)
+        assert eq_r2_resumed["choices"][0]["message"]["content"] == eq_r2_fresh["choices"][0]["message"]["content"]
+
+        # (b) With fast prefill_k_unfold=0 != k_unfold=2: telemetry explicitly narrows contract & live-vs-reloaded is 0.0 drift!
+        fcfg_fast = FoldKVConfig(
+            block_size=8, sink_tokens=4, window_size=16, k_unfold=2, prefill_k_unfold=0,
+            cold_bits=3, cold_codec="kivi", radar_subblocks=2, dense_first_layers=1,
+            rebase_positions=True, offload_cold_to_cpu=False,
+        )
+        eng_fast = CoherenceRuntimeEngine(
+            m_u, tok, model_name="untied-fast", fold_config=fcfg_fast, session_dir=tdp / "sess_fast", use_fold_kv=True
+        )
+        fr1 = eng_fast.generate_chat([{"role": "user", "content": long_u1}], max_tokens=8, temperature=0.0, session_id="evict_fast")
+        assert fr1["coherence_telemetry"]["session_equivalence"] == "live_exact_only_prefill_k_unfold_differs"
+        assert fr1["coherence_telemetry"]["fold_kv"]["cold_packed_mib"] > 0
+        # Verify 0.0 drift between saved/reloaded Turn 2 vs continuous live in-memory Turn 2 after cold eviction
+        f_msgs2 = [
+            {"role": "user", "content": long_u1},
+            {"role": "assistant", "content": fr1["choices"][0]["message"]["content"]},
+            {"role": "user", "content": "Followup question"},
+        ]
+        fr2_reloaded = eng_fast.generate_chat(f_msgs2, max_tokens=8, temperature=0.0, session_id="evict_fast")
+        p1_ids = tok.encode(eng_fast._format_messages([{"role": "user", "content": long_u1}]), return_tensors="pt")
+        p2_ids = tok.encode(eng_fast._format_messages(f_msgs2), return_tensors="pt")
+        with attach_fold_memory(m_u, fcfg_fast) as fc_live:
+            with torch.inference_mode():
+                with fc_live.bulk_prefill():
+                    o_l = m_u(input_ids=p1_ids, past_key_values=fc_live, use_cache=True)
+                l_lg = o_l.logits[:, -1, :]
+                live_g1: list[int] = []
+                for _ in range(8):
+                    nx = l_lg.argmax(dim=-1, keepdim=True)
+                    live_g1.append(int(nx.item()))
+                    l_lg = m_u(input_ids=nx, past_key_values=fc_live, use_cache=True).logits[:, -1, :]
+                assert tok.decode(live_g1) == fr1["choices"][0]["message"]["content"]
+                with fc_live.bulk_prefill():
+                    o_l2 = m_u(input_ids=p2_ids[:, p1_ids.shape[1] + 8 :], past_key_values=fc_live, use_cache=True)
+                l_lg2 = o_l2.logits[:, -1, :]
+                live_g2: list[int] = []
+                for _ in range(8):
+                    nx = l_lg2.argmax(dim=-1, keepdim=True)
+                    live_g2.append(int(nx.item()))
+                    l_lg2 = m_u(input_ids=nx, past_key_values=fc_live, use_cache=True).logits[:, -1, :]
+        assert tok.decode(live_g2) == fr2_reloaded["choices"][0]["message"]["content"]
+
+        # Invalid session_id forms ("ab.c", "", 123, False, 65-char) MUST ALL fail closed with HTTP 400 (P1-3)
         srv = build_http_server(engine, host="127.0.0.1", port=0)
         port = srv.server_address[1]
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
         try:
-            bad_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/v1/chat/completions",
-                data=json.dumps({"messages": [{"role": "user", "content": "Hi"}], "session_id": "ab.c"}).encode(),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            try:
-                urllib.request.urlopen(bad_req, timeout=5)
-                assert False, "Expected HTTP 400 on dotted session_id"
-            except urllib.error.HTTPError as err:
-                assert err.code == 400
+            for bad_sid in ("ab.c", "../bad", "", 123, False, "a" * 65):
+                bad_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/chat/completions",
+                    data=json.dumps({"messages": [{"role": "user", "content": "Hi"}], "session_id": bad_sid}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    urllib.request.urlopen(bad_req, timeout=5)
+                    assert False, f"Expected HTTP 400 on invalid session_id={bad_sid!r}"
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400, f"Expected 400 for {bad_sid!r}, got {err.code}"
         finally:
             srv.shutdown()
             srv.server_close()

@@ -120,10 +120,11 @@ def _pack_weight_tensor(
     sc_eff = sc_f16.float().clamp_min(1e-7)
     q_signed = torch.round(wt / sc_eff).clamp(-qmax, qmax)
     scales = sc_f16.squeeze(-1).contiguous()
+    store_cols = padded_in if mode.startswith("rht") else cols
     if n_bits == 8:
-        q_packed = q_signed.to(torch.int8).reshape(rows, padded_in).contiguous()
+        q_packed = q_signed.to(torch.int8).reshape(rows, padded_in)[:, :store_cols].contiguous()
         return q_packed, scales, padded_in
-    q_unsigned = (q_signed + qmax).to(torch.uint8).reshape(rows, padded_in)
+    q_unsigned = (q_signed + qmax).to(torch.uint8).reshape(rows, padded_in)[:, :store_cols]
     q_packed = bitpack_last_dim(q_unsigned, n_bits).contiguous()
     return q_packed, scales, padded_in
 
@@ -155,7 +156,8 @@ class PackedTQLinear(nn.Module):
         self.seed = int(seed)
         self.padded_in = ((self.in_features + self.block_size - 1) // self.block_size) * self.block_size
         self.n_blk = self.padded_in // self.block_size
-        self.packed_cols = packed_dim_size(self.padded_in, self.n_bits)
+        self.stored_cols = self.padded_in if self.mode.startswith("rht") else self.in_features
+        self.packed_cols = packed_dim_size(self.stored_cols, self.n_bits)
 
         q_dtype = torch.int8 if self.n_bits == 8 else torch.uint8
         self.register_buffer("q_packed", torch.empty((self.out_features, self.packed_cols), dtype=q_dtype, device=device))
@@ -258,8 +260,17 @@ class PackedTQLinear(nn.Module):
         return self._centroids_cache
 
     def dequantize_rows_rotated(self, n0: int, n1: int, *, dtype: torch.dtype) -> torch.Tensor:
-        """Dequantize rows ``[n0:n1]`` in the stored (rotated if RHT) domain -> ``[n1-n0, padded_in]``."""
+        """Dequantize rows ``[n0:n1]`` in the stored (rotated if RHT) domain -> ``[n1-n0, stored_cols]``."""
         nt = n1 - n0
+        if not self.mode.startswith("rht") and self.stored_cols != self.padded_in:
+            # Unpadded uniform storage (e.g. low-rank FactoredLinear / SplitUV factors): zero padding bloat!
+            sc_exp = self.scales[n0:n1].float().repeat_interleave(self.block_size, dim=1)[:, : self.stored_cols]
+            if self.n_bits == 8:
+                return (self.q_packed[n0:n1].float() * sc_exp).to(dtype=dtype)
+            codes = bitunpack_last_dim(self.q_packed[n0:n1], self.n_bits, self.stored_cols)
+            qmax = float((1 << (self.n_bits - 1)) - 1)
+            return ((codes.float() - qmax) * sc_exp).to(dtype=dtype)
+
         sc = self.scales[n0:n1].float().unsqueeze(-1)  # [nt, n_blk, 1]
         if self.n_bits == 8:
             q_f = self.q_packed[n0:n1].float().reshape(nt, self.n_blk, self.block_size)
@@ -292,30 +303,32 @@ class PackedTQLinear(nn.Module):
         orig_dtype = x.dtype
         x2d = x.reshape(-1, self.in_features)
         M = int(x2d.shape[0])
-        if self.padded_in > self.in_features:
-            pad = self.padded_in - self.in_features
-            x_pad = torch.cat([x2d, torch.zeros((M, pad), device=x2d.device, dtype=orig_dtype)], dim=1)
-        else:
-            x_pad = x2d
-
         if self.mode.startswith("rht"):
+            if self.padded_in > self.in_features:
+                pad = self.padded_in - self.in_features
+                x_pad = torch.cat([x2d, torch.zeros((M, pad), device=x2d.device, dtype=orig_dtype)], dim=1)
+            else:
+                x_pad = x2d
             signs = self._get_signs(x_pad.device)
             x_rot = walsh_hadamard_transform(
                 x_pad.reshape(M, self.n_blk, self.block_size).float() * signs
             ).reshape(M, self.padded_in).to(dtype=orig_dtype)
         else:
-            x_rot = x_pad
+            x_rot = x2d
 
-        out = triton_tq_linear(
-            x_rot,
-            self.q_packed,
-            self.scales,
-            n_bits=self.n_bits,
-            block_size=self.block_size,
-            use_lut=(self.mode == "rht_lm"),
-            centroids=self._get_centroids(x_rot.device),
-            tile_n=1024,
-        )
+        if self.stored_cols == self.padded_in:
+            out = triton_tq_linear(
+                x_rot,
+                self.q_packed,
+                self.scales,
+                n_bits=self.n_bits,
+                block_size=self.block_size,
+                use_lut=(self.mode == "rht_lm"),
+                centroids=self._get_centroids(x_rot.device),
+                tile_n=1024,
+            )
+        else:
+            out = None
         if out is not None:
             self._last_backend = "triton_gemv" if M <= 4 else "triton_tile"
         else:
@@ -1043,6 +1056,7 @@ def load_packed_model(
 
     for p in model.parameters():
         p.requires_grad_(False)
+    model._coherence_weights_sha256 = str(manifest["weights_sha256"])
     model.eval()
     tok = None
     if load_tokenizer:

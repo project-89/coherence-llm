@@ -27,6 +27,46 @@ from coherence_llm.memory import FoldKVConfig, LivingCache, attach_fold_memory
 from coherence_llm.runtime.packed_tq import measure_model_resident_bytes
 
 
+def _compute_model_weight_digest(model: Any) -> str:
+    """Compute a fast, immutable digest over actual model weight/buffer contents."""
+    h = hashlib.sha256()
+    ckpt_sha = getattr(model, "_coherence_weights_sha256", None)
+    if isinstance(ckpt_sha, str) and ckpt_sha:
+        h.update(f"ckpt:{ckpt_sha};".encode("utf-8"))
+
+    non_persist_ids: set[int] = set()
+    for mod in model.modules():
+        for bname in getattr(mod, "_non_persistent_buffers_set", ()):
+            buf = mod._buffers.get(bname)
+            if buf is not None:
+                non_persist_ids.add(id(buf))
+
+    items: list[tuple[str, torch.Tensor]] = []
+    for name, p in model.named_parameters():
+        if p is not None and p.device.type != "meta":
+            items.append((f"p:{name}", p))
+    for name, b in model.named_buffers():
+        if b is not None and b.device.type != "meta" and id(b) not in non_persist_ids:
+            items.append((f"b:{name}", b))
+
+    for name, t in items:
+        h.update(f"{name}:{tuple(t.shape)}:{t.dtype}:".encode("utf-8"))
+        flat = t.detach().reshape(-1)
+        n = int(flat.numel())
+        if n == 0:
+            continue
+        if n <= 4096:
+            h.update(flat.cpu().contiguous().view(torch.uint8).numpy().tobytes())
+        else:
+            h.update(flat[:2048].cpu().contiguous().view(torch.uint8).numpy().tobytes())
+            h.update(flat[-2048:].cpu().contiguous().view(torch.uint8).numpy().tobytes())
+            f = flat.to(dtype=torch.float32)
+            s_val = float(f.sum().item())
+            n_val = float(f.square().sum().item())
+            h.update(f"{s_val:.12e}:{n_val:.12e}".encode("ascii"))
+    return h.hexdigest()
+
+
 class CoherenceRuntimeEngine:
     """Thread-safe inference engine pairing a packed (or FP16) model with ``FoldKVCache`` & ``LivingCache``."""
 
@@ -76,6 +116,12 @@ class CoherenceRuntimeEngine:
         self._lock = threading.Lock()
         self.resident_stats = measure_model_resident_bytes(model)
         cfg = getattr(model, "config", None)
+        tok_probe = None
+        try:
+            enc = tokenizer.encode("coherence-fingerprint-probe: 0123456789")
+            tok_probe = enc.tolist() if hasattr(enc, "tolist") else list(enc)
+        except Exception:
+            tok_probe = None
         fp_src = json.dumps(
             {
                 "model_name": self.model_name,
@@ -83,22 +129,30 @@ class CoherenceRuntimeEngine:
                 "vocab_size": getattr(cfg, "vocab_size", None),
                 "num_hidden_layers": getattr(cfg, "num_hidden_layers", None),
                 "hidden_size": getattr(cfg, "hidden_size", None),
+                "weight_digest": _compute_model_weight_digest(model),
                 "tokenizer_class": type(tokenizer).__name__,
+                "tokenizer_name_or_path": getattr(tokenizer, "name_or_path", None),
                 "eos_token_id": getattr(tokenizer, "eos_token_id", None),
+                "bos_token_id": getattr(tokenizer, "bos_token_id", None),
+                "tok_probe": tok_probe,
                 "resident_bytes": self.resident_stats["total_resident_bytes"],
             },
             sort_keys=True,
         )
-        self.model_fingerprint = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:24]
+        self.model_fingerprint = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:32]
 
-    def _safe_session_path(self, session_id: str) -> Path:
+    @staticmethod
+    def _validate_session_id(session_id: Any) -> str:
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session_id):
+            raise ValueError(
+                f"Invalid session_id {session_id!r}: must be a string matching ^[A-Za-z0-9_-]{{1,64}}$ (no dots, slashes, or spaces)."
+            )
+        return session_id
+
+    def _safe_session_path(self, session_id: Any) -> Path:
+        sid = self._validate_session_id(session_id)
         if self.session_dir is None:
             raise ValueError("session_dir is not configured")
-        sid = str(session_id)
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
-            raise ValueError(
-                f"Invalid session_id {sid!r}: must match ^[A-Za-z0-9_-]{{1,64}}$ (no dots, slashes, or spaces)."
-            )
         return self.session_dir / f"{sid}.lcache"
 
     def _format_messages(self, messages: list[dict[str, Any]]) -> str:
@@ -128,6 +182,19 @@ class CoherenceRuntimeEngine:
         temperature: float = 0.0,
         session_id: str | None = None,
     ) -> dict[str, Any]:
+        """Generate a chat completion with optional fail-closed ``LivingCache`` session persistence.
+
+        Session equivalence contract:
+          - **Live-session continuity (always exact, 0.0 drift):** Saving and reloading a
+            ``LivingCache`` between turns produces identical logits and tokens to keeping the
+            multi-turn ``FoldKVCache`` live in memory across turns (including after cold eviction).
+          - **Fresh single-shot replay equivalence:** When ``prefill_k_unfold == k_unfold``,
+            resuming a multi-turn session also matches replaying the full concatenated transcript
+            from scratch. When ``prefill_k_unfold != k_unfold`` (e.g. fast ``prefill_k_unfold=0``
+            bulk document ingestion), prior assistant tokens attended with decode-time retrieval
+            whereas fresh bulk replay applies ``prefill_k_unfold`` to those positions.
+        """
+        valid_sid: str | None = self._validate_session_id(session_id) if session_id is not None else None
         prompt = self._format_messages(messages)
         input_ids = self.tokenizer.encode(prompt, return_tensors="pt").to(self.device)
         full_prompt_ids = [int(x) for x in input_ids[0].tolist()]
@@ -145,29 +212,29 @@ class CoherenceRuntimeEngine:
             if self.use_fold_kv:
                 loaded_cache = None
                 feed_ids = input_ids
-                if session_id and self.session_dir is not None:
-                    sp = self._safe_session_path(session_id)
+                if valid_sid is not None and self.session_dir is not None:
+                    sp = self._safe_session_path(valid_sid)
                     if sp.exists():
                         man_p = sp.with_suffix(sp.suffix + ".sha256.json")
                         if not man_p.exists():
-                            raise ValueError(f"Missing session manifest for {session_id!r}")
+                            raise ValueError(f"Missing session manifest for {valid_sid!r}")
                         man = json.loads(man_p.read_text())
                         meta = man.get("metadata", {})
                         if meta.get("model_fingerprint") != self.model_fingerprint:
                             raise ValueError(
-                                f"Session {session_id!r} belongs to a different model/tokenizer fingerprint."
+                                f"Session {valid_sid!r} belongs to a different model/tokenizer fingerprint."
                             )
                         cached_toks = meta.get("cached_token_ids")
                         if not isinstance(cached_toks, list):
-                            raise ValueError(f"Session {session_id!r} lacks cached_token_ids prefix binding.")
+                            raise ValueError(f"Session {valid_sid!r} lacks cached_token_ids prefix binding.")
                         loaded_cache = LivingCache.load(sp, device=self.device, verify=True)
                         if len(cached_toks) != loaded_cache.get_seq_length():
                             raise ValueError(
-                                f"Session {session_id!r} token metadata length {len(cached_toks)} != cache seq_len {loaded_cache.get_seq_length()}."
+                                f"Session {valid_sid!r} token metadata length {len(cached_toks)} != cache seq_len {loaded_cache.get_seq_length()}."
                             )
                         if prompt_len <= len(cached_toks) or full_prompt_ids[: len(cached_toks)] != cached_toks:
                             raise ValueError(
-                                f"Prompt does not extend cached session {session_id!r} prefix ({len(cached_toks)} tokens); "
+                                f"Prompt does not extend cached session {valid_sid!r} prefix ({len(cached_toks)} tokens); "
                                 "start a new session_id for a diverging conversation."
                             )
                         feed_ids = input_ids[:, len(cached_toks) :]
@@ -199,11 +266,11 @@ class CoherenceRuntimeEngine:
                         generated.append(tok_id)
                         logits = self.model(input_ids=nxt, past_key_values=fc, use_cache=True).logits[:, -1, :]
                     cache_stats = fc.memory_stats()
-                    if session_id and self.session_dir is not None:
+                    if valid_sid is not None and self.session_dir is not None:
                         updated_toks = full_prompt_ids + generated
                         _, session_sha = LivingCache.save(
                             fc,
-                            self._safe_session_path(session_id),
+                            self._safe_session_path(valid_sid),
                             metadata={
                                 "model_fingerprint": self.model_fingerprint,
                                 "cached_token_ids": updated_toks,
@@ -253,6 +320,11 @@ class CoherenceRuntimeEngine:
                 "resident_weights_mib": self.resident_stats["total_resident_mib"],
                 "fold_kv": cache_stats,
                 "living_cache_sha256_prefix": session_sha[:16] if session_sha else None,
+                "session_equivalence": (
+                    "live_exact_and_fresh_exact"
+                    if self.fold_config.prefill_k_unfold == self.fold_config.k_unfold
+                    else "live_exact_only_prefill_k_unfold_differs"
+                ),
             },
         }
 

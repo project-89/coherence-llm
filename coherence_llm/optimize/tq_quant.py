@@ -30,7 +30,7 @@ import torch
 import torch.nn as nn
 
 from coherence_llm.anatomy.scanner import LoheAnatomyReport
-from coherence_llm.memory.quant import walsh_hadamard_transform
+from coherence_llm.memory.quant import packed_dim_size, walsh_hadamard_transform
 from coherence_llm.model_adapter import get_attention_module, get_transformer_layers
 from coherence_llm.optimize.casimir_asvd import FactoredLinear
 from coherence_llm.optimize.split_uv import SplitUVFactoredLinear
@@ -48,9 +48,9 @@ _WEIGHT_LM_CENTROIDS: dict[int, tuple[float, ...]] = {
 
 
 def _packed_bytes_uniform(n_rows: int, n_cols: int, n_bits: int, group_size: int) -> int:
-    """Exact bit-packed payload + FP16 per-group absmax scale bytes."""
+    """Exact bit-packed payload + FP16 per-group absmax scale bytes (unpadded logical columns)."""
     n_groups_per_row = (n_cols + group_size - 1) // group_size
-    payload = math.ceil((n_rows * n_cols * n_bits) / 8.0)
+    payload = n_rows * packed_dim_size(n_cols, n_bits)
     scales = n_rows * n_groups_per_row * 2  # 1 FP16 scale per group
     return int(payload + scales)
 
