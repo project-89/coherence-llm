@@ -311,23 +311,35 @@ def _make_fold_attention_forward(
             cur_w = 0 if layer_cache.k_window is None else int(layer_cache.k_window.shape[2])
             sink_rem = max(0, S_cfg - cur_s)
             win_rem = max(1, (W_cfg + B_cfg) - cur_w)
-            # Fast un-chopped bulk path: when bulk k_unfold==0 and sinks are already full,
-            # attend over the entire W_chunk in ONE exact block-sliding SDPA call and batch-archive!
+            # Fast un-chopped bulk path: when sinks are full and either bulk k_unfold==0 OR explicitly inside
+            # bulk_prefill() with prefill_k_unfold > 0 (optionally strided), process the entire W_chunk in ONE
+            # exact block-sliding attention call + vectorized batch archive (eliminating 8x subchunk chopping)!
             fast_bulk_k0 = (
                 (bulk_flag or (bulk_tail_start > 0 and c0 < bulk_tail_start))
                 and layer_cache.config.prefill_k_unfold == 0
                 and cur_s >= S_cfg
             )
-            max_step = W_chunk if fast_bulk_k0 else min(W_chunk, sink_rem + win_rem)
+            fast_bulk_unfold = (
+                bulk_flag
+                and layer_cache.config.prefill_k_unfold is not None
+                and int(layer_cache.config.prefill_k_unfold) > 0
+                and cur_s >= S_cfg
+            )
+            max_step = W_chunk if (fast_bulk_k0 or fast_bulk_unfold) else min(W_chunk, sink_rem + win_rem)
             c1 = min(L_q, c0 + max_step)
             if bulk_tail_start > 0 and c0 < bulk_tail_start < c1:
                 c1 = bulk_tail_start
             is_bulk_sub = bulk_flag or (bulk_tail_start > 0 and c1 <= bulk_tail_start)
-            k_unfold_sub = (
-                int(layer_cache.config.prefill_k_unfold)
-                if (is_bulk_sub and layer_cache.config.prefill_k_unfold is not None)
-                else None
-            )
+            if is_bulk_sub and layer_cache.config.prefill_k_unfold is not None:
+                k_pre_cfg = int(layer_cache.config.prefill_k_unfold)
+                stride_cfg = int(layer_cache.config.prefill_unfold_stride)
+                if bulk_flag and k_pre_cfg > 0 and stride_cfg > 1:
+                    step_slot = int(pos_full[c0].item()) // max(1, W_chunk)
+                    k_unfold_sub: int | None = k_pre_cfg if ((step_slot % stride_cfg) == 0) else 0
+                else:
+                    k_unfold_sub = k_pre_cfg
+            else:
+                k_unfold_sub = None
             allow_adapt_sub = (
                 k_unfold_sub is None
                 and int(layer_cache.config.adaptive_k_max) > layer_cache.base_k_unfold
@@ -514,14 +526,19 @@ def _step_chunk_attention(
         W_prev_s = 0 if layer_cache.k_window is None else int(layer_cache.k_window.shape[2])
         W_cfg_s = layer_cache.config.window_size
         B_cfg_s = layer_cache.config.block_size
-        if (n_b == 0 or k_base == 0) and (W_prev_s + L_c) > (W_cfg_s + B_cfg_s):
-            # Un-chopped fast bulk k=0 SDPA with exact block-sliding causal window mask!
+        is_unchopped_std = (W_prev_s + L_c) > (W_cfg_s + B_cfg_s)
+        if is_unchopped_std:
             q_i = torch.arange(L_c, device=dev)
             evict_off = torch.div(W_prev_s + q_i - W_cfg_s, B_cfg_s, rounding_mode="floor").clamp_min(0) * B_cfg_s
             k_j = torch.arange(L_sw, device=dev).unsqueeze(0)
             blk_mask = (k_j <= (S_cur + W_prev_s + q_i.unsqueeze(1))) & (
                 (k_j < S_cur) | (k_j >= (S_cur + evict_off.unsqueeze(1)))
             )
+        else:
+            blk_mask = None
+
+        if (n_b == 0 or k_base == 0) and is_unchopped_std:
+            # Un-chopped fast bulk k=0 SDPA with exact block-sliding causal window mask!
             out = F.scaled_dot_product_attention(
                 q_lab_c.to(dtype=work_dt),
                 k_sw_e.to(dtype=work_dt),
@@ -531,7 +548,9 @@ def _step_chunk_attention(
             ).to(dtype=dt)
         else:
             sc_sw = torch.matmul(q_lab_c.float(), k_sw_e.float().transpose(-2, -1)) * scaling
-            if L_c > 1:
+            if is_unchopped_std and blk_mask is not None:
+                sc_sw = sc_sw.masked_fill(~blk_mask.view(1, 1, L_c, L_sw), float("-inf"))
+            elif L_c > 1:
                 tail_start = L_sw - L_c
                 causal_triu = torch.triu(
                     torch.full((L_c, L_c), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
@@ -631,7 +650,8 @@ def _step_chunk_attention(
 
     W_cfg_r = layer_cache.config.window_size
     B_cfg_r = layer_cache.config.block_size
-    if U_len == 0 and (W_prev + L_c) > (W_cfg_r + B_cfg_r):
+    is_unchopped_r = (W_prev + L_c) > (W_cfg_r + B_cfg_r)
+    if U_len == 0 and is_unchopped_r:
         # Un-chopped fast bulk k=0 rebased attention with EXACT eviction-adjusted sink RoPE phase!
         # Window/chunk pairs depend only on translation-invariant relative distance (W_prev + i - j),
         # while stationary sinks [0..S_len) use exact per-query rebased position (S_len + W_prev + i - evict_off[i]).
@@ -664,13 +684,24 @@ def _step_chunk_attention(
         probs = F.softmax(sc_all, dim=-1).to(dtype=work_dt)
         out = torch.matmul(probs, v_loc_e.to(dtype=work_dt)).to(dtype=dt)
     else:
-        sc_loc = torch.matmul(q_re, k_loc_e.transpose(-2, -1)) * scaling
-        if L_c > 1:
-            tail_start = L_loc - L_c
-            causal_triu = torch.triu(
-                torch.full((L_c, L_c), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
-            )
-            sc_loc[:, :, :, tail_start:] = sc_loc[:, :, :, tail_start:] + causal_triu
+        evict_off_r: torch.Tensor | None = None
+        if is_unchopped_r:
+            q_i = torch.arange(L_c, device=dev)
+            evict_off_r = torch.div(W_prev + q_i - W_cfg_r, B_cfg_r, rounding_mode="floor").clamp_min(0) * B_cfg_r
+            k_w_j = torch.arange(W_total, device=dev).unsqueeze(0)
+            win_mask_r = (k_w_j <= (W_prev + q_i.unsqueeze(1))) & (k_w_j >= evict_off_r.unsqueeze(1))
+            k_win_e = k_loc_parts[-1].repeat_interleave(n_groups, dim=1)
+            sc_win_r = torch.matmul(q_re.to(dtype=work_dt), k_win_e.to(dtype=work_dt).transpose(-2, -1)).float() * scaling
+            sc_win_r = sc_win_r.masked_fill(~win_mask_r.view(1, 1, L_c, W_total), float("-inf"))
+            sc_loc = sc_win_r  # sinks scored below with exact per-(b, h, q_i) pos_q
+        else:
+            sc_loc = torch.matmul(q_re, k_loc_e.transpose(-2, -1)) * scaling
+            if L_c > 1:
+                tail_start = L_loc - L_c
+                causal_triu = torch.triu(
+                    torch.full((L_c, L_c), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
+                )
+                sc_loc[:, :, :, tail_start:] = sc_loc[:, :, :, tail_start:] + causal_triu
 
         if U_len == 0:
             probs = F.softmax(sc_loc, dim=-1)
@@ -683,15 +714,19 @@ def _step_chunk_attention(
             )
             U_actual = int(blk_ids.shape[-1])
 
-            if halo > 0 or blk_valid is not None:
-                # Exact gap-free chronological positions per (b, h, q): only unique valid tokens advance position!
+            if halo > 0 or blk_valid is not None or is_unchopped_r:
+                # Exact gap-free chronological positions per (b, h, q): only unique valid tokens advance position,
+                # and un-chopped bulk chunks shift pos_q by exact -evict_off_r relative to sinks & unfolded cold!
                 pos_u_i = S_len + (keep_m.long().cumsum(dim=-1) - 1).clamp_min(0)
                 n_unique = keep_m.sum(dim=-1).to(torch.float32)
                 pos_tbl = torch.arange(S_len + U_actual + 1, device=dev, dtype=torch.float32)
                 cs_tbl_f32, sn_tbl_f32 = rope_cos_sin(inv_f, pos_tbl)
 
                 q_idx = torch.arange(L_c, device=dev, dtype=torch.float32).view(1, 1, L_c)
-                pos_q = S_len + n_unique + float(W_prev) + q_idx
+                if evict_off_r is not None:
+                    pos_q = S_len + n_unique + float(W_prev) + q_idx - evict_off_r.to(dtype=torch.float32).view(1, 1, L_c)
+                else:
+                    pos_q = S_len + n_unique + float(W_prev) + q_idx
                 cs_q, sn_q = rope_cos_sin(inv_f, pos_q)
                 q_pre_g = q_pre_c.float().reshape(B_batch, n_kv, n_groups, L_c, d_h)
                 q_re_g = apply_rope(q_pre_g, cs_q.unsqueeze(2), sn_q.unsqueeze(2))
@@ -704,7 +739,8 @@ def _step_chunk_attention(
                         k_loc_parts[0].transpose(-2, -1),
                     ).reshape(B_batch, n_kv, n_groups, L_c, S_len) * scaling
                     sc_loc_parts.append(sc_sink_g.reshape(B_batch, n_q, L_c, S_len))
-                sc_loc_parts.append(sc_loc[:, :, :, S_len:])
+                sc_win_part = sc_loc if is_unchopped_r else sc_loc[:, :, :, S_len:]
+                sc_loc_parts.append(sc_win_part)
                 sc_loc = torch.cat(sc_loc_parts, dim=-1) if len(sc_loc_parts) > 1 else sc_loc_parts[0]
                 q_g_all = q_re_g.to(dtype=work_dt).transpose(2, 3)  # [B, n_kv, L_c, n_groups, d_h]
             else:

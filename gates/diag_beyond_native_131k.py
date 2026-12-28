@@ -248,7 +248,20 @@ def _run_prefill_and_eval(
                                 else:
                                     sc = raw_s.amax(dim=2)[0]
                             if layer_obj.config.rebase_sync_heads and n_kv > 1:
-                                sc = sc.amax(dim=0, keepdim=True).expand(n_kv, n_b)
+                                if getattr(layer_obj.config, "rebase_sync_mode", "raw") == "zscore":
+                                    fin_h = torch.isfinite(sc)
+                                    cnt_h = fin_h.sum(dim=-1, keepdim=True).clamp_min(1).float()
+                                    safe_h = torch.where(fin_h, sc, torch.zeros_like(sc))
+                                    mean_h = safe_h.sum(dim=-1, keepdim=True) / cnt_h
+                                    var_h = (
+                                        torch.where(fin_h, (sc - mean_h).pow(2), torch.zeros_like(sc)).sum(dim=-1, keepdim=True)
+                                        / cnt_h
+                                    )
+                                    std_h = var_h.sqrt().clamp_min(1e-6)
+                                    z_h = torch.where(fin_h, (sc - mean_h) / std_h, torch.full_like(sc, float("-inf")))
+                                    sc = z_h.amax(dim=0, keepdim=True).expand(n_kv, n_b)
+                                else:
+                                    sc = sc.amax(dim=0, keepdim=True).expand(n_kv, n_b)
                             # Exact rank of best target block per KV head (1-based)
                             best_ranks = []
                             for hi in range(n_kv):

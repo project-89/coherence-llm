@@ -1313,3 +1313,143 @@ def test_v07_subblock_radar_and_vectorized_bulk_prefill() -> None:
     assert torch.equal(q_re_c4.argmax(dim=-1), out_re_q.argmax(dim=-1))
 
 
+def test_v08_zscore_sync_centered_subblock_ivf_unchopped_bulk_unfold_and_full_stack() -> None:
+    """Verify v0.8 z-score head fusion, centered sub-block IVF, un-chopped bulk unfold, and Path A full-stack composition."""
+    import tempfile
+    import pytest
+    from coherence_llm import LivingCache, anatomy, heal, optimize
+    from coherence_llm.memory.ivf import SphericalIVFIndex
+
+    # 1. Config validation
+    with pytest.raises(ValueError, match="rebase_sync_mode"):
+        FoldKVConfig(rebase_sync_mode="invalid")
+    with pytest.raises(ValueError, match="prefill_unfold_stride"):
+        FoldKVConfig(prefill_unfold_stride=0)
+
+    # 2. Z-score cross-head fusion invariance to head-norm scaling (prevents loud non-retrieval head drowning!)
+    torch.manual_seed(801)
+    cfg_z = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=2, cold_bits=3,
+        radar_mode="ir_centroid_clean", radar_center_bath="unit_centered", radar_subblocks=4,
+        rebase_positions=True, rebase_sync_heads=True, rebase_sync_mode="zscore",
+    )
+    c_z = FoldKVCache(num_layers=1, head_dim=16, config=cfg_z)
+    ly_z = c_z.get_layer(0)
+    ly_z.append_tokens(torch.randn(1, 2, 180, 16), torch.randn(1, 2, 180, 16))
+    q_base = torch.randn(1, 4, 2, 16)
+    q_scaled = q_base.clone()
+    # Scale head group 0 (KV head 0) by 20x — raw max would be hijacked, zscore must stay IDENTICAL!
+    q_scaled[:, :2, :, :] *= 20.0
+    tb_base, _ = ly_z.select_blocks_adaptive(q_base, q_pre=q_base, scaling=0.25)
+    tb_scaled, _ = ly_z.select_blocks_adaptive(q_scaled, q_pre=q_scaled, scaling=0.25)
+    assert torch.equal(tb_base, tb_scaled), "zscore head fusion must be invariant to positive per-head query norm scaling!"
+    assert torch.equal(tb_base[:, 0], tb_base[:, 1]), "rebase_sync_heads must produce synchronized charts across KV heads!"
+
+    # 3. Centered sub-block SphericalIVFIndex: exact streaming vs full build parity + resident_bytes accounts for bath_mean
+    torch.manual_seed(802)
+    feats = torch.randn(2, 20 * 4, 12) + 3.0  # strong common anisotropy cone!
+    ivf_full = SphericalIVFIndex.build(feats, num_clusters=4, n_iters=10, anchor_blocks=8, subblocks_per_block=4, center_bath=True)
+    ivf_stream = SphericalIVFIndex.build(feats[:, : 12 * 4, :], num_clusters=4, n_iters=10, anchor_blocks=8, subblocks_per_block=4, center_bath=True)
+    ivf_stream.extend_blocks(feats[:, 12 * 4 :, :])
+    assert ivf_full.bath_mean is not None and ivf_stream.bath_mean is not None
+    assert torch.equal(ivf_full.centroids, ivf_stream.centroids)
+    assert torch.equal(ivf_full.assignments, ivf_stream.assignments)
+    assert ivf_full.num_blocks == 20 and ivf_stream.num_blocks == 20
+    q_ivf = torch.randn(2, 2, 3, 12)
+    m_full, sc_full = ivf_full.probe(q_ivf, n_probe=2)
+    m_stream, sc_stream = ivf_stream.probe(q_ivf, n_probe=2)
+    assert m_full.shape == (2, 3, 20)
+    assert torch.equal(m_full, m_stream) and sc_full == sc_stream
+    base_bytes = ivf_full.centroids.numel() * 4 + ivf_full.assignments.numel() * 8
+    assert ivf_full.resident_bytes() == base_bytes + ivf_full.bath_mean.numel() * 4
+
+    # 4. Un-chopped fast_bulk_unfold (prefill_k_unfold > 0 inside bulk_prefill) + stride + causal prefix & batch independence!
+    torch.manual_seed(803)
+    cfg_m = Qwen3Config(
+        vocab_size=128, hidden_size=64, intermediate_size=128, num_hidden_layers=4,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=16, max_position_embeddings=64,
+    )
+    model = Qwen3ForCausalLM(cfg_m).eval()
+    hist_a = torch.randint(1, 128, (1, 128))
+    hist_b = hist_a.clone()
+    hist_b[:, 96:] = (hist_b[:, 96:] + 17) % 127 + 1  # mutate second half of second 64-tok chunk!
+    q_one = torch.randint(1, 128, (1, 4))
+
+    for rebase in (False, True):
+        for halo in (0, 4):
+            for stride in (1, 2):
+                fcfg_u = FoldKVConfig(
+                    block_size=8, sink_tokens=4, window_size=16, k_unfold=3,
+                    prefill_k_unfold=2, prefill_unfold_stride=stride,
+                    cold_bits=3, radar_mode="ir_centroid_clean", radar_center_bath="unit_centered",
+                    radar_subblocks=4, seam_halo=halo, index_mode="ivf", ivf_clusters=4, ivf_nprobe=2,
+                    rebase_positions=rebase, rebase_sync_heads=True, rebase_sync_mode="zscore",
+                    decode_lock_chart=True,
+                )
+                with attach_fold_memory(model, fcfg_u) as ca:
+                    with torch.inference_mode():
+                        with ca.bulk_prefill():
+                            la0 = model(input_ids=hist_a[:, :64], past_key_values=ca, use_cache=True).logits
+                            la1 = model(input_ids=hist_a[:, 64:128], past_key_values=ca, use_cache=True).logits
+                        qa = model(input_ids=q_one, past_key_values=ca, use_cache=True).logits
+                with attach_fold_memory(model, fcfg_u) as cb:
+                    with torch.inference_mode():
+                        with cb.bulk_prefill():
+                            lb0 = model(input_ids=hist_b[:, :64], past_key_values=cb, use_cache=True).logits
+                            lb1 = model(input_ids=hist_b[:, 64:128], past_key_values=cb, use_cache=True).logits
+                # Strict causal prefix independence: mutating tokens [96..128) MUST NOT affect logits [0..96)!
+                assert float((la0 - lb0).abs().max().item()) == 0.0
+                assert float((la1[:, :32, :] - lb1[:, :32, :]).abs().max().item()) < 1e-5
+                assert torch.isfinite(qa).all()
+
+    # Exact batch independence under zscore + centered sub-block IVF + un-chopped bulk unfold
+    fcfg_bat = FoldKVConfig(
+        block_size=8, sink_tokens=4, window_size=16, k_unfold=3, prefill_k_unfold=2,
+        cold_bits=3, radar_mode="ir_centroid_clean", radar_center_bath="unit_centered",
+        radar_subblocks=4, seam_halo=4, index_mode="ivf", ivf_clusters=4, ivf_nprobe=2,
+        rebase_positions=True, rebase_sync_heads=True, rebase_sync_mode="zscore",
+        adaptive_k_max=6, adaptive_k_calibrate="std", adaptive_k_prefill=False, decode_lock_chart=True,
+    )
+    hist_2 = torch.cat([hist_a, hist_b], dim=0)
+    q_2 = torch.cat([q_one, q_one], dim=0)
+    with attach_fold_memory(model, fcfg_bat) as c_b2:
+        with torch.inference_mode():
+            with c_b2.bulk_prefill():
+                model(input_ids=hist_2[:, :64], past_key_values=c_b2, use_cache=True)
+                model(input_ids=hist_2[:, 64:128], past_key_values=c_b2, use_cache=True)
+            out_b2 = model(input_ids=q_2, past_key_values=c_b2, use_cache=True).logits
+    with attach_fold_memory(model, fcfg_bat) as c_s0:
+        with torch.inference_mode():
+            with c_s0.bulk_prefill():
+                model(input_ids=hist_a[:, :64], past_key_values=c_s0, use_cache=True)
+                model(input_ids=hist_a[:, 64:128], past_key_values=c_s0, use_cache=True)
+            out_s0 = model(input_ids=q_one, past_key_values=c_s0, use_cache=True).logits
+    assert float((out_b2[0] - out_s0[0]).abs().max().item()) < 1e-5
+
+    # 5. Path A Full-Stack Composition on Qwen3 (QK-Norm): Anatomy -> GQA Compact -> SplitUV -> TuningFork -> v0.8 FoldKV -> LivingCache 0.0!
+    cal = torch.randint(1, 128, (8, 32))
+    anat = anatomy.scan(model, cal, block_size=8, batch_size=2)
+    prist = heal.capture_pristine_targets(model, cal, targets=("o_proj",), batch_size=2)
+    comp = optimize.fold_kv_groups_mean_bias(model, anat, groups_per_layer=1, layers=[1, 2], compact=True)
+    assert comp.layers_compacted == [1, 2]
+    uv = optimize.apply_split_uv_factoring(model, cut_ratio=0.25, block_size=8)
+    assert uv.modules_replaced > 0
+    tf = heal.heal_closed_form_tuning_fork(model, cal, prist, batch_size=2)
+    assert tf.mean_o_proj_err_after <= tf.mean_o_proj_err_before
+
+    with attach_fold_memory(model, fcfg_bat) as c_fs:
+        with torch.inference_mode():
+            with c_fs.bulk_prefill():
+                model(input_ids=hist_a[:, :64], past_key_values=c_fs, use_cache=True)
+                model(input_ids=hist_a[:, 64:128], past_key_values=c_fs, use_cache=True)
+            with tempfile.TemporaryDirectory() as td:
+                p_fs, _ = LivingCache.save(c_fs, f"{td}/fs_v08.lcache")
+                c_fs_rel = LivingCache.load(p_fs, device="cpu", verify=True)
+            out_fs_live = model(input_ids=q_one, past_key_values=c_fs, use_cache=True).logits
+    with attach_fold_memory(model, c_fs_rel):
+        with torch.inference_mode():
+            out_fs_rel = model(input_ids=q_one, past_key_values=c_fs_rel, use_cache=True).logits
+    assert float((out_fs_live - out_fs_rel).abs().max().item()) == 0.0
+
+
+

@@ -56,12 +56,14 @@ def spherical_kmeans_per_head(
 
 @dataclass
 class SphericalIVFIndex:
-    """Two-level Semantic IVF index built over content-frame IR centroids."""
+    """Two-level Semantic IVF index built over content-frame IR centroids (or sub-block centroids)."""
 
     centroids: torch.Tensor    # [n_kv, C_eff, D_ir]
-    assignments: torch.Tensor  # [n_kv, N_b]
+    assignments: torch.Tensor  # [n_kv, N_nodes] where N_nodes = N_b * subblocks_per_block
     num_blocks: int
     num_clusters: int
+    subblocks_per_block: int = 1
+    bath_mean: torch.Tensor | None = None  # [n_kv, 1, D_ir] deterministic anchor bath mean (optional)
 
     @classmethod
     def build(
@@ -71,42 +73,71 @@ class SphericalIVFIndex:
         num_clusters: int = 32,
         n_iters: int = 10,
         anchor_blocks: int | None = None,
+        subblocks_per_block: int = 1,
+        center_bath: bool = False,
     ) -> "SphericalIVFIndex":
-        n_blocks = int(features_ir.shape[1])
-        if anchor_blocks is not None and 0 < anchor_blocks < n_blocks:
+        m_sub = max(1, int(subblocks_per_block))
+        n_nodes = int(features_ir.shape[1])
+        if n_nodes % m_sub != 0:
+            raise ValueError(f"features_ir length {n_nodes} not divisible by subblocks_per_block={m_sub}")
+        n_blocks = n_nodes // m_sub
+        anchor_nodes = (int(anchor_blocks) * m_sub) if anchor_blocks is not None else None
+
+        feats = features_ir.float()
+        bath_mean: torch.Tensor | None = None
+        if center_bath:
+            if anchor_nodes is not None and 0 < anchor_nodes < n_nodes:
+                bath_mean = feats[:, :anchor_nodes, :].mean(dim=1, keepdim=True)
+            else:
+                bath_mean = feats.mean(dim=1, keepdim=True)
+            feats = feats - bath_mean
+
+        if anchor_nodes is not None and 0 < anchor_nodes < n_nodes:
             cent, assign_anc = spherical_kmeans_per_head(
-                features_ir[:, :anchor_blocks, :], num_clusters=num_clusters, n_iters=n_iters
+                feats[:, :anchor_nodes, :], num_clusters=num_clusters, n_iters=n_iters
             )
-            tail = F.normalize(features_ir[:, anchor_blocks:, :].float(), p=2, dim=-1, eps=1e-6)
+            tail = F.normalize(feats[:, anchor_nodes:, :], p=2, dim=-1, eps=1e-6)
             assign_tail = torch.bmm(tail, cent.transpose(1, 2)).argmax(dim=-1)
             assign = torch.cat([assign_anc, assign_tail], dim=1)
         else:
             cent, assign = spherical_kmeans_per_head(
-                features_ir, num_clusters=num_clusters, n_iters=n_iters
+                feats, num_clusters=num_clusters, n_iters=n_iters
             )
         return cls(
             centroids=cent,
             assignments=assign,
             num_blocks=n_blocks,
             num_clusters=int(cent.shape[1]),
+            subblocks_per_block=m_sub,
+            bath_mean=bath_mean,
         )
 
     def resident_bytes(self) -> int:
-        """True allocated tensor bytes for IVF cluster centroids and block assignments."""
-        return int(
+        """True allocated tensor bytes for IVF cluster centroids, assignments, and optional bath mean."""
+        total = int(
             self.centroids.numel() * self.centroids.element_size()
             + self.assignments.numel() * self.assignments.element_size()
         )
+        if self.bath_mean is not None:
+            total += int(self.bath_mean.numel() * self.bath_mean.element_size())
+        return total
 
     def extend_blocks(self, new_features_ir: torch.Tensor) -> None:
-        """Deterministically assign newly archived blocks ``[n_kv, M_new, D_ir]`` to existing centroids."""
+        """Deterministically assign newly archived nodes ``[n_kv, M_new * subblocks_per_block, D_ir]`` to existing centroids."""
         if new_features_ir.shape[1] == 0:
             return
+        if int(new_features_ir.shape[1]) % self.subblocks_per_block != 0:
+            raise ValueError(
+                f"new_features_ir length {int(new_features_ir.shape[1])} not divisible by subblocks_per_block={self.subblocks_per_block}"
+            )
         cent = self.centroids.to(device=new_features_ir.device, dtype=torch.float32)
-        xn = F.normalize(new_features_ir.float(), p=2, dim=-1, eps=1e-6)
+        xf = new_features_ir.float()
+        if self.bath_mean is not None:
+            xf = xf - self.bath_mean.to(device=xf.device, dtype=torch.float32)
+        xn = F.normalize(xf, p=2, dim=-1, eps=1e-6)
         new_assign = torch.bmm(xn, cent.transpose(1, 2)).argmax(dim=-1).to(device=self.assignments.device)
         self.assignments = torch.cat([self.assignments, new_assign], dim=1)
-        self.num_blocks = int(self.assignments.shape[1])
+        self.num_blocks = int(self.assignments.shape[1]) // self.subblocks_per_block
 
     def probe(
         self,
@@ -139,6 +170,11 @@ class SphericalIVFIndex:
 
         c_mask = torch.zeros((n_kv, L_q, self.num_clusters), dtype=torch.bool, device=q_ir.device)
         c_mask.scatter_(2, top_c, True)
-        blk_mask = c_mask.gather(2, assign.unsqueeze(1).expand(n_kv, L_q, self.num_blocks))
-        mean_scanned = float(self.num_clusters + blk_mask.float().sum(dim=-1).mean().item())
+        n_nodes = int(assign.shape[1])
+        node_mask = c_mask.gather(2, assign.unsqueeze(1).expand(n_kv, L_q, n_nodes))
+        if self.subblocks_per_block > 1:
+            blk_mask = node_mask.view(n_kv, L_q, self.num_blocks, self.subblocks_per_block).any(dim=-1)
+        else:
+            blk_mask = node_mask
+        mean_scanned = float(self.num_clusters + node_mask.float().sum(dim=-1).mean().item())
         return blk_mask, mean_scanned

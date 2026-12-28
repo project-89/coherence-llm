@@ -160,6 +160,7 @@ class FoldKVConfig:
     window_size: int = 256
     k_unfold: int = 8
     prefill_k_unfold: int | None = None  # Optional override k_unfold for L_q > 1 prefill (None = same as k_unfold; 0 = fast window-only ingestion)
+    prefill_unfold_stride: int = 1       # Inside bulk_prefill() with prefill_k_unfold > 0: unfold every N-th chunk (1 = every chunk; >1 = strided)
     cold_bits: int | None = 3           # 3 = audited bit-packed KIVI-3 cold shadow; None/16 = exact lossless
     kivi_group_size: int = 64
     radar_mode: str = "auto"            # "auto" | "ir_centroid_clean" | "content_ir_box" | "depth_adaptive_ir" | "exact_oracle"
@@ -184,6 +185,7 @@ class FoldKVConfig:
     ivf_nprobe: int = 6
     rebase_positions: bool = False      # Gate 17D 64K window-anchored content-frame position re-basing
     rebase_sync_heads: bool = False     # Pool block scores across n_kv heads for a shared layer-wide virtual position chart
+    rebase_sync_mode: str = "raw"       # "raw" (legacy max across heads) | "zscore" (dimensionless per-head SNR fusion before max)
     decode_lock_chart: bool = False     # Lock unfolded page set across contiguous decode tokens (zero inter-digit delta jitter)
     decode_lock_steps: int = 16         # Max consecutive L_q==1 decode tokens reusing a locked page chart
     offload_cold_to_cpu: bool = True
@@ -200,6 +202,10 @@ class FoldKVConfig:
             raise ValueError(f"dense_first_layers must be >= 0, got {self.dense_first_layers}")
         if self.prefill_k_unfold is not None and int(self.prefill_k_unfold) < 0:
             raise ValueError(f"prefill_k_unfold must be >= 0 or None, got {self.prefill_k_unfold}")
+        if int(self.prefill_unfold_stride) < 1:
+            raise ValueError(f"prefill_unfold_stride must be >= 1, got {self.prefill_unfold_stride}")
+        if self.rebase_sync_mode not in ("raw", "zscore"):
+            raise ValueError(f"Unsupported rebase_sync_mode: {self.rebase_sync_mode!r}")
         if self.radar_center_bath not in ("none", "schur_proj", "unit_centered"):
             raise ValueError(f"Unsupported radar_center_bath: {self.radar_center_bath!r}")
         if self.radar_subblocks < 1 or (self.block_size % self.radar_subblocks) != 0:
@@ -806,20 +812,31 @@ class FoldKVLayer(CacheLayerMixin):
         n_b = self.num_archived_blocks
         if n_b <= self.config.ivf_clusters:
             return None
-        c_all = self.radar_centroids_pre.as_tensor(device, dtype=torch.float32)  # [B, n_kv, N_b, d_h]
+        m_sub = int(self.config.radar_subblocks)
+        use_sub = m_sub > 1 and len(self.radar_sub_pre) == n_b * m_sub
+        if use_sub:
+            c_all = self.radar_sub_pre.as_tensor(device, dtype=torch.float32)  # [B, n_kv, N_b * m_sub, d_h]
+        else:
+            m_sub = 1
+            c_all = self.radar_centroids_pre.as_tensor(device, dtype=torch.float32)  # [B, n_kv, N_b, d_h]
         B_b = int(c_all.shape[0])
         anchor = self._ivf_anchor_for(n_b, self.config.ivf_clusters)
         ir_m = self.ir_mask.to(device=device)
+        center_ivf = self.config.radar_center_bath != "none"
 
         if (
             self._ivf_index is not None
             and len(self._ivf_index) == B_b
             and self._ivf_anchor_blocks == anchor
             and self._ivf_built_blocks <= n_b
+            and self._ivf_index[0].subblocks_per_block == m_sub
+            and ((self._ivf_index[0].bath_mean is not None) == center_ivf)
         ):
             if self._ivf_built_blocks < n_b:
+                s0 = self._ivf_built_blocks * m_sub
+                s1 = n_b * m_sub
                 for bi in range(B_b):
-                    self._ivf_index[bi].extend_blocks(c_all[bi, :, self._ivf_built_blocks : n_b, :][:, :, ir_m])
+                    self._ivf_index[bi].extend_blocks(c_all[bi, :, s0:s1, :][:, :, ir_m])
                 self._ivf_built_blocks = n_b
             return self._ivf_index
 
@@ -829,6 +846,8 @@ class FoldKVLayer(CacheLayerMixin):
                 num_clusters=self.config.ivf_clusters,
                 n_iters=10,
                 anchor_blocks=anchor,
+                subblocks_per_block=m_sub,
+                center_bath=center_ivf,
             )
             for bi in range(B_b)
         ]
@@ -1005,7 +1024,22 @@ class FoldKVLayer(CacheLayerMixin):
 
         if self.config.rebase_sync_heads and n_kv > 1:
             # Layer-synchronized shared virtual page chart: zero cross-head virtual-distance mismatch!
-            blk_score = blk_score.amax(dim=1, keepdim=True).expand(B_batch, n_kv, L_q, n_b)
+            if self.config.rebase_sync_mode == "zscore":
+                # Dimensionless per-KV-head SNR standardization over finite candidate blocks before fusion
+                # prevents high-norm non-retrieval heads from drowning out quiet induction/retrieval heads.
+                fin_h = torch.isfinite(blk_score)
+                cnt_h = fin_h.sum(dim=-1, keepdim=True).clamp_min(1).float()
+                safe_h = torch.where(fin_h, blk_score, torch.zeros_like(blk_score))
+                mean_h = safe_h.sum(dim=-1, keepdim=True) / cnt_h
+                var_h = (
+                    torch.where(fin_h, (blk_score - mean_h).pow(2), torch.zeros_like(blk_score)).sum(dim=-1, keepdim=True)
+                    / cnt_h
+                )
+                std_h = var_h.sqrt().clamp_min(1e-6)
+                z_h = torch.where(fin_h, (blk_score - mean_h) / std_h, torch.full_like(blk_score, float("-inf")))
+                blk_score = z_h.amax(dim=1, keepdim=True).expand(B_batch, n_kv, L_q, n_b)
+            else:
+                blk_score = blk_score.amax(dim=1, keepdim=True).expand(B_batch, n_kv, L_q, n_b)
 
         top_vals, top_blk = torch.topk(blk_score, k=k_cap, dim=-1)
         if adapt_on and k_cap > k_eff:
