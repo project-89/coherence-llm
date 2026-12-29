@@ -302,6 +302,70 @@ def test_streaming_checkpoint_packer_and_http_server() -> None:
             srv.shutdown()
             srv.server_close()
 
+
+def test_native_metal_and_cpu_fused_kernels_exact_parity() -> None:
+    """Verify native compiled C++17 CPU and Apple Silicon Metal MSL fused kernels across W3/W4/W6/W8."""
+    import os
+    from coherence_llm.runtime import has_metal_tq, load_native_tq_cpu_lib
+
+    torch.manual_seed(111)
+    cases = [
+        # (in_f, out_f, n_bits, block_size, mode, has_bias)
+        (128, 67, 4, 64, "rht_lm", True),
+        (256, 73, 4, 128, "rht_lm", False),
+        (512, 65, 4, 256, "rht_lm", True),
+        (128, 64, 4, 32, "rht_lm", False),
+        (128, 69, 3, 64, "rht_lm", True),
+        (256, 65, 3, 128, "rht_uniform", False),
+        (128, 71, 6, 64, "rht_uniform", True),
+        (256, 64, 6, 128, "uniform", False),
+        (128, 64, 8, 64, "uniform", True),
+        (256, 67, 8, 128, "uniform", False),
+        # Unaligned in_features (RHT zero-pads on the fly inside fused kernel!)
+        (96, 73, 4, 64, "rht_lm", True),
+        (100, 69, 6, 64, "rht_uniform", True),
+        (96, 65, 3, 64, "rht_lm", False),
+    ]
+
+    # 1. Native C++17 CPU vs PyTorch fallback (exact FP32 parity)
+    if load_native_tq_cpu_lib() is not None:
+        for in_f, out_f, nb, blk, mode, has_bias in cases:
+            lin = nn.Linear(in_f, out_f, bias=has_bias).eval()
+            pk = PackedTQLinear.from_linear(lin, n_bits=nb, block_size=blk, mode=mode, seed=42)
+            for M in (1, 3, 9):
+                x = torch.randn(M, in_f)
+                y_nat = pk(x)
+                assert pk._last_backend == "cpu_native_gemv"
+                os.environ["COHERENCE_DISABLE_NATIVE_TQ_CPU"] = "1"
+                try:
+                    y_fb = pk(x)
+                    assert pk._last_backend == "pytorch_fallback"
+                finally:
+                    os.environ.pop("COHERENCE_DISABLE_NATIVE_TQ_CPU", None)
+                diff = float((y_nat - y_fb).abs().max().item())
+                assert diff < 1e-4, f"CPU native mismatch {(in_f, out_f, nb, blk, mode, M)}: {diff}"
+
+    # 2. Native Apple Silicon Metal MSL (M <= 4 fused GEMV + M > 4 fused RHT & tile unpack) across FP32/FP16/BF16!
+    if has_metal_tq():
+        dev = torch.device("mps")
+        for dt, tol in ((torch.float32, 1e-4), (torch.float16, 1e-3), (torch.bfloat16, 2e-2)):
+            for in_f, out_f, nb, blk, mode, has_bias in cases:
+                lin = nn.Linear(in_f, out_f, bias=has_bias).to(device=dev, dtype=dt).eval()
+                pk = PackedTQLinear.from_linear(lin, n_bits=nb, block_size=blk, mode=mode, seed=42)
+                w_ref = pk.dequantize_full_weight(dtype=torch.float32)
+                b_ref = pk.bias.float() if pk.bias is not None else None
+                for M, exp_backend in ((1, "metal_gemv"), (3, "metal_gemv"), (12, "metal_tile")):
+                    x = torch.randn(M, in_f, device=dev, dtype=dt)
+                    with torch.inference_mode():
+                        y_m = pk(x)
+                        assert pk._last_backend == exp_backend
+                        y_ref = F.linear(x.float(), w_ref, b_ref)
+                    if dt == torch.float32:
+                        err = float((y_m.float() - y_ref).abs().max().item())
+                    else:
+                        err = float((y_m.float() - y_ref).norm().item() / y_ref.norm().clamp_min(1e-6).item())
+                    assert err < tol, f"Metal mismatch {(dt, in_f, out_f, nb, blk, mode, M)}: {err}"
+
         # Also verify Qwen2 (q/k/v bias=True + untied lm_head) streaming pack + reload exact 0.0 drift!
         cfg2 = Qwen2Config(
             vocab_size=128, hidden_size=128, intermediate_size=256, num_hidden_layers=4,
@@ -370,8 +434,22 @@ def test_r1_regressions_memory_session_tied_factored_and_dtype() -> None:
         with torch.inference_mode():
             diff_fac = float((m_fac_fake(input_ids=x_ids, use_cache=False).logits - m_fac_pack(input_ids=x_ids, use_cache=False).logits).abs().max().item())
         assert diff_fac < 1e-4
-    # P1-5: Backend tracking on CPU
-    assert m_fac_pack.model.layers[0].self_attn.q_proj._last_backend == "pytorch_fallback"
+    # P1-5 / v1.1: Backend tracking on CPU (native C++17 when compiler present, explicit fallback when disabled)
+    import os
+    from coherence_llm.runtime import load_native_tq_cpu_lib
+    expected_cpu_backend = "cpu_native_gemv" if load_native_tq_cpu_lib() is not None else "pytorch_fallback"
+    assert m_fac_pack.model.layers[0].self_attn.q_proj._last_backend == expected_cpu_backend
+    old_dis = os.environ.get("COHERENCE_DISABLE_NATIVE_TQ_CPU")
+    os.environ["COHERENCE_DISABLE_NATIVE_TQ_CPU"] = "1"
+    try:
+        with torch.inference_mode():
+            _ = m_fac_pack(input_ids=x_ids, use_cache=False)
+        assert m_fac_pack.model.layers[0].self_attn.q_proj._last_backend == "pytorch_fallback"
+    finally:
+        if old_dis is None:
+            os.environ.pop("COHERENCE_DISABLE_NATIVE_TQ_CPU", None)
+        else:
+            os.environ["COHERENCE_DISABLE_NATIVE_TQ_CPU"] = old_dis
 
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
@@ -599,3 +677,67 @@ def test_r1_regressions_memory_session_tied_factored_and_dtype() -> None:
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+def test_native_metal_and_cpu_fused_kernels_exact_parity() -> None:
+    """Verify native compiled C++17 CPU and Apple Silicon Metal MSL fused kernels across W3/W4/W6/W8."""
+    import os
+    from coherence_llm.runtime import has_metal_tq, load_native_tq_cpu_lib
+
+    torch.manual_seed(111)
+    cases = [
+        # (in_f, out_f, n_bits, block_size, mode, has_bias)
+        (128, 67, 4, 64, "rht_lm", True),
+        (256, 73, 4, 128, "rht_lm", False),
+        (512, 65, 4, 256, "rht_lm", True),
+        (128, 64, 4, 32, "rht_lm", False),
+        (128, 69, 3, 64, "rht_lm", True),
+        (256, 65, 3, 128, "rht_uniform", False),
+        (128, 71, 6, 64, "rht_uniform", True),
+        (256, 64, 6, 128, "uniform", False),
+        (128, 64, 8, 64, "uniform", True),
+        (256, 67, 8, 128, "uniform", False),
+        # Unaligned in_features (RHT zero-pads on the fly inside fused kernel!)
+        (96, 73, 4, 64, "rht_lm", True),
+        (100, 69, 6, 64, "rht_uniform", True),
+        (96, 65, 3, 64, "rht_lm", False),
+    ]
+
+    # 1. Native C++17 CPU vs PyTorch fallback (exact FP32 parity)
+    if load_native_tq_cpu_lib() is not None:
+        for in_f, out_f, nb, blk, mode, has_bias in cases:
+            lin = nn.Linear(in_f, out_f, bias=has_bias).eval()
+            pk = PackedTQLinear.from_linear(lin, n_bits=nb, block_size=blk, mode=mode, seed=42)
+            for M in (1, 3, 9):
+                x = torch.randn(M, in_f)
+                y_nat = pk(x)
+                assert pk._last_backend == "cpu_native_gemv"
+                os.environ["COHERENCE_DISABLE_NATIVE_TQ_CPU"] = "1"
+                try:
+                    y_fb = pk(x)
+                    assert pk._last_backend == "pytorch_fallback"
+                finally:
+                    os.environ.pop("COHERENCE_DISABLE_NATIVE_TQ_CPU", None)
+                diff = float((y_nat - y_fb).abs().max().item())
+                assert diff < 1e-4, f"CPU native mismatch {(in_f, out_f, nb, blk, mode, M)}: {diff}"
+
+    # 2. Native Apple Silicon Metal MSL (M <= 4 fused GEMV + M > 4 fused RHT & tile unpack) across FP32/FP16/BF16!
+    if has_metal_tq():
+        dev = torch.device("mps")
+        for dt, tol in ((torch.float32, 1e-4), (torch.float16, 1e-3), (torch.bfloat16, 2e-2)):
+            for in_f, out_f, nb, blk, mode, has_bias in cases:
+                lin = nn.Linear(in_f, out_f, bias=has_bias).to(device=dev, dtype=dt).eval()
+                pk = PackedTQLinear.from_linear(lin, n_bits=nb, block_size=blk, mode=mode, seed=42)
+                w_ref = pk.dequantize_full_weight(dtype=torch.float32)
+                b_ref = pk.bias.float() if pk.bias is not None else None
+                for M, exp_backend in ((1, "metal_gemv"), (3, "metal_gemv"), (12, "metal_tile")):
+                    x = torch.randn(M, in_f, device=dev, dtype=dt)
+                    with torch.inference_mode():
+                        y_m = pk(x)
+                        assert pk._last_backend == exp_backend
+                        y_ref = F.linear(x.float(), w_ref, b_ref)
+                    if dt == torch.float32:
+                        err = float((y_m.float() - y_ref).abs().max().item())
+                    else:
+                        err = float((y_m.float() - y_ref).norm().item() / y_ref.norm().clamp_min(1e-6).item())
+                    assert err < tol, f"Metal mismatch {(dt, in_f, out_f, nb, blk, mode, M)}: {err}"

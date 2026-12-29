@@ -47,6 +47,8 @@ from coherence_llm.optimize.tq_quant import (
     _iter_layer_projections,
     _rht_weight_signs,
 )
+from coherence_llm.runtime.metal_tq import metal_tq_linear
+from coherence_llm.runtime.native_tq import native_tq_cpu_linear, native_tq_cuda_linear
 from coherence_llm.runtime.triton_tq_gemv import triton_tq_linear
 
 PACKED_MODEL_SCHEMA = "coherence-packed-model-v1"
@@ -183,6 +185,7 @@ class PackedTQLinear(nn.Module):
 
         # Non-persistent runtime caches (0 bytes on disk!)
         self.register_buffer("_signs_cache", None, persistent=False)
+        self.register_buffer("_signs_i8_cache", None, persistent=False)
         self.register_buffer("_centroids_cache", None, persistent=False)
         self._last_backend: str = "none"
 
@@ -266,6 +269,18 @@ class PackedTQLinear(nn.Module):
             self._signs_cache = _rht_weight_signs(self.n_blk, self.block_size, seed=self.seed, device=device).to(dtype=dtype)
         return self._signs_cache
 
+    def _get_signs_i8(self, device: torch.device) -> torch.Tensor:
+        buf = self._signs_i8_cache
+        if buf is None or buf.device != device or buf.dtype != torch.int8:
+            buf = (
+                _rht_weight_signs(self.n_blk, self.block_size, seed=self.seed, device=device)
+                .to(dtype=torch.int8)
+                .reshape(-1)
+                .contiguous()
+            )
+            self._signs_i8_cache = buf
+        return buf
+
     def _get_centroids(self, device: torch.device) -> torch.Tensor | None:
         if self.mode != "rht_lm":
             return None
@@ -317,7 +332,65 @@ class PackedTQLinear(nn.Module):
         orig_dtype = x.dtype
         x2d = x.reshape(-1, self.in_features)
         M = int(x2d.shape[0])
-        if self.mode.startswith("rht"):
+        dev_type = x2d.device.type
+        do_rht = self.mode.startswith("rht")
+        use_lut = self.mode == "rht_lm"
+
+        # Fast-path native compiled fused kernels (zero extra RHT kernel launches, fused bias!):
+        # Priority: CUDA native C++ -> Apple Metal MSL -> CUDA Triton -> CPU native C++17 -> PyTorch tiled fallback
+        if self.stored_cols == self.padded_in:
+            if dev_type == "cuda":
+                native_res = native_tq_cuda_linear(
+                    x2d,
+                    self.q_packed,
+                    self.scales,
+                    n_bits=self.n_bits,
+                    block_size=self.block_size,
+                    use_lut=use_lut,
+                    do_rht=do_rht,
+                    signs_i8=self._get_signs_i8(x2d.device) if do_rht else None,
+                    bias=self.bias,
+                    tile_n=2048,
+                )
+                if native_res is not None:
+                    out, backend = native_res
+                    self._last_backend = backend
+                    return out.reshape(*orig_prefix, self.out_features)
+            elif dev_type == "mps":
+                metal_res = metal_tq_linear(
+                    x2d,
+                    self.q_packed,
+                    self.scales,
+                    n_bits=self.n_bits,
+                    block_size=self.block_size,
+                    use_lut=use_lut,
+                    do_rht=do_rht,
+                    signs_i8=self._get_signs_i8(x2d.device) if do_rht else None,
+                    bias=self.bias,
+                    tile_n=2048,
+                )
+                if metal_res is not None:
+                    out, backend = metal_res
+                    self._last_backend = backend
+                    return out.reshape(*orig_prefix, self.out_features)
+            elif dev_type == "cpu":
+                cpu_res = native_tq_cpu_linear(
+                    x2d,
+                    self.q_packed,
+                    self.scales,
+                    n_bits=self.n_bits,
+                    block_size=self.block_size,
+                    use_lut=use_lut,
+                    do_rht=do_rht,
+                    signs_i8=self._get_signs_i8(x2d.device) if do_rht else None,
+                    bias=self.bias,
+                )
+                if cpu_res is not None:
+                    out, backend = cpu_res
+                    self._last_backend = backend
+                    return out.reshape(*orig_prefix, self.out_features)
+
+        if do_rht:
             if self.padded_in > self.in_features:
                 pad = self.padded_in - self.in_features
                 x_pad = torch.cat([x2d, torch.zeros((M, pad), device=x2d.device, dtype=orig_dtype)], dim=1)
@@ -332,14 +405,14 @@ class PackedTQLinear(nn.Module):
         else:
             x_rot = x2d
 
-        if self.stored_cols == self.padded_in:
+        if self.stored_cols == self.padded_in and dev_type == "cuda":
             out = triton_tq_linear(
                 x_rot,
                 self.q_packed,
                 self.scales,
                 n_bits=self.n_bits,
                 block_size=self.block_size,
-                use_lut=(self.mode == "rht_lm"),
+                use_lut=use_lut,
                 centroids=self._get_centroids(x_rot.device),
                 tile_n=2048,
             )
@@ -349,7 +422,7 @@ class PackedTQLinear(nn.Module):
             self._last_backend = "triton_gemv" if M <= 4 else "triton_tile"
         else:
             self._last_backend = "pytorch_fallback"
-            # Tiled PyTorch fallback (CPU / MPS / n_bits=2): never materializes full FP16 weight matrix
+            # Tiled PyTorch fallback (CPU fallback / n_bits=2 / unpadded uniform): never materializes full FP16 weight matrix
             out = torch.empty((M, self.out_features), device=x_rot.device, dtype=orig_dtype)
             step = 1024
             for n0 in range(0, self.out_features, step):

@@ -44,7 +44,10 @@ from coherence_llm.optimize.tq_quant import (
 from coherence_llm.runtime import (
     HAS_TRITON,
     PackedTQLinear,
+    can_use_metal_tq,
+    can_use_native_tq_cuda,
     can_use_triton_tq,
+    has_metal_tq,
     load_packed_model,
     measure_model_resident_bytes,
     pack_hf_checkpoint_streaming,
@@ -73,30 +76,62 @@ def _clear(dev: torch.device) -> None:
     if dev.type == "cuda":
         torch.cuda.empty_cache()
         torch.cuda.synchronize()
+    elif dev.type == "mps":
+        torch.mps.empty_cache()
+        torch.mps.synchronize()
+
+
+def _sync(dev: torch.device) -> None:
+    if dev.type == "cuda":
+        torch.cuda.synchronize()
+    elif dev.type == "mps":
+        torch.mps.synchronize()
 
 
 @torch.inference_mode()
-def _time_cuda_fn(fn, *, warmup: int = 20, iters: int = 100) -> float:
+def _time_device_fn(dev: torch.device, fn, *, warmup: int = 20, iters: int = 100) -> float:
     for _ in range(warmup):
         fn()
-    torch.cuda.synchronize()
-    s = torch.cuda.Event(enable_timing=True)
-    e = torch.cuda.Event(enable_timing=True)
-    s.record()
+    _sync(dev)
+    if dev.type == "cuda":
+        s = torch.cuda.Event(enable_timing=True)
+        e = torch.cuda.Event(enable_timing=True)
+        s.record()
+        for _ in range(iters):
+            fn()
+        e.record()
+        torch.cuda.synchronize()
+        return float(s.elapsed_time(e)) / float(iters)
+    t0 = time.perf_counter()
     for _ in range(iters):
         fn()
-    e.record()
-    torch.cuda.synchronize()
-    return float(s.elapsed_time(e)) / float(iters)  # ms per call
+    _sync(dev)
+    return (time.perf_counter() - t0) * 1000.0 / float(iters)
+
+
+def _resolve_device(req: str) -> tuple[torch.device, str]:
+    if req == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda"), torch.cuda.get_device_name(0)
+        if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+            return torch.device("mps"), "Apple Silicon MPS"
+        return torch.device("cpu"), "CPU"
+    if req == "cuda":
+        assert torch.cuda.is_available(), "CUDA requested but unavailable"
+        return torch.device("cuda"), torch.cuda.get_device_name(0)
+    if req == "mps":
+        assert torch.backends.mps.is_available(), "MPS requested but unavailable"
+        return torch.device("mps"), "Apple Silicon MPS"
+    return torch.device("cpu"), "CPU"
 
 
 def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    assert dev.type == "cuda", "Kernel microbenchmark requires CUDA"
-    if not HAS_TRITON and not args.allow_fallback:
-        raise RuntimeError("Triton is unavailable; refusing silent PyTorch fallback in kernel benchmark.")
+    dev, gpu_name = _resolve_device(args.device)
     dt = {"float16": torch.float16, "bfloat16": torch.bfloat16}[args.dtype]
-    gpu_name = torch.cuda.get_device_name(0)
+    if dev.type == "cuda" and not (can_use_native_tq_cuda(dev, dt, 4, 64) or HAS_TRITON) and not args.allow_fallback:
+        raise RuntimeError("Neither native CUDA nor Triton backend available; refusing silent fallback.")
+    if dev.type == "mps" and not has_metal_tq() and not args.allow_fallback:
+        raise RuntimeError("Native Metal shader compiler unavailable; refusing silent fallback.")
 
     shapes = [
         ("qwen4b_attn_2560x2560", 2560, 2560),
@@ -125,14 +160,16 @@ def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
         x1 = x1_f32.to(dtype=dt)
         x256 = torch.randn(1, 256, in_f, device=dev, dtype=dt)
         fp16_bytes = in_f * out_f * 2
-        fp16_m1_ms = _time_cuda_fn(lambda: lin(x1))
-        fp16_m256_ms = _time_cuda_fn(lambda: lin(x256), warmup=10, iters=30)
+        fp16_m1_ms = _time_device_fn(dev, lambda: lin(x1))
+        fp16_m256_ms = _time_device_fn(dev, lambda: lin(x256), warmup=10, iters=30)
 
         for cname, nb, blk, mode in configs:
             if sname == "unaligned_128x96" and blk == 128:
                 continue
-            if not can_use_triton_tq(dev, nb, blk) and not args.allow_fallback:
-                raise RuntimeError(f"Triton dispatch unavailable for {(nb, blk)}; refusing silent fallback.")
+            if dev.type == "cuda" and not (can_use_native_tq_cuda(dev, dt, nb, blk) or can_use_triton_tq(dev, nb, blk)) and not args.allow_fallback:
+                raise RuntimeError(f"CUDA fast backend unavailable for {(nb, blk)}; refusing silent fallback.")
+            if dev.type == "mps" and not can_use_metal_tq(dev, dt, nb, blk) and not args.allow_fallback:
+                raise RuntimeError(f"Metal backend unavailable for {(nb, blk)}; refusing silent fallback.")
 
             # 1. Exact FP32 parity check (< 1e-4 absolute)
             if mode.startswith("rht"):
@@ -158,13 +195,20 @@ def run_kernel_mode(args: argparse.Namespace) -> dict[str, Any]:
                 rel256 = float((y_pk256.float() - y_ref256.float()).norm().item() / y_ref256.float().norm().clamp_min(1e-8).item())
 
             if not args.allow_fallback:
-                if m1_backend != "triton_gemv" or m256_backend != "triton_tile":
+                if dev.type == "cuda":
+                    valid_m1 = ("cuda_native_gemv",) if args.require_native else ("cuda_native_gemv", "triton_gemv")
+                    valid_m256 = ("cuda_native_tile",) if args.require_native else ("cuda_native_tile", "triton_tile")
+                elif dev.type == "mps":
+                    valid_m1, valid_m256 = ("metal_gemv",), ("metal_tile",)
+                else:
+                    valid_m1, valid_m256 = ("cpu_native_gemv",), ("cpu_native_gemv",)
+                if m1_backend not in valid_m1 or m256_backend not in valid_m256:
                     raise RuntimeError(
-                        f"Expected triton_gemv/triton_tile for {cname}, got {m1_backend}/{m256_backend}"
+                        f"Expected {valid_m1}/{valid_m256} for {cname}, got {m1_backend}/{m256_backend}"
                     )
 
-            pk_m1_ms = _time_cuda_fn(lambda: pk(x1))
-            pk_m256_ms = _time_cuda_fn(lambda: pk(x256), warmup=10, iters=30)
+            pk_m1_ms = _time_device_fn(dev, lambda: pk(x1))
+            pk_m256_ms = _time_device_fn(dev, lambda: pk(x256), warmup=10, iters=30)
             byte_ok = pk.resident_weight_bytes == pb_ref
             row_pass = bool(byte_ok and d1_f32 < 1e-4 and rel1 < 1e-3 and rel256 < 2e-3)
             if not row_pass:
@@ -237,15 +281,13 @@ def _bench_short_decode(model: Any, prompt_ids: torch.Tensor, *, n_new: int = 64
         out = model(input_ids=prompt_ids, use_cache=True)
         past = out.past_key_values
         nxt = out.logits[:, -1:, :].argmax(dim=-1)
-        if dev.type == "cuda":
-            torch.cuda.synchronize()
+        _sync(dev)
         t0 = time.perf_counter()
         for _ in range(n_new):
             out = model(input_ids=nxt, past_key_values=past, use_cache=True)
             past = out.past_key_values
             nxt = out.logits[:, -1:, :].argmax(dim=-1)
-        if dev.type == "cuda":
-            torch.cuda.synchronize()
+        _sync(dev)
         dt_s = time.perf_counter() - t0
         tok_s_list.append(n_new / max(dt_s, 1e-6))
         del past, out
@@ -260,9 +302,8 @@ def _bench_short_decode(model: Any, prompt_ids: torch.Tensor, *, n_new: int = 64
 
 def run_model_mode(args: argparse.Namespace) -> dict[str, Any]:
     t0 = time.perf_counter()
-    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev, gpu_name = _resolve_device(args.device)
     dt = {"float16": torch.float16, "bfloat16": torch.bfloat16}[args.dtype]
-    gpu_name = torch.cuda.get_device_name(0) if dev.type == "cuda" else "CPU"
     depths = tuple(float(x.strip()) for x in args.depths.split(",") if x.strip())
     locked_sha = _git_head()
     print(f"=== v1.0 Real Packed Runtime: {args.model} ({args.preset}, {args.dtype}) on {gpu_name} ===", flush=True)
@@ -401,11 +442,17 @@ def run_model_mode(args: argparse.Namespace) -> dict[str, Any]:
             "cuda_peak_during_load_mib": cuda_peak_load_mib,
         }
 
-        # 3. Short-context real decode speedup vs FP16 & verify exclusively Triton backend on CUDA!
+        # 3. Short-context real decode speedup vs FP16 & verify native/Triton backend (never silent fallback)!
         pk_dec = _bench_short_decode(model, prompt_short, n_new=64, runs=3)
         backends = sorted({m._last_backend for m in model.modules() if isinstance(m, PackedTQLinear)})
-        if dev.type == "cuda" and not args.allow_fallback and backends != ["triton_gemv"]:
-            raise RuntimeError(f"Expected exclusively ['triton_gemv'] during CUDA decode, got backends={backends}")
+        if not args.allow_fallback:
+            if dev.type == "cuda":
+                allowed = {"cuda_native_gemv"} if args.require_native else {"cuda_native_gemv", "triton_gemv"}
+                if not backends or not set(backends).issubset(allowed):
+                    raise RuntimeError(f"Expected backends subset of {sorted(allowed)}, got {backends}")
+            elif dev.type == "mps":
+                if backends != ["metal_gemv"]:
+                    raise RuntimeError(f"Expected exclusively ['metal_gemv'] on MPS decode, got {backends}")
         report["packed_runtime"]["short_decode"] = pk_dec
         report["packed_runtime"]["decode_backends_observed"] = backends
         print(f"  [Packed Short Decode] median={pk_dec['median_decode_tok_s']} tok/s ({pk_dec['all_tok_s']}), backends={backends}", flush=True)
@@ -489,6 +536,8 @@ def main() -> int:
     ap.add_argument("--dense-first-layers", type=int, default=2)
     ap.add_argument("--offload-cold", action="store_true")
     ap.add_argument("--compare-fp16", action="store_true")
+    ap.add_argument("--device", default="auto", choices=("auto", "cuda", "mps", "cpu"))
+    ap.add_argument("--require-native", action="store_true")
     ap.add_argument("--allow-fallback", action="store_true")
     ap.add_argument("--allow-synthetic-fallback", action="store_true")
     args = ap.parse_args()
