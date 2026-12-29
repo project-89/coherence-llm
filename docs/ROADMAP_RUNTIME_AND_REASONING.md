@@ -4,7 +4,7 @@
 
 ---
 
-## Goal A — High-Compression, High-Precision Daily-Driver Runtime *(Active Now)*
+## Goal A — High-Compression, High-Precision Daily-Driver Runtime *(COMPLETED: `v1.0` + `v1.1` Verified Live)*
 
 ### Motivation & Gap Closed
 In `v0.9` ([`bench_v09_unified_qwen3_4b_t4.json`](../results/bench_v09_unified_qwen3_4b_t4.json)), `CLR TQ4` (Randomized Walsh-Hadamard Transform + optimal $N(0,1)$ Lloyd-Max quantization) beat fair external Stock Uniform `W4/G128` across **every metric at exact `0 B` delta** on `Qwen/Qwen3-4B-Base` (`PPL 28.09 vs 29.08`, `ARC 71% vs 69%`, `BoolQ 78% vs 76%`), while the full unified stack (`2.60×` weights + `4.86×` 3-bit KIVI cold KV) held `3/3 (100%)` exact `131K (4.0× native)` recall and `0.0`-drift `LivingCache` resume. However, `v0.9` used fake-quant weight evaluation (unpacking back to FP16 in VRAM), which prevented realizing the `2.6–3.0×` weight VRAM reduction and forced `Qwen3-4B` `131K` to offload cold KV to CPU (`13.5 s` TTFT / `2.16 t/s`).
@@ -25,16 +25,17 @@ In `v0.9` ([`bench_v09_unified_qwen3_4b_t4.json`](../results/bench_v09_unified_q
    - **`Qwen/Qwen3-4B-Base` `role` ([`bench_v10_packed_qwen3_4b_role_t4.json`](../results/bench_v10_packed_qwen3_4b_role_t4.json)):** `3,047.7 MiB` real CUDA alloc (`1.000×` peak load vs `7,672.3 MiB` FP16), exact matched fake-quant quality (`PPL 26.5599 vs 26.5593`, `ARC 72% vs 71%`, `BoolQ 79% vs 79%`), **`3/3 (100%)` 100% GPU-resident `131K (4.0×)` in `9.75 GiB` VRAM** (`1.60–1.64 s` warm TTFT = `8.3×` faster than `v0.9`, `4.45 t/s`, `0.0` `LivingCache` drift).
    - **`Qwen/Qwen3-8B-Base` `matched` ([`bench_v10_packed_qwen3_8b_matched_t4.json`](../results/bench_v10_packed_qwen3_8b_matched_t4.json)):** FP16 (`15.26 GiB`) cannot even load on a `14.56 GiB` T4; stream-packed on `12 GiB` host RAM, loaded at **`5,790.1 MiB` (`1.000×` peak load)**, `PPL 25.33`, `ARC 78%`, `BoolQ 79%`, **`3/3 (100%)` 100% GPU-resident `131K (4.0×)` in `12.44 GiB` VRAM** (`1.60 s` mean TTFT, `4.43 t/s`, `0.0` `LivingCache` drift).
 
-### Phase A2 — Native C++/Metal/CUDA Port (`project-89/llama.cpp-fold`)
-1. Port audited `v0.8` `FoldKVCache` mechanics into `llama.cpp-fold`:
-   - Bit-packed **3-bit KIVI** host cold archive (replacing current FP16 host mirror for `~4.8×` smaller host RAM at `128K–1M`).
-   - `4`-bit Clean Pre-RoPE IR sub-block radar (`radar_subblocks=4`) + bath-centered `SphericalIVFIndex` + dimensionless per-head `z`-score fusion.
-   - Content-frame RoPE position re-basing (`rebase_positions=True`) for exact recall past `n_ctx_train` on dense (Qwen/Llama) and hybrid (Gemma 4) GGUFs.
-2. Add online-Hadamard `CLR TQ4` GGUF tensor support (or native Metal/CUDA kernel in `clr_runtime_rs`) so Apple Silicon laptops run packed `CLR Role-TQ4` + 3-bit KIVI `FoldKVCache` natively at `40+ t/s`.
+### Phase A2 — Native Compiled Speed (CUDA C++, Apple Metal MSL, C++17 CPU & `llama.cpp-fold`) (`v1.1` — **COMPLETED & VERIFIED LIVE**)
+1. **Single-Launch Native Compiled Fused Kernels (`coherence_llm/runtime/` — locked `962bd28`):**
+   - **CUDA C++ (`_native/packed_tq_cuda.cu` + `native_tq.py`):** Fused `__shfl_xor_sync` Walsh-Hadamard + `128`-byte coalesced `uint32_t` loads + exact odd-symmetric ALU select-tree Lloyd-Max LUT (eliminating Turing constant-cache & `SHFL` serialization) + fused bias, compiled via `nvcc` and dispatched via `ctypes` (`< 2 us` overhead, `CUDAGraph`-ready). Verified live on Tesla T4 (`--require-native`, `27/27 PASS`, `fp32 <= 1.0e-6`, `8/8` portable BF16 `sm_75` PASS; [`v11_cuda_native_kernel_parity_t4.json`](../results/v11_cuda_native_kernel_parity_t4.json)): `W3/W6` `M=1` `2.55–3.46×` faster than `v1.0` Triton, beating FP16 cuBLAS up to `1.45×` (`RHT`) / `1.75×` (`Unif`).
+   - **Live End-to-End T4 Model Speedups:** `Qwen3-4B-Base` `role` jumped from `10.84 → 17.09 t/s` (**`+57.7%`, `96.0%` of same-VM FP16 `17.80 t/s`** at `2.50×` smaller VRAM, `131K` decode `4.45 → 5.48 t/s` [`+23%`], `3/3` recall, `0.0` `LivingCache`; [`bench_v11_native_qwen3_4b_role_t4.json`](../results/bench_v11_native_qwen3_4b_role_t4.json)); `Qwen3-8B-Base` `matched` jumped from `9.48 → 12.79 t/s` (`13.60` peak, **`+34.9%`**) with `3/3` 100% GPU-resident `131K` in `12.47 GiB` (`5.05–5.16 t/s` warm decode; [`bench_v11_native_qwen3_8b_matched_t4.json`](../results/bench_v11_native_qwen3_8b_matched_t4.json)).
+   - **Apple Silicon Native Metal MSL (`metal_tq.py` via `torch.mps.compile_shader`) & C++17 CPU (`_native/packed_tq_cpu.cpp`):** `27/27 PASS` on Apple M1 Max (`fp32 <= 1.1e-6`, up to **`1.47×` (`RHT`) / `1.65×` (`Unif`) faster than Apple MPS FP16** and `91%` of FP16 prefill speed; [`v11_metal_kernel_parity_m1max.json`](../results/v11_metal_kernel_parity_m1max.json)); C++17 CPU `20.2×` faster than PyTorch fallback (`4.80` vs `96.76 ms`).
+2. **Ported Audited `v0.8` Cold Archive & Routing to `project-89/llama.cpp-fold` (`fold-kv` @ `be5e02ed4`):**
+   - Added opt-in **3-bit KIVI group-64 bit-packed host retention** (`LLAMA_FOLD_RETAIN_KIVI3=1`, `~4.6×` smaller host cold RAM), **per-block `B=32` 4-bit Clean Pre-RoPE IR Centroid Block Radar** (`LLAMA_FOLD_IR_BLOCK_INDEX=1`, `>40×` smaller index RAM + Stage-2 exact within-block token refinement), and **global collision-free multi-fire RoPE position re-basing** (`LLAMA_FOLD_REBASE_POS=1`), plus fixed empty-bin refold and overlapping-hit deduplication — verified via ASan/UBSan (`-Werror`) and full Linux CMake `ctest -R test-fold` (`2/2 PASS`). *(Optional future polish: vectorize `tq_unpack_tile_kernel` stores for `+10%` bulk prefill speed + live `128K` GGUF A/B timings with the new `llama.cpp-fold` flags.)*
 
 ---
 
-## Goal B — Pure-Geometry Reasoning Amplification *(Saved Next Chapter)*
+## Goal B — Pure-Geometry Reasoning Amplification *(ACTIVE NEXT CHAPTER)*
 
 ### Core Thesis
 A frozen language model's primary bottleneck on hard reasoning is rarely missing knowledge — it is **distractor interference in attention, single-pass failure on multi-hop chains, and premature token commitment without self-verification**. We already validated the core pure-geometry reasoning primitives in `coherence_llm/living/` (jumping 3-hop prose relay from `0–33% → 50–100%` and 18-distractor adversarial negation from `0% → 67–100%`, [`living_scale_v2_auto_anatomy_sinkfree_5models.json`](../results/living_scale_v2_auto_anatomy_sinkfree_5models.json), [`living_deliberation_mirror_v2_5models.json`](../results/living_deliberation_mirror_v2_5models.json)). Goal B fuses those primitives directly into our `v0.8`/`v1.0` long-context engine and advances toward adaptive living plasticity (`dK/dt ≠ 0`).
