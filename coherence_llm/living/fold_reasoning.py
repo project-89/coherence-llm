@@ -45,6 +45,7 @@ from typing import Any, Sequence
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from coherence_llm.living.anatomy_bands import (
     BandDiscoveryReport,
@@ -157,27 +158,30 @@ def compute_coherence_boundaries(
 
 
 @torch.no_grad()
-def snap_block_to_coherence_boundaries(
+def _snap_blocks_batch(
     cache: FoldKVCache,
-    block_idx: int,
+    block_specs: Sequence[tuple[int, int | None]],
     doc_len: int,
     *,
     probe_layers: Sequence[int],
     max_snap: int = 12,
     win: int = 4,
-) -> tuple[int, int]:
-    """Snap a blind fixed-size block ``block_idx`` outward to local pre-RoPE IR phase-shift troughs.
-
-    Unpacks ONLY ``{block_idx - 1, block_idx, block_idx + 1}`` from ``cache`` (read-only, zero mutation),
-    measures local IR key cosine drops inside ``±max_snap`` around the left and right block edges,
-    and snaps each edge outward to the sharpest local semantic phase shift.
-    """
+    snap_z_thresh: float = 1.5,
+    snap_min_drop: float = 0.08,
+) -> list[tuple[int, int]]:
+    """Batch significance-gated, causal-boundary-guided snapping across multiple blocks in ONE unpack pass."""
+    if not block_specs:
+        return []
     S = int(cache.fold_config.sink_tokens)
     B_blk = int(cache.fold_config.block_size)
-    s_raw = S + int(block_idx) * B_blk
-    e_raw = min(int(doc_len), s_raw + B_blk)
-    if s_raw >= e_raw or max_snap <= 0:
-        return max(S, s_raw), max(S, e_raw)
+    L_doc = int(doc_len)
+    results: list[tuple[int, int]] = []
+    if max_snap <= 0:
+        for bi, _ in block_specs:
+            s0 = max(S, S + int(bi) * B_blk)
+            e0 = min(L_doc, s0 + B_blk)
+            results.append((s0, max(s0, e0)))
+        return results
 
     n_b_max = 0
     for li in probe_layers:
@@ -187,81 +191,350 @@ def snap_block_to_coherence_boundaries(
             n_tot_l = layer.num_archived_blocks + ((w_len + B_blk - 1) // B_blk if w_len > 0 else 0)
             n_b_max = max(n_b_max, n_tot_l)
 
-    if n_b_max == 0:
-        return s_raw, e_raw
+    active_items: list[tuple[int, int, int, int, bool, bool, list[int]]] = []
+    needed_blks: set[int] = set()
+    for idx_sp, (bi_raw, peak_doc_pos) in enumerate(block_specs):
+        bi = int(bi_raw)
+        s_raw = S + bi * B_blk
+        e_raw = min(L_doc, s_raw + B_blk)
+        results.append((max(S, s_raw), max(S, e_raw)))
+        if n_b_max == 0 or s_raw >= e_raw:
+            continue
+        has_left = bi > 0
+        has_right = (bi + 1) < n_b_max and e_raw < L_doc
+        if peak_doc_pos is not None:
+            pk = int(peak_doc_pos)
+            prox = max(12, B_blk // 2 + 2)
+            if pk - s_raw > prox:
+                has_left = False
+            if e_raw - pk > prox:
+                has_right = False
+        if not has_left and not has_right:
+            continue
+        blk_list: list[int] = []
+        if has_left:
+            blk_list.append(bi - 1)
+        blk_list.append(bi)
+        if has_right:
+            blk_list.append(bi + 1)
+        needed_blks.update(blk_list)
+        active_items.append((idx_sp, bi, s_raw, e_raw, has_left, has_right, blk_list))
 
-    has_left = block_idx > 0
-    has_right = (block_idx + 1) < n_b_max and e_raw < int(doc_len)
-    blk_list: list[int] = []
-    if has_left:
-        blk_list.append(block_idx - 1)
-    blk_list.append(block_idx)
-    if has_right:
-        blk_list.append(block_idx + 1)
+    if not active_items or not needed_blks:
+        return results
 
-    base_offset = S + blk_list[0] * B_blk
-    cos_profiles: list[np.ndarray] = []
     w = max(2, int(win))
-    # Cap at 6 evenly spaced probe layers for fast O(1) snapping
     snap_layers = list(probe_layers)
     if len(snap_layers) > 6:
         step = max(1, len(snap_layers) // 6)
         snap_layers = snap_layers[::step][:6]
+    mid_idx = len(snap_layers) // 2
 
+    # Unpack ALL unique blocks needed across the entire batch in ONE K-only call per layer!
+    needed_sorted = sorted(needed_blks)
+    layer_maps: list[dict[int, torch.Tensor]] = []
     for li in snap_layers:
         layer = cache.get_layer(int(li))
-        k_span = layer.unpack_span_pre_ir(blk_list, device=torch.device("cpu"))
-        if k_span is None or int(k_span.shape[0]) < 2 * w + 1:
+        dev_l = layer.ir_mask.device
+        layer_maps.append(layer.unpack_blocks_pre_ir_map(needed_sorted, device=dev_l))
+
+    min_drop = max(0.0, float(snap_min_drop))
+    for idx_sp, _bi, s_raw, e_raw, has_left, has_right, blk_list in active_items:
+        base_offset = S + blk_list[0] * B_blk
+        cos_profiles: list[torch.Tensor] = []
+        rep_k_span: torch.Tensor | None = None
+        for idx_l, bmap in enumerate(layer_maps):
+            parts = [bmap[b] for b in blk_list if b in bmap]
+            if not parts:
+                continue
+            k_span = torch.cat(parts, dim=0)
+            T_s = int(k_span.shape[0])
+            if T_s < 2 * w + 1:
+                continue
+            dev_l = k_span.device
+            csum = torch.zeros((T_s + 1, int(k_span.shape[1])), device=dev_l, dtype=torch.float32)
+            torch.cumsum(k_span.float(), dim=0, out=csum[1:])
+            vl = csum[w : T_s - w + 1] - csum[0 : T_s - 2 * w + 1]
+            vr = csum[2 * w : T_s + 1] - csum[w : T_s - w + 1]
+            nl = vl.norm(dim=-1)
+            nr = vr.norm(dim=-1)
+            valid_c = (nl > 1e-9) & (nr > 1e-9)
+            dots = (vl * vr).sum(dim=-1)
+            cos_mid = torch.where(valid_c, dots / (nl * nr).clamp_min(1e-18), torch.ones_like(dots))
+            prof = torch.ones(T_s, device=dev_l, dtype=torch.float32)
+            prof[w : T_s - w + 1] = cos_mid
+            cos_profiles.append(prof.detach().cpu())
+            if idx_l == mid_idx or rep_k_span is None:
+                rep_k_span = k_span.detach()
+
+        if not cos_profiles:
             continue
-        arr = k_span.numpy().astype(np.float64, copy=False)
-        T_s = int(arr.shape[0])
-        csum = np.zeros((T_s + 1, arr.shape[1]), dtype=np.float64)
-        np.cumsum(arr, axis=0, out=csum[1:])
-        prof = np.ones(T_s, dtype=np.float64)
-        for t in range(w, T_s - w + 1):
-            vl = csum[t] - csum[t - w]
-            vr = csum[t + w] - csum[t]
-            nl = float(np.linalg.norm(vl))
-            nr = float(np.linalg.norm(vr))
-            if nl > 1e-9 and nr > 1e-9:
-                prof[t] = float(np.dot(vl, vr) / (nl * nr))
-        cos_profiles.append(prof)
+        min_len = min(int(p.shape[0]) for p in cos_profiles)
+        mean_prof = torch.stack([p[:min_len] for p in cos_profiles], dim=0).mean(dim=0).numpy().astype(np.float64)
+        interior = mean_prof[w : min_len - w + 1]
+        if interior.size < 3:
+            continue
 
-    if not cos_profiles:
-        return s_raw, e_raw
+        prof_med = float(np.median(interior))
+        prof_mad = 1.4826 * float(np.median(np.abs(interior - prof_med)))
+        prof_std = float(np.std(interior))
+        prof_scale = prof_mad if prof_mad > 1e-5 else max(prof_std, 1e-5)
+        trough_ceil = prof_med - float(snap_z_thresh) * prof_scale
+        plateau_floor = prof_med - 0.20 * prof_scale
 
-    min_len = min(len(p) for p in cos_profiles)
-    mean_prof = np.mean([p[:min_len] for p in cos_profiles], axis=0)
+        local_s = s_raw - base_offset
+        local_e = min(min_len, e_raw - base_offset)
+        cut_val_l = float(mean_prof[min(local_s, min_len - 1)]) if has_left else float("-inf")
+        cut_val_r = float(mean_prof[min(local_e, min_len - 1)]) if has_right else float("-inf")
+        need_left = has_left and (cut_val_l >= plateau_floor)
+        need_right = has_right and (cut_val_r >= plateau_floor)
+        if not need_left and not need_right:
+            continue
 
-    local_s = s_raw - base_offset
-    local_e = min(min_len, e_raw - base_offset)
+        # Run strictly-causal compute_coherence_boundaries ONLY when at least one edge sits on a coherent plateau!
+        causal_cuts: set[int] = set()
+        if rep_k_span is not None and int(rep_k_span.shape[0]) >= 2 * w + 1:
+            c_spans = compute_coherence_boundaries(
+                rep_k_span[:min_len],
+                b_min=max(8, B_blk // 2),
+                b_max=B_blk + int(max_snap),
+                win=w,
+                z_thresh=max(0.6, float(snap_z_thresh)),
+            )
+            causal_cuts = {int(e) for _, e in c_spans[:-1] if w <= int(e) <= (min_len - w)}
 
-    s_out = s_raw
-    if has_left:
-        lo_l = max(w, local_s - int(max_snap))
-        hi_l = min(min_len - w, local_s)
-        if lo_l <= hi_l:
-            window_l = mean_prof[lo_l : hi_l + 1]
-            best_rel = int(np.argmin(window_l))
-            if float(window_l[best_rel]) + 1e-4 < float(mean_prof[min(local_s, min_len - 1)]):
-                s_out = max(S, base_offset + lo_l + best_rel)
+        def _pick_significant_trough(lo: int, hi: int, cut_val: float) -> int | None:
+            if lo > hi:
+                return None
+            best_c: int | None = None
+            best_c_val = float("inf")
+            for c in causal_cuts:
+                if lo <= c <= hi:
+                    cv = float(mean_prof[c])
+                    if cv <= trough_ceil and (cut_val - cv) >= min_drop and cv < best_c_val:
+                        best_c = c
+                        best_c_val = cv
+            if best_c is not None:
+                return best_c
+            window = mean_prof[lo : hi + 1]
+            best_rel = int(np.argmin(window))
+            best_val = float(window[best_rel])
+            if best_val <= trough_ceil and (cut_val - best_val) >= min_drop:
+                return lo + best_rel
+            return None
 
-    e_out = e_raw
-    if has_right:
-        lo_r = max(w, local_e)
-        hi_r = min(min_len - w, local_e + int(max_snap))
-        if lo_r <= hi_r:
-            window_r = mean_prof[lo_r : hi_r + 1]
-            best_rel = int(np.argmin(window_r))
-            if float(window_r[best_rel]) + 1e-4 < float(mean_prof[min(local_e, min_len - 1)]):
-                e_out = min(int(doc_len), base_offset + lo_r + best_rel)
+        s_out, e_out = s_raw, e_raw
+        if need_left:
+            lo_l = max(w, local_s - int(max_snap))
+            hi_l = min(min_len - w, local_s - 1)
+            snapped_l = _pick_significant_trough(lo_l, hi_l, cut_val_l)
+            if snapped_l is not None:
+                s_out = max(S, base_offset + snapped_l)
+        if need_right:
+            lo_r = max(w, local_e + 1)
+            hi_r = min(min_len - w, local_e + int(max_snap))
+            snapped_r = _pick_significant_trough(lo_r, hi_r, cut_val_r)
+            if snapped_r is not None:
+                e_out = min(L_doc, base_offset + snapped_r)
+        results[idx_sp] = (s_out, e_out)
 
-    return s_out, e_out
+    return results
+
+
+@torch.no_grad()
+def snap_block_to_coherence_boundaries(
+    cache: FoldKVCache,
+    block_idx: int,
+    doc_len: int,
+    *,
+    probe_layers: Sequence[int],
+    max_snap: int = 12,
+    win: int = 4,
+    snap_z_thresh: float = 1.5,
+    snap_min_drop: float = 0.08,
+    peak_doc_pos: int | None = None,
+) -> tuple[int, int]:
+    """Significance-gated, causal-boundary-guided snapping of fixed block ``block_idx`` to IR phase shifts."""
+    return _snap_blocks_batch(
+        cache,
+        [(int(block_idx), peak_doc_pos)],
+        doc_len,
+        probe_layers=probe_layers,
+        max_snap=max_snap,
+        win=win,
+        snap_z_thresh=snap_z_thresh,
+        snap_min_drop=snap_min_drop,
+    )[0]
 
 
 # ==============================================================================
-# PHASE B1 + B2: BOLTZMANN SINK-FREE PRE-ROPE RADAR ENERGY & PR TELEMETRY
+# PHASE B1 + B2: VECTORIZED GPU/TORCH BOLTZMANN SINK-FREE RADAR ENERGY & PR
 # ==============================================================================
+
+
+@torch.no_grad()
+def _fold_probe_layer_energies_torch(
+    scores_l: torch.Tensor | np.ndarray,
+    *,
+    excluded: set[int] | None = None,
+    head_agg: str = "top2",
+    pad: int = 1,
+    z_thresh: float = 1.5,
+    boltzmann_beta: float = 2.5,
+    block_ids: Sequence[int] | torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Vectorized device-native (CUDA/MPS/CPU) Boltzmann sink-free ``(unicity_e, basin_e)`` kernel.
+
+    Zero Python per-token loops and zero GPU->CPU copies of ``[H, L_p, N_tot]``; matches the FP64
+    exact median/MAD + linear-interpolated ``q75`` definition within float32 roundoff (``<= 1e-5``).
+    Supports arbitrary sparse candidate subsets via ``block_ids`` so ``pad`` uses true document
+    block-ID distance even during Stage-1.5 exact-token refinement.
+    """
+    if isinstance(scores_l, torch.Tensor):
+        t = scores_l.detach().to(dtype=torch.float32)
+    else:
+        t = torch.as_tensor(scores_l, dtype=torch.float32)
+    if t.ndim != 3:
+        raise ValueError(f"Expected scores_l shape [H, L_p, N_tot], got {tuple(t.shape)}")
+    dev = t.device
+    t = torch.nan_to_num(t, nan=0.0, posinf=0.0, neginf=0.0)
+    H, Lp, nb = int(t.shape[0]), int(t.shape[1]), int(t.shape[2])
+    if nb == 0 or Lp == 0 or H == 0:
+        z0 = torch.zeros(nb, device=dev, dtype=torch.float32)
+        return z0, z0.clone()
+
+    if excluded:
+        avail_np = np.ones(nb, dtype=bool)
+        for ex in excluded:
+            if 0 <= ex < nb:
+                avail_np[ex] = False
+        avail_t = torch.from_numpy(avail_np).to(device=dev)
+        n_avail = int(avail_np.sum())
+    else:
+        avail_t = torch.ones(nb, device=dev, dtype=torch.bool)
+        n_avail = nb
+
+    if n_avail == 0:
+        z0 = torch.zeros(nb, device=dev, dtype=torch.float32)
+        return z0, z0.clone()
+    if n_avail == 1:
+        one = avail_t.to(dtype=torch.float32)
+        return one, one.clone()
+
+    # 1. Exact median + MAD robust bath standardization over unexcluded blocks ONLY (zero CPU sync!)
+    sub_av = t[:, :, avail_t] if n_avail < nb else t  # [H, Lp, n_avail]
+    s_sorted = torch.sort(sub_av, dim=-1).values
+    mid = n_avail // 2
+    if (n_avail & 1) == 1:
+        med = s_sorted[..., mid : mid + 1]
+    else:
+        med = 0.5 * (s_sorted[..., mid - 1 : mid] + s_sorted[..., mid : mid + 1])
+
+    abs_sorted = torch.sort((sub_av - med).abs(), dim=-1).values
+    if (n_avail & 1) == 1:
+        mad_raw = abs_sorted[..., mid : mid + 1]
+    else:
+        mad_raw = 0.5 * (abs_sorted[..., mid - 1 : mid] + abs_sorted[..., mid : mid + 1])
+    mad = 1.4826 * mad_raw
+    std_raw = sub_av.std(dim=-1, unbiased=False, keepdim=True)
+    scale = torch.where(mad > 1e-6, mad, std_raw.clamp_min(1e-6))
+    z_av = ((sub_av - med) / scale).clamp(-20.0, 20.0)
+
+    # 2. Boltzmann Gibbs probabilities p = softmax(beta * z_av)
+    beta = max(0.25, float(boltzmann_beta))
+    logits = beta * z_av
+    logits = logits - logits.amax(dim=-1, keepdim=True)
+    p_av = torch.exp(logits)
+    p_av = p_av / p_av.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+
+    if n_avail < nb:
+        p_full = torch.zeros((H, Lp, nb), device=dev, dtype=torch.float32)
+        p_full[:, :, avail_t] = p_av
+    else:
+        p_full = p_av
+
+    # 3. Exact linear-interpolated temporal q75 sink subtraction across probe tokens u (CUDA/MPS/CPU identical!)
+    if Lp >= 4:
+        pos75 = 0.75 * float(Lp - 1)
+        lo_q = int(math.floor(pos75))
+        hi_q = int(math.ceil(pos75))
+        frac_q = pos75 - float(lo_q)
+        sp_s = torch.sort(p_full, dim=1).values
+        bg_p = sp_s[:, lo_q : lo_q + 1, :] * (1.0 - frac_q) + sp_s[:, hi_q : hi_q + 1, :] * frac_q
+        sz_s = torch.sort(z_av, dim=1).values
+        bg_z = (sz_s[:, lo_q : lo_q + 1, :] * (1.0 - frac_q) + sz_s[:, hi_q : hi_q + 1, :] * frac_q).clamp_min(0.0)
+        dp = (p_full - bg_p).clamp_min(0.0)
+        dz_av = (z_av - bg_z).clamp_min(0.0)
+    else:
+        dp = p_full.clamp_min(0.0)
+        dz_av = z_av.clamp_min(0.0)
+
+    # 4. Sparse head aggregation over dim=0
+    if head_agg == "max":
+        ev_p = dp.amax(dim=0)
+        ev_z_av = dz_av.amax(dim=0)
+    elif head_agg == "top2":
+        k_h = min(2, H)
+        ev_p = torch.topk(dp, k=k_h, dim=0).values.mean(dim=0)
+        ev_z_av = torch.topk(dz_av, k=k_h, dim=0).values.mean(dim=0)
+    elif head_agg == "mean":
+        ev_p = dp.mean(dim=0)
+        ev_z_av = dz_av.mean(dim=0)
+    else:
+        raise ValueError(f"Unsupported head_agg={head_agg!r}")
+
+    if n_avail < nb:
+        ev_p = ev_p.masked_fill(~avail_t.unsqueeze(0), 0.0)
+        ev_z = torch.zeros((Lp, nb), device=dev, dtype=torch.float32)
+        ev_z[:, avail_t] = ev_z_av
+    else:
+        ev_z = ev_z_av
+
+    # 5. Fully vectorized Signal 1 (unicity_e) & Signal 2 (basin_e) over ALL probe tokens u in parallel!
+    zt = max(0.25, float(z_thresh))
+    zt2 = zt * zt
+    pr_cap = max(2.0, 0.25 * float(n_avail))
+
+    top1_p, p_star = ev_p.max(dim=-1)  # [Lp], [Lp]
+    top1_z = ev_z.amax(dim=-1)         # [Lp]
+    if block_ids is not None:
+        pos_all = torch.as_tensor(block_ids, dtype=torch.long, device=dev)
+        if int(pos_all.numel()) != nb:
+            raise ValueError(f"Expected block_ids length {nb}, got {int(pos_all.numel())}")
+        star_pos = pos_all[p_star]
+    else:
+        pos_all = torch.arange(nb, device=dev, dtype=torch.long)
+        star_pos = p_star
+
+    if pad <= 0:
+        idx_all = torch.arange(nb, device=dev, dtype=torch.long)
+        non_adj = avail_t.unsqueeze(0) & (idx_all.unsqueeze(0) != p_star.unsqueeze(1))
+    else:
+        non_adj = avail_t.unsqueeze(0) & ((pos_all.unsqueeze(0) - star_pos.unsqueeze(1)).abs() > int(pad))
+
+    has_non_adj = non_adj.any(dim=-1)
+    masked_vp = ev_p.masked_fill(~non_adj, float("-inf"))
+    second = torch.where(has_non_adj, masked_vp.amax(dim=-1), torch.zeros_like(top1_p))
+    sh = ((top1_p - second) / (top1_p + 1e-12)).clamp(0.0, 1.0)
+    g = sh.pow(4)
+    act = (top1_z * top1_z) / (top1_z * top1_z + zt2)
+    valid_u = (top1_p > 1e-12) & (top1_z > 1e-9) & (g > 1e-12)
+    w_u = torch.where(valid_u, act * g, torch.zeros_like(g))
+    unicity_e = (w_u.unsqueeze(1) * ev_p).sum(dim=0)
+
+    ex = (ev_z - zt).clamp_min(0.0)
+    s1 = ex.sum(dim=-1)
+    ex2 = ex * ex
+    s1_2 = ex2.sum(dim=-1)
+    s2_2 = (ex2 * ex2).sum(dim=-1).clamp_min(1e-12)
+    pr_u = (s1_2 * s1_2) / s2_2
+    conc = torch.where(
+        (s1 > 1e-9) & (pr_u < pr_cap),
+        (1.0 - pr_u / pr_cap).clamp_min(0.0),
+        torch.zeros_like(pr_u),
+    )
+    basin_e = (conc.unsqueeze(1) * ex2).sum(dim=0)
+    return unicity_e, basin_e
 
 
 def fold_probe_layer_energies(
@@ -272,135 +545,26 @@ def fold_probe_layer_energies(
     pad: int = 1,
     z_thresh: float = 1.5,
     boltzmann_beta: float = 2.5,
+    block_ids: Sequence[int] | torch.Tensor | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute dimensionless Boltzmann sink-free ``(unicity_energy, basin_energy)`` for ONE layer ``[H, L_p, N_tot]``.
 
-    1. Bath-standardizes each ``(h, u)`` row over unexcluded blocks to dimensionless z-scores (exact
-       scale/shift invariance across head norms and document lengths).
-    2. Transforms z-scores into Boltzmann Gibbs probabilities ``p = softmax(beta * z)`` over unexcluded
-       blocks (restoring exponential peak separation between true matches and Gaussian bath noise).
-    3. Applies temporal-``q75`` sink subtraction across probe tokens ``u`` + sparse head aggregation
-       (``top2`` / ``max`` / ``mean``) canceling persistent magnet/hub blocks.
-    4. Emits BOTH:
-       - ``unicity_energy``: ``pad``-aware ``sharpness^4`` weighted energy (razor-sharp 1-to-1 lock,
-         immune to seam-split self-cancellation when ``pad=1``).
-       - ``basin_energy``: concentration-weighted multi-basin probability excess capturing ``m = 1..0.25*N``
-         competing records cleanly in adversarial negation / multi-value regimes.
+    Runs fully vectorized on ``scores_l.device`` (CUDA/MPS/CPU) with zero per-token Python loops and
+    returns 1D FP64 NumPy vectors ``(unicity_e, basin_e)`` of length ``N_tot``.
     """
-    if isinstance(scores_l, torch.Tensor):
-        arr = scores_l.detach().float().cpu().numpy()
-    else:
-        arr = np.asarray(scores_l, dtype=np.float32)
-    if arr.ndim != 3:
-        raise ValueError(f"Expected scores_l shape [H, L_p, N_tot], got {arr.shape}")
-    arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
-    H, Lp, nb = arr.shape
-    excluded = excluded or set()
-    if nb == 0 or Lp == 0 or H == 0:
-        z0 = np.zeros(nb, dtype=np.float64)
-        return z0, z0.copy()
-
-    avail = np.ones(nb, dtype=bool)
-    for ex in excluded:
-        if 0 <= ex < nb:
-            avail[ex] = False
-    n_avail = int(avail.sum())
-    if n_avail == 0:
-        z0 = np.zeros(nb, dtype=np.float64)
-        return z0, z0.copy()
-    if n_avail == 1:
-        one = np.where(avail, 1.0, 0.0).astype(np.float64)
-        return one, one.copy()
-
-    # 1. Robust dimensionless per-(h, u) bath z-score (median + MAD) over unexcluded blocks ONLY.
-    #    Using median/MAD (with std fallback for degenerate discrete ties) prevents m = 8..16 true
-    #    competing records from inflating the bath scale and masking themselves!
-    sub_av = arr[:, :, avail].astype(np.float64, copy=False)  # [H, Lp, n_avail]
-    med = np.median(sub_av, axis=-1, keepdims=True)
-    mad = 1.4826 * np.median(np.abs(sub_av - med), axis=-1, keepdims=True)
-    std_raw = sub_av.std(axis=-1, keepdims=True)
-    scale = np.where(mad > 1e-6, mad, np.maximum(std_raw, 1e-6))
-    z_av = np.clip((sub_av - med) / scale, -20.0, 20.0)
-
-    # 2. Signal 1 (unicity_e): Boltzmann Gibbs probabilities p = softmax(beta * z_std) for razor-sharp 1-to-1 lock
-    #    Signal 2 (basin_e): Robust bath-standardized Boltzmann + MAD z-excess (noise-immune AND zero 1/m loss!)
-    beta = max(0.25, float(boltzmann_beta))
-    logits = beta * z_av
-    logits = logits - logits.max(axis=-1, keepdims=True)
-    p_av = np.exp(logits)
-    p_av = p_av / np.maximum(p_av.sum(axis=-1, keepdims=True), 1e-12)
-    p_full = np.zeros((H, Lp, nb), dtype=np.float64)
-    p_full[:, :, avail] = p_av
-
-    if Lp >= 4:
-        bg_p = np.percentile(p_full, 75.0, axis=1, keepdims=True)
-        bg_z = np.maximum(0.0, np.percentile(z_av, 75.0, axis=1, keepdims=True))
-    else:
-        bg_p = np.zeros((H, 1, nb), dtype=np.float64)
-        bg_z = np.zeros((H, 1, n_avail), dtype=np.float64)
-    dp = np.maximum(0.0, p_full - bg_p)
-    dz_av = np.maximum(0.0, z_av - bg_z)
-
-    if head_agg == "max":
-        ev_p = dp.max(axis=0)
-        ev_z_av = dz_av.max(axis=0)
-    elif head_agg == "top2":
-        k = min(2, H)
-        ev_p = np.partition(dp, H - k, axis=0)[H - k :].mean(axis=0)
-        ev_z_av = np.partition(dz_av, H - k, axis=0)[H - k :].mean(axis=0)
-    elif head_agg == "mean":
-        ev_p = dp.mean(axis=0)
-        ev_z_av = dz_av.mean(axis=0)
-    else:
-        raise ValueError(f"Unsupported head_agg={head_agg!r}")
-
-    ev_p[:, ~avail] = 0.0
-    ev_z = np.zeros((Lp, nb), dtype=np.float64)
-    ev_z[:, avail] = ev_z_av
-
-    unicity_e = np.zeros(nb, dtype=np.float64)
-    basin_e = np.zeros(nb, dtype=np.float64)
-    pr_cap = max(2.0, 0.25 * float(n_avail))
-    idx_all = np.arange(nb)
-
-    zt = max(0.25, float(z_thresh))
-    zt2 = zt * zt
-
-    for u in range(Lp):
-        # Signal 1: pad-aware sharpness^4 unicity energy on Boltzmann Gibbs probabilities
-        vp = ev_p[u]
-        vz = ev_z[u]
-        top1_p = float(vp.max())
-        top1_z = float(vz.max())
-        if top1_p > 1e-12 and top1_z > 1e-9:
-            act = (top1_z * top1_z) / (top1_z * top1_z + zt2)
-            p_star = int(np.argmax(vp))
-            if pad <= 0:
-                tmp = vp.copy()
-                tmp[p_star] = -1.0
-                second = float(tmp[avail].max()) if n_avail > 1 else 0.0
-            else:
-                non_adj = avail & (np.abs(idx_all - p_star) > pad)
-                second = float(vp[non_adj].max()) if non_adj.any() else 0.0
-            sh = max(0.0, min(1.0, (top1_p - second) / (top1_p + 1e-12)))
-            g = sh**4
-            if g > 1e-12:
-                unicity_e += (act * g) * vp
-
-        # Signal 2: Robust MAD tail-excess energy (exact m-way symmetry without 1/m dilution; rejects flat noise!)
-        ex = np.maximum(0.0, vz - zt)
-        s1 = float(ex.sum())
-        if s1 > 1e-9:
-            # Square excess gently so genuine +5..+15 sigma records dominate +2 sigma random bath tails!
-            ex2 = ex * ex
-            s1_2 = float(ex2.sum())
-            s2_2 = float(np.dot(ex2, ex2))
-            pr_u = (s1_2 * s1_2) / max(s2_2, 1e-12)
-            if pr_u < pr_cap:
-                conc = max(0.0, 1.0 - pr_u / pr_cap)
-                basin_e += conc * ex2
-
-    return unicity_e, basin_e
+    ue, be = _fold_probe_layer_energies_torch(
+        scores_l,
+        excluded=excluded,
+        head_agg=head_agg,
+        pad=pad,
+        z_thresh=z_thresh,
+        boltzmann_beta=boltzmann_beta,
+        block_ids=block_ids,
+    )
+    return (
+        ue.detach().cpu().numpy().astype(np.float64, copy=False),
+        be.detach().cpu().numpy().astype(np.float64, copy=False),
+    )
 
 
 def compute_energy_uncertainty(
@@ -669,9 +833,13 @@ class FoldReasoningConfig:
     boltzmann_beta: float = 2.5
     center_bath: str = "unit_centered"
     include_window_blocks: bool = True
-    # Two-stage radar -> O(1) exact-token Q2 induction lock + attention-focused bridge probing
+    # Two-stage radar -> Stage-1.5 exact cold-token Pre-RoPE refinement -> Stage-2 O(1) Q2 lock
     use_fold_context_probe: bool = True
     stage1_top_m: int = 20
+    use_stage15_token_refine: bool = True
+    stage15_coarse_k: int = 48
+    stage15_max_coarse: int = 96
+    stage15_blend_weight: float = 0.65
     use_stage2_q2_lock: bool = True
     focus_probe_left: int = 6
     focus_probe_right: int = 16
@@ -684,9 +852,11 @@ class FoldReasoningConfig:
     delib_multi_keep: int = 3
     delib_bracket_size: int = 4
     delib_tau_fast: float = 0.45
-    # Phase B3: Boundary snapping & clean-desk seam halo
+    # Phase B3: Significance-gated causal coherence-boundary snapping & clean-desk seam halo
     use_coherence_snap: bool = True
     max_snap: int = 12
+    snap_z_thresh: float = 1.5
+    snap_min_drop: float = 0.08
     probe_seam: int = 6
     seam_halo: int = 10
     always_keep_window_tail: int = 0
@@ -814,6 +984,38 @@ class FoldReasoningEngine:
             if cache.get_layer(li).is_global and (not cache.get_layer(li).is_dense_override)
         )
 
+    def _prefetch_snapped_spans(
+        self,
+        cache: FoldKVCache,
+        block_specs: Sequence[tuple[int, int | None]],
+        doc_len: int,
+        *,
+        probe_layers: Sequence[int],
+        snap_cache: dict[tuple[int, int | None], tuple[int, int]] | None,
+    ) -> None:
+        if snap_cache is None or (not self.config.use_coherence_snap) or self.config.max_snap <= 0:
+            return
+        missing: list[tuple[int, int | None]] = []
+        seen_m: set[tuple[int, int | None]] = set()
+        for bi, pk in block_specs:
+            key = (int(bi), None if pk is None else int(pk))
+            if key not in snap_cache and key not in seen_m:
+                seen_m.add(key)
+                missing.append(key)
+        if not missing:
+            return
+        snapped = _snap_blocks_batch(
+            cache,
+            missing,
+            doc_len,
+            probe_layers=probe_layers,
+            max_snap=self.config.max_snap,
+            snap_z_thresh=self.config.snap_z_thresh,
+            snap_min_drop=self.config.snap_min_drop,
+        )
+        for key, span in zip(missing, snapped):
+            snap_cache[key] = span
+
     def _block_token_span(
         self,
         cache: FoldKVCache,
@@ -822,19 +1024,30 @@ class FoldReasoningEngine:
         *,
         probe_layers: Sequence[int],
         for_probe: bool,
+        peak_doc_pos: int | None = None,
+        snap_cache: dict[tuple[int, int | None], tuple[int, int]] | None = None,
     ) -> tuple[int, int]:
         S = int(cache.fold_config.sink_tokens)
         B_blk = int(cache.fold_config.block_size)
         s0 = max(S, S + int(block_idx) * B_blk)
         e0 = min(int(doc_len), s0 + B_blk)
         if self.config.use_coherence_snap and self.config.max_snap > 0:
-            s_sn, e_sn = snap_block_to_coherence_boundaries(
-                cache,
-                block_idx,
-                doc_len,
-                probe_layers=probe_layers,
-                max_snap=self.config.max_snap,
-            )
+            key = (int(block_idx), None if peak_doc_pos is None else int(peak_doc_pos))
+            if snap_cache is not None and key in snap_cache:
+                s_sn, e_sn = snap_cache[key]
+            else:
+                s_sn, e_sn = snap_block_to_coherence_boundaries(
+                    cache,
+                    block_idx,
+                    doc_len,
+                    probe_layers=probe_layers,
+                    max_snap=self.config.max_snap,
+                    snap_z_thresh=self.config.snap_z_thresh,
+                    snap_min_drop=self.config.snap_min_drop,
+                    peak_doc_pos=peak_doc_pos,
+                )
+                if snap_cache is not None:
+                    snap_cache[key] = (s_sn, e_sn)
             if for_probe and self.config.probe_seam > 0:
                 s_sn = min(s_sn, max(S, s0 - self.config.probe_seam))
                 e_sn = max(e_sn, min(int(doc_len), e0 + self.config.probe_seam))
@@ -853,9 +1066,12 @@ class FoldReasoningEngine:
         probe_layers: Sequence[int],
         excluded: set[int] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, int]:
-        """Run ONE read-only ``Q·K + K·K`` Pre-RoPE IR Boltzmann radar probe against ``cache``.
+        """Run ONE read-only ``Q·K + K·K`` Pre-RoPE IR Boltzmann radar probe (+ Stage-1.5 cold-token refinement).
 
-        Zero mutation to ``cache``. Returns ``(combined_unicity, combined_basin, n_tot)``.
+        Accumulates all layer energies directly on device (zero per-layer CPU copies), then optionally
+        runs Stage-1.5 exact single-token Pre-RoPE IR scoring over the top-``M_coarse`` candidate pool
+        reusing the exact same ``(q_pre, k_pre)`` pass. Strictly zero mutation to ``cache``.
+        Returns ``(combined_unicity, combined_basin, n_tot)``.
         """
         dev = self.device
         use_ctx = bool(self.config.use_fold_context_probe)
@@ -879,12 +1095,12 @@ class FoldReasoningEngine:
                     cache=None,
                 )
 
-        uq_tot: np.ndarray | None = None
-        bq_tot: np.ndarray | None = None
-        uk_tot: np.ndarray | None = None
-        bk_tot: np.ndarray | None = None
+        uq_tot_t: torch.Tensor | None = None
+        bq_tot_t: torch.Tensor | None = None
+        uk_tot_t: torch.Tensor | None = None
+        bk_tot_t: torch.Tensor | None = None
+        active_layers: list[int] = []
         n_tot = 0
-        n_used = 0
         for li in probe_layers:
             if li not in q_map or li not in k_map:
                 continue
@@ -907,7 +1123,7 @@ class FoldReasoningEngine:
             n_l = int(sc_q.shape[-1])
             if n_l == 0 or int(sc_k.shape[-1]) != n_l:
                 continue
-            uq, bq = fold_probe_layer_energies(
+            uq_t, bq_t = _fold_probe_layer_energies_torch(
                 sc_q[0],
                 excluded=excluded,
                 head_agg=self.config.head_agg,
@@ -915,7 +1131,7 @@ class FoldReasoningEngine:
                 z_thresh=self.config.z_thresh,
                 boltzmann_beta=self.config.boltzmann_beta,
             )
-            uk, bk = fold_probe_layer_energies(
+            uk_t, bk_t = _fold_probe_layer_energies_torch(
                 sc_k[0],
                 excluded=excluded,
                 head_agg="max",
@@ -923,31 +1139,139 @@ class FoldReasoningEngine:
                 z_thresh=self.config.z_thresh,
                 boltzmann_beta=self.config.boltzmann_beta,
             )
-            if uq_tot is None or bq_tot is None or uk_tot is None or bk_tot is None:
-                uq_tot = np.zeros(n_l, dtype=np.float64)
-                bq_tot = np.zeros(n_l, dtype=np.float64)
-                uk_tot = np.zeros(n_l, dtype=np.float64)
-                bk_tot = np.zeros(n_l, dtype=np.float64)
+            if uq_tot_t is None or bq_tot_t is None or uk_tot_t is None or bk_tot_t is None:
+                uq_tot_t = torch.zeros(n_l, device=uq_t.device, dtype=torch.float32)
+                bq_tot_t = torch.zeros(n_l, device=uq_t.device, dtype=torch.float32)
+                uk_tot_t = torch.zeros(n_l, device=uq_t.device, dtype=torch.float32)
+                bk_tot_t = torch.zeros(n_l, device=uq_t.device, dtype=torch.float32)
                 n_tot = n_l
-            if len(uq) == n_tot:
-                uq_tot += uq
-                bq_tot += bq
-                uk_tot += uk
-                bk_tot += bk
-                n_used += 1
+            if int(uq_t.numel()) == n_tot:
+                uq_tot_t = uq_tot_t + uq_t
+                bq_tot_t = bq_tot_t + bq_t
+                uk_tot_t = uk_tot_t + uk_t
+                bk_tot_t = bk_tot_t + bk_t
+                active_layers.append(int(li))
 
-        if uq_tot is None or bq_tot is None or uk_tot is None or bk_tot is None or n_used == 0:
+        if uq_tot_t is None or bq_tot_t is None or uk_tot_t is None or bk_tot_t is None or not active_layers:
             empty = np.zeros(0, dtype=np.float64)
             return empty, empty, 0
+
+        uq_tot = uq_tot_t.detach().cpu().numpy().astype(np.float64, copy=False)
+        bq_tot = bq_tot_t.detach().cpu().numpy().astype(np.float64, copy=False)
+        uk_tot = uk_tot_t.detach().cpu().numpy().astype(np.float64, copy=False)
+        bk_tot = bk_tot_t.detach().cpu().numpy().astype(np.float64, copy=False)
 
         # Dimensionless fusion of Q·K (asymmetric query attention) and K·K (symmetric entity resonance)
         comb_u = _norm_pos(uk_tot) + _norm_pos(uq_tot) + 0.5 * _norm_pos(bk_tot) + 0.25 * _norm_pos(bq_tot)
         comb_b = _norm_pos(bk_tot) + 0.5 * _norm_pos(bq_tot)
-        if excluded:
-            for ex in excluded:
+        ex_set = excluded or set()
+        if ex_set:
+            for ex in ex_set:
                 if 0 <= ex < n_tot:
                     comb_u[ex] = 0.0
                     comb_b[ex] = 0.0
+
+        # Stage 1.5: O(1) exact single-token Pre-RoPE IR refinement over scale-aware top-M_coarse blocks!
+        # Reuses the exact same (q_map, k_map) forward pass with K-only cold unpack (eliminates 8-tok dilution).
+        n_avail = n_tot - sum(1 for ex in ex_set if 0 <= ex < n_tot)
+        if (
+            self.config.use_stage15_token_refine
+            and n_tot > int(self.config.stage1_top_m)
+            and n_avail >= 4
+            and float(self.config.stage15_blend_weight) > 0.0
+        ):
+            scale_f = math.sqrt(max(1.0, float(n_tot) / 512.0))
+            m_coarse = min(
+                n_avail,
+                max(
+                    int(self.config.stage1_top_m),
+                    min(int(self.config.stage15_max_coarse), int(round(float(self.config.stage15_coarse_k) * scale_f))),
+                ),
+            )
+            ord_u = np.argsort(-comb_u, kind="mergesort").tolist()
+            ord_b = np.argsort(-comb_b, kind="mergesort").tolist()
+            cand_ids: list[int] = []
+            cand_seen: set[int] = set()
+            half_c = max(1, (m_coarse + 1) // 2)
+            for bi in ord_u[:half_c] + ord_b[:m_coarse] + ord_u[:m_coarse]:
+                bi_i = int(bi)
+                if bi_i not in ex_set and bi_i not in cand_seen:
+                    cand_seen.add(bi_i)
+                    cand_ids.append(bi_i)
+                if len(cand_ids) >= m_coarse:
+                    break
+
+            m_act = len(cand_ids)
+            if m_act >= 2:
+                cand_t = torch.tensor(cand_ids, dtype=torch.long, device=dev)
+                uq15_t = torch.zeros(m_act, device=dev, dtype=torch.float32)
+                bq15_t = torch.zeros(m_act, device=dev, dtype=torch.float32)
+                uk15_t = torch.zeros(m_act, device=dev, dtype=torch.float32)
+                bk15_t = torch.zeros(m_act, device=dev, dtype=torch.float32)
+                n_ref_used = 0
+                for li in active_layers:
+                    q_pre_l, sc_l = q_map[li]
+                    k_pre_l = k_map[li]
+                    layer = cache.get_layer(li)
+                    sc_qr, sc_kr = layer.score_cold_blocks_tokens(
+                        q_pre_l,
+                        k_pre_l,
+                        cand_ids,
+                        scaling=sc_l,
+                        center_bath=self.config.center_bath,
+                    )
+                    if int(sc_qr.shape[-1]) != m_act or int(sc_kr.shape[-1]) != m_act:
+                        continue
+                    uq_r, bq_r = _fold_probe_layer_energies_torch(
+                        sc_qr[0],
+                        head_agg=self.config.head_agg,
+                        pad=self.config.sharpness_pad,
+                        z_thresh=self.config.z_thresh,
+                        boltzmann_beta=self.config.boltzmann_beta,
+                        block_ids=cand_t,
+                    )
+                    uk_r, bk_r = _fold_probe_layer_energies_torch(
+                        sc_kr[0],
+                        head_agg="max",
+                        pad=self.config.sharpness_pad,
+                        z_thresh=self.config.z_thresh,
+                        boltzmann_beta=self.config.boltzmann_beta,
+                        block_ids=cand_t,
+                    )
+                    uq15_t = uq15_t + uq_r.to(device=dev)
+                    bq15_t = bq15_t + bq_r.to(device=dev)
+                    uk15_t = uk15_t + uk_r.to(device=dev)
+                    bk15_t = bk15_t + bk_r.to(device=dev)
+                    n_ref_used += 1
+
+                if n_ref_used > 0:
+                    uq15 = uq15_t.detach().cpu().numpy().astype(np.float64, copy=False)
+                    bq15 = bq15_t.detach().cpu().numpy().astype(np.float64, copy=False)
+                    uk15 = uk15_t.detach().cpu().numpy().astype(np.float64, copy=False)
+                    bk15 = bk15_t.detach().cpu().numpy().astype(np.float64, copy=False)
+                    u15_c = _norm_pos(uk15) + _norm_pos(uq15) + 0.5 * _norm_pos(bk15) + 0.25 * _norm_pos(bq15)
+                    b15_c = _norm_pos(bk15) + 0.5 * _norm_pos(bq15)
+                    w15 = float(np.clip(self.config.stage15_blend_weight, 0.0, 1.0))
+                    cand_arr = np.asarray(cand_ids, dtype=np.int64)
+
+                    u_max = float(comb_u.max())
+                    if u_max > 1e-12 and float(u15_c.max()) > 1e-12:
+                        u_bl = (1.0 - w15) * (comb_u / u_max)
+                        u_bl[cand_arr] += w15 * _norm_pos(u15_c)
+                        comb_u = u_bl * u_max
+
+                    b_max = float(comb_b.max())
+                    if b_max > 1e-12 and float(b15_c.max()) > 1e-12:
+                        b_bl = (1.0 - w15) * (comb_b / b_max)
+                        b_bl[cand_arr] += w15 * _norm_pos(b15_c)
+                        comb_b = b_bl * b_max
+
+                    if ex_set:
+                        for ex in ex_set:
+                            if 0 <= ex < n_tot:
+                                comb_u[ex] = 0.0
+                                comb_b[ex] = 0.0
+
         return comb_u, comb_b, n_tot
 
     @torch.no_grad()
@@ -961,6 +1285,7 @@ class FoldReasoningEngine:
         probe_ids: list[int],
         *,
         probe_layers: Sequence[int],
+        snap_cache: dict[tuple[int, int | None], tuple[int, int]] | None = None,
     ) -> tuple[list[int], np.ndarray, float, float, float, dict[int, int]]:
         """Stage-2 ``O(1)`` exact-token ``Q2`` induction lock on ``<= M`` candidate blocks (zero cache mutation).
 
@@ -978,12 +1303,17 @@ class FoldReasoningEngine:
         L_doc = len(doc_list)
         S_cfg = len(sink_ids)
         halo = max(0, int(self.config.seam_halo))
+        self._prefetch_snapped_spans(
+            cache, [(bi, None) for bi in cands], L_doc, probe_layers=probe_layers, snap_cache=snap_cache
+        )
         sub_ids: list[int] = list(sink_ids)
         sub_spans: list[tuple[int, int]] = []
         doc_offsets: list[int] = []
         valid_cands: list[int] = []
         for bi in cands:
-            s_b, e_b = self._block_token_span(cache, bi, L_doc, probe_layers=probe_layers, for_probe=False)
+            s_b, e_b = self._block_token_span(
+                cache, bi, L_doc, probe_layers=probe_layers, for_probe=False, snap_cache=snap_cache
+            )
             lo = max(S_cfg, s_b - halo)
             hi = min(L_doc, e_b + halo)
             if hi <= lo:
@@ -1139,6 +1469,7 @@ class FoldReasoningEngine:
         covered_intervals: list[tuple[int, int]] = []
         delib_rejected: set[int] = set()
         telemetry: list[WaveStepTelemetry] = []
+        snap_cache: dict[tuple[int, int | None], tuple[int, int]] = {}
         delib_triggered = False
         delib_passes = 0
         delib_margin = 1.0
@@ -1154,11 +1485,21 @@ class FoldReasoningEngine:
             except Exception:
                 sep_ids = []
 
+        peak_pos_by_blk: dict[int, int] = {}
+
         def _record_selected(bi: int) -> None:
             if bi not in visited:
                 selected.append(bi)
                 visited.add(bi)
-                s_b, e_b = self._block_token_span(cache, bi, L_doc, probe_layers=probe_layers, for_probe=False)
+                s_b, e_b = self._block_token_span(
+                    cache,
+                    bi,
+                    L_doc,
+                    probe_layers=probe_layers,
+                    for_probe=False,
+                    peak_doc_pos=peak_pos_by_blk.get(bi),
+                    snap_cache=snap_cache,
+                )
                 halo = max(0, int(self.config.seam_halo))
                 covered_intervals.append((max(S_cfg, s_b - halo), min(L_doc, e_b + halo)))
 
@@ -1194,11 +1535,18 @@ class FoldReasoningEngine:
             if len(s1_cands_ordered) >= top_m:
                 break
 
-        peak_pos_by_blk: dict[int, int] = {}
         if use_s2 and len(s1_cands_ordered) >= 2:
-            cands_w1, e2_w1, pr1, m_coh1, raw_peak1, peak_pos_by_blk = self._stage2_q2_minidesk(
-                cache, doc_list, sink_ids, sep_ids, s1_cands_ordered, q_list, probe_layers=probe_layers
+            cands_w1, e2_w1, pr1, m_coh1, raw_peak1, pk_w1 = self._stage2_q2_minidesk(
+                cache,
+                doc_list,
+                sink_ids,
+                sep_ids,
+                s1_cands_ordered,
+                q_list,
+                probe_layers=probe_layers,
+                snap_cache=snap_cache,
             )
+            peak_pos_by_blk.update(pk_w1)
             peak1 = float(e2_w1.max()) if len(e2_w1) else 0.0
             ord_w1 = [cands_w1[i] for i in np.argsort(-e2_w1, kind="mergesort").tolist()]
         else:
@@ -1234,11 +1582,16 @@ class FoldReasoningEngine:
                     break
             raw_cands = sorted(delib_seed)
             halo_d = max(0, int(self.config.seam_halo))
+            self._prefetch_snapped_spans(
+                cache, [(bi, None) for bi in raw_cands], L_doc, probe_layers=probe_layers, snap_cache=snap_cache
+            )
             sub_ids: list[int] = list(sink_ids)
             sub_spans: list[tuple[int, int]] = []
             valid_cands: list[int] = []
             for bi in raw_cands:
-                s_b, e_b = self._block_token_span(cache, bi, L_doc, probe_layers=probe_layers, for_probe=False)
+                s_b, e_b = self._block_token_span(
+                    cache, bi, L_doc, probe_layers=probe_layers, for_probe=False, snap_cache=snap_cache
+                )
                 lo = max(S_cfg, s_b - halo_d)
                 hi = min(L_doc, e_b + halo_d)
                 if hi <= lo:
@@ -1338,7 +1691,13 @@ class FoldReasoningEngine:
                         e_p = min(L_doc, pk_p + int(self.config.focus_probe_right))
                     else:
                         s_p, e_p = self._block_token_span(
-                            cache, src, L_doc, probe_layers=probe_layers, for_probe=True
+                            cache,
+                            src,
+                            L_doc,
+                            probe_layers=probe_layers,
+                            for_probe=True,
+                            peak_doc_pos=peak_pos_by_blk.get(src),
+                            snap_cache=snap_cache,
                         )
                     if e_p <= s_p:
                         continue
@@ -1374,7 +1733,14 @@ class FoldReasoningEngine:
                     cands_h_in = ord_uh[:top_m_h]
                     if use_s2 and len(cands_h_in) >= 2:
                         cands_h, e2_h, pr_h, m_h, raw_peak_h, pk_h_map = self._stage2_q2_minidesk(
-                            cache, doc_list, sink_ids, sep_ids, cands_h_in, probe_toks, probe_layers=probe_layers
+                            cache,
+                            doc_list,
+                            sink_ids,
+                            sep_ids,
+                            cands_h_in,
+                            probe_toks,
+                            probe_layers=probe_layers,
+                            snap_cache=snap_cache,
                         )
                         peak_pos_by_blk.update(pk_h_map)
                         peak_h = float(e2_h.max()) if len(e2_h) else 0.0
@@ -1444,9 +1810,23 @@ class FoldReasoningEngine:
         # --- CLEAN-DESK ASSEMBLY & EXACT GENERATION (Chronological, Seam-Halo Protected) ---
         raw_intervals: list[tuple[int, int]] = []
         halo = max(0, int(self.config.seam_halo))
-        for bi in sorted(set(selected)):
+        sel_sorted = sorted(set(selected))
+        self._prefetch_snapped_spans(
+            cache,
+            [(bi, peak_pos_by_blk.get(bi)) for bi in sel_sorted],
+            L_doc,
+            probe_layers=probe_layers,
+            snap_cache=snap_cache,
+        )
+        for bi in sel_sorted:
             s_b, e_b = self._block_token_span(
-                cache, bi, L_doc, probe_layers=probe_layers, for_probe=False
+                cache,
+                bi,
+                L_doc,
+                probe_layers=probe_layers,
+                for_probe=False,
+                peak_doc_pos=peak_pos_by_blk.get(bi),
+                snap_cache=snap_cache,
             )
             lo = max(S_cfg, s_b - halo)
             hi = min(L_doc, e_b + halo)

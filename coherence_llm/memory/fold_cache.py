@@ -1440,55 +1440,202 @@ class FoldKVLayer(CacheLayerMixin):
         return sc_blk, n_b, n_win
 
     @torch.no_grad()
-    def unpack_span_pre_ir(
+    def score_cold_blocks_tokens(
+        self,
+        q_pre: torch.Tensor,
+        k_pre: torch.Tensor,
+        cand_blocks: Sequence[int],
+        *,
+        scaling: float = 1.0,
+        center_bath: str = "unit_centered",
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Stage-1.5 ``O(1)`` exact single-token Pre-RoPE IR refinement over a small candidate pool.
+
+        Unpacks ONLY the K-tensors (skipping V) of ``cand_blocks`` (e.g. ``<= 64`` blocks out of
+        ``2,048-4,096``), centers them against the global archive bath mean (preserving exact
+        multi-record symmetry and causal independence), and computes exact single-token ``Q·K``
+        and ``K·K`` block-max resonance without 8-token sub-centroid dilution. Strictly read-only.
+        Returns ``(sc_q [B, n_q, L_p, M_c] fp32, sc_k [B, n_kv, L_p, M_c] fp32)``.
+        """
+        B_b, n_q, L_p, d_h = q_pre.shape
+        n_kv = int(k_pre.shape[1])
+        dev = q_pre.device
+        m_c = len(cand_blocks)
+        if self.is_dense_override or not self.is_global or m_c == 0:
+            return (
+                torch.empty((B_b, n_q, L_p, 0), device=dev, dtype=torch.float32),
+                torch.empty((B_b, n_kv, L_p, 0), device=dev, dtype=torch.float32),
+            )
+
+        n_b = self.num_archived_blocks
+        B_blk = int(self.config.block_size)
+        S_cfg = int(self.config.sink_tokens)
+        has_pre_arena = len(self.cold_blocks_pre) > 0
+        arena = self.cold_blocks_pre if has_pre_arena else self.cold_blocks
+        w_len = 0 if self.k_window_pre is None else int(self.k_window_pre.shape[2])
+
+        k_cand = torch.zeros((B_b, n_kv, m_c, B_blk, d_h), device=dev, dtype=torch.float32)
+        tok_valid = torch.zeros((m_c, B_blk), device=dev, dtype=torch.bool)
+
+        arch_pos: list[int] = []
+        arch_ids: list[int] = []
+        for ci, bi_raw in enumerate(cand_blocks):
+            bi = int(bi_raw)
+            if 0 <= bi < n_b and len(arena) > bi:
+                arch_pos.append(ci)
+                arch_ids.append(bi)
+            elif bi >= n_b and self.k_window_pre is not None and w_len > 0:
+                wi = bi - n_b
+                t0 = wi * B_blk
+                t1 = min(w_len, t0 + B_blk)
+                if t0 < t1:
+                    kw = self.k_window_pre[:, :, t0:t1, :].detach().to(device=dev, dtype=torch.float32)
+                    k_cand[:, :, ci, : (t1 - t0), :] = kw
+                    tok_valid[ci, : (t1 - t0)] = True
+
+        if arch_ids:
+            uniq_ids, inv_idx = torch.unique(
+                torch.tensor(arch_ids, dtype=torch.long, device=dev), return_inverse=True
+            )
+            k_u = arena.unpack_keys_unique(uniq_ids, device=dev, dtype=torch.float32)  # [B, n_kv, U_u, B_blk, d_h]
+            if (not has_pre_arena) and self.inv_freq is not None:
+                offs = torch.arange(B_blk, device=dev, dtype=torch.float32)
+                pos_u = (S_cfg + uniq_ids.to(torch.float32).unsqueeze(1) * float(B_blk) + offs.unsqueeze(0)).reshape(-1)
+                cs_u, sn_u = rope_cos_sin(self.inv_freq.to(device=dev), pos_u)
+                rot_d = int(cs_u.shape[-1])
+                U_u = int(uniq_ids.numel())
+                k_u = invert_rope(
+                    k_u,
+                    cs_u.view(1, 1, U_u, B_blk, rot_d),
+                    sn_u.view(1, 1, U_u, B_blk, rot_d),
+                )
+            pos_t = torch.tensor(arch_pos, dtype=torch.long, device=dev)
+            k_cand[:, :, pos_t, :, :] = k_u.index_select(2, inv_idx)
+            tok_valid[pos_t, :] = True
+
+        ir_m = self.ir_mask.to(device=dev)
+        ir_m5 = ir_m.view(1, 1, 1, 1, d_h)
+        ir_m4 = ir_m.view(1, 1, 1, d_h)
+        k_cand_ir = torch.where(ir_m5, k_cand, torch.zeros_like(k_cand))
+        q_ir = torch.where(ir_m4, q_pre.float(), torch.zeros_like(q_pre, dtype=torch.float32))
+        k_pr_ir = torch.where(ir_m4, k_pre.float(), torch.zeros_like(k_pre, dtype=torch.float32))
+
+        # Global archive bath mean (strictly independent of candidate subset composition!)
+        mu: torch.Tensor | None = None
+        if center_bath != "none":
+            if self._sub_bath_sum_pre is not None and len(self.radar_sub_pre) > 0:
+                mu = self._sub_bath_sum_pre.to(device=dev, dtype=torch.float32) / float(len(self.radar_sub_pre))
+            elif self._bath_sum_pre is not None and len(self.radar_centroids_pre) > 0:
+                mu = self._bath_sum_pre.to(device=dev, dtype=torch.float32) / float(len(self.radar_centroids_pre))
+            elif self.k_window_pre is not None and w_len > 0:
+                mu = self.k_window_pre.detach().to(device=dev, dtype=torch.float32).mean(dim=2, keepdim=True)
+            if mu is not None:
+                mu = torch.where(ir_m4, mu, torch.zeros_like(mu))
+
+        if center_bath == "unit_centered" and mu is not None:
+            k_cand_q = F.normalize(k_cand_ir - mu.unsqueeze(3), dim=-1, eps=1e-6)
+            k_cand_k = k_cand_q
+            k_pr_eff = F.normalize(k_pr_ir - mu, dim=-1, eps=1e-6)
+        elif center_bath == "schur_proj" and mu is not None:
+            mu_hat = F.normalize(mu, dim=-1, eps=1e-6)
+            mu_hat5 = mu_hat.unsqueeze(3)
+            k_cand_q = k_cand_ir - (k_cand_ir * mu_hat5).sum(dim=-1, keepdim=True) * mu_hat5
+            k_cand_k = F.normalize(k_cand_q, dim=-1, eps=1e-6)
+            k_pr_eff = F.normalize(k_pr_ir - (k_pr_ir * mu_hat).sum(dim=-1, keepdim=True) * mu_hat, dim=-1, eps=1e-6)
+        else:
+            k_cand_q = k_cand_ir
+            k_cand_k = F.normalize(k_cand_ir, dim=-1, eps=1e-6)
+            k_pr_eff = F.normalize(k_pr_ir, dim=-1, eps=1e-6)
+
+        k_flat_q = k_cand_q.reshape(B_b, n_kv, m_c * B_blk, d_h)
+        k_flat_k = k_cand_k.reshape(B_b, n_kv, m_c * B_blk, d_h)
+        n_groups = max(1, n_q // n_kv)
+        q_g = q_ir.reshape(B_b, n_kv, n_groups * L_p, d_h)
+        if dev.type == "cuda":
+            raw_q = torch.matmul(q_g.half(), k_flat_q.half().transpose(-2, -1)).float() * float(scaling)
+            raw_k = torch.matmul(k_pr_eff.half(), k_flat_k.half().transpose(-2, -1)).float()
+        else:
+            raw_q = torch.matmul(q_g, k_flat_q.transpose(-2, -1)) * float(scaling)
+            raw_k = torch.matmul(k_pr_eff, k_flat_k.transpose(-2, -1))
+
+        raw_q = raw_q.reshape(B_b, n_kv, n_groups, L_p, m_c, B_blk)
+        raw_k = raw_k.reshape(B_b, n_kv, L_p, m_c, B_blk)
+        if not bool(tok_valid.all().item()):
+            inv_m = ~tok_valid
+            raw_q = raw_q.masked_fill(inv_m.view(1, 1, 1, 1, m_c, B_blk), float("-inf"))
+            raw_k = raw_k.masked_fill(inv_m.view(1, 1, 1, m_c, B_blk), float("-inf"))
+            has_any = tok_valid.any(dim=-1)
+            sc_q = torch.where(has_any.view(1, 1, 1, 1, m_c), raw_q.amax(dim=-1), torch.zeros_like(raw_q[..., 0]))
+            sc_k = torch.where(has_any.view(1, 1, 1, m_c), raw_k.amax(dim=-1), torch.zeros_like(raw_k[..., 0]))
+        else:
+            sc_q = raw_q.amax(dim=-1)
+            sc_k = raw_k.amax(dim=-1)
+        return sc_q.reshape(B_b, n_q, L_p, m_c), sc_k
+
+    @torch.no_grad()
+    def unpack_blocks_pre_ir_map(
         self,
         block_indices: Sequence[int],
         *,
         device: torch.device | None = None,
-    ) -> torch.Tensor | None:
-        """Read-only unpack of pre-RoPE IR keys ``[T_span, d_ir]`` for a small list of block IDs.
-
-        Supports both archived cold blocks (`0 .. n_b - 1`) and trailing window blocks (`>= n_b`),
-        used by Phase B3 causal coherence-boundary snapping without mutating cache state.
-        """
+    ) -> dict[int, torch.Tensor]:
+        """Batch read-only K-only unpack of pre-RoPE IR keys ``{bi: [T_b, d_ir]}`` in ONE call."""
         if self.is_dense_override or not self.is_global or not block_indices:
-            return None
+            return {}
         n_b = self.num_archived_blocks
         B_blk = int(self.config.block_size)
         dev = device if device is not None else self.ir_mask.device
         ir_m = self.ir_mask.to(device=dev)
         has_pre_arena = len(self.cold_blocks_pre) > 0
         arena = self.cold_blocks_pre if has_pre_arena else self.cold_blocks
-        parts: list[torch.Tensor] = []
         w_len = 0 if self.k_window_pre is None else int(self.k_window_pre.shape[2])
         S_cfg = int(self.config.sink_tokens)
-        for bi in block_indices:
-            bi_i = int(bi)
-            if 0 <= bi_i < n_b and len(arena) > bi_i:
-                idx_t = torch.tensor([bi_i], dtype=torch.long, device=dev)
-                k_u, _ = arena.unpack_unique(idx_t, device=dev, dtype=torch.float32)
-                k_blk = k_u[0, :, 0, :, :]  # [n_kv, B_blk, d_h]
-                if (not has_pre_arena) and self.inv_freq is not None:
-                    pos_b = torch.arange(
-                        S_cfg + bi_i * B_blk, S_cfg + (bi_i + 1) * B_blk, device=dev, dtype=torch.float32
-                    )
-                    cs_b, sn_b = rope_cos_sin(self.inv_freq.to(device=dev), pos_b)
-                    rot_d = int(cs_b.shape[-1])
-                    k_blk = invert_rope(
-                        k_blk.unsqueeze(0),
-                        cs_b.view(1, 1, B_blk, rot_d),
-                        sn_b.view(1, 1, B_blk, rot_d),
-                    )[0]
-                k_seg = k_blk[:, :, ir_m].transpose(0, 1).reshape(B_blk, -1)
-                parts.append(k_seg)
-            elif bi_i >= n_b and self.k_window_pre is not None and w_len > 0:
+
+        out_map: dict[int, torch.Tensor] = {}
+        arch_ids = sorted({int(bi) for bi in block_indices if 0 <= int(bi) < n_b and len(arena) > int(bi)})
+        if arch_ids:
+            idx_t = torch.tensor(arch_ids, dtype=torch.long, device=dev)
+            k_u = arena.unpack_keys_unique(idx_t, device=dev, dtype=torch.float32)  # [B, n_kv, U_u, B_blk, d_h]
+            if (not has_pre_arena) and self.inv_freq is not None:
+                offs = torch.arange(B_blk, device=dev, dtype=torch.float32)
+                pos_u = (S_cfg + idx_t.to(torch.float32).unsqueeze(1) * float(B_blk) + offs.unsqueeze(0)).reshape(-1)
+                cs_u, sn_u = rope_cos_sin(self.inv_freq.to(device=dev), pos_u)
+                rot_d = int(cs_u.shape[-1])
+                U_u = int(idx_t.numel())
+                k_u = invert_rope(
+                    k_u,
+                    cs_u.view(1, 1, U_u, B_blk, rot_d),
+                    sn_u.view(1, 1, U_u, B_blk, rot_d),
+                )
+            k_ir_all = k_u[0, :, :, :, ir_m].permute(1, 2, 0, 3).reshape(len(arch_ids), B_blk, -1)
+            for ui, bi_i in enumerate(arch_ids):
+                out_map[bi_i] = k_ir_all[ui]
+
+        win_ids = sorted({int(bi) for bi in block_indices if int(bi) >= n_b})
+        if win_ids and self.k_window_pre is not None and w_len > 0:
+            for bi_i in win_ids:
                 wi = bi_i - n_b
                 t0 = wi * B_blk
                 t1 = min(w_len, t0 + B_blk)
                 if t0 < t1:
                     kw = self.k_window_pre[0, :, t0:t1, :].detach().to(device=dev, dtype=torch.float32)
-                    k_seg = kw[:, :, ir_m].transpose(0, 1).reshape(t1 - t0, -1)
-                    parts.append(k_seg)
+                    out_map[bi_i] = kw[:, :, ir_m].transpose(0, 1).reshape(t1 - t0, -1)
+        return out_map
+
+    @torch.no_grad()
+    def unpack_span_pre_ir(
+        self,
+        block_indices: Sequence[int],
+        *,
+        device: torch.device | None = None,
+    ) -> torch.Tensor | None:
+        """Read-only K-only unpack of pre-RoPE IR keys ``[T_span, d_ir]`` for a small list of block IDs.
+
+        Supports both archived cold blocks (`0 .. n_b - 1`) and trailing window blocks (`>= n_b`),
+        used by Phase B3 causal coherence-boundary snapping without mutating cache state.
+        """
+        blk_map = self.unpack_blocks_pre_ir_map(block_indices, device=device)
+        parts = [blk_map[int(bi)] for bi in block_indices if int(bi) in blk_map]
         if not parts:
             return None
         return torch.cat(parts, dim=0)

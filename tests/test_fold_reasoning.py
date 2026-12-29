@@ -477,3 +477,345 @@ def test_read_only_probe_and_score_probe_keys_zero_mutation(rebase: bool, dense_
         assert ly.total_tokens == tt and ly.archived_tokens == at and ly.num_archived_blocks == nb
         if kw is not None:
             assert torch.equal(ly.k_window, kw)
+
+
+def _numpy_ref_fold_probe_layer_energies(
+    arr: np.ndarray,
+    *,
+    excluded: set[int] | None = None,
+    head_agg: str = "top2",
+    pad: int = 1,
+    z_thresh: float = 1.5,
+    boltzmann_beta: float = 2.5,
+    block_ids: list[int] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """FP64 NumPy reference implementation matching v1.2 exact mathematical definition."""
+    arr = np.nan_to_num(arr.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    H, Lp, nb = arr.shape
+    excluded = excluded or set()
+    avail = np.ones(nb, dtype=bool)
+    for ex in excluded:
+        if 0 <= ex < nb:
+            avail[ex] = False
+    n_avail = int(avail.sum())
+    sub_av = arr[:, :, avail]
+    med = np.median(sub_av, axis=-1, keepdims=True)
+    mad = 1.4826 * np.median(np.abs(sub_av - med), axis=-1, keepdims=True)
+    std_raw = sub_av.std(axis=-1, keepdims=True)
+    scale = np.where(mad > 1e-6, mad, np.maximum(std_raw, 1e-6))
+    z_av = np.clip((sub_av - med) / scale, -20.0, 20.0)
+    beta = max(0.25, float(boltzmann_beta))
+    logits = beta * z_av
+    logits -= logits.max(axis=-1, keepdims=True)
+    p_av = np.exp(logits)
+    p_av /= np.maximum(p_av.sum(axis=-1, keepdims=True), 1e-12)
+    p_full = np.zeros((H, Lp, nb), dtype=np.float64)
+    p_full[:, :, avail] = p_av
+    if Lp >= 4:
+        bg_p = np.percentile(p_full, 75.0, axis=1, keepdims=True)
+        bg_z = np.maximum(0.0, np.percentile(z_av, 75.0, axis=1, keepdims=True))
+    else:
+        bg_p = np.zeros((H, 1, nb), dtype=np.float64)
+        bg_z = np.zeros((H, 1, n_avail), dtype=np.float64)
+    dp = np.maximum(0.0, p_full - bg_p)
+    dz_av = np.maximum(0.0, z_av - bg_z)
+    if head_agg == "max":
+        ev_p, ev_z_av = dp.max(axis=0), dz_av.max(axis=0)
+    elif head_agg == "top2":
+        k = min(2, H)
+        ev_p = np.partition(dp, H - k, axis=0)[H - k :].mean(axis=0)
+        ev_z_av = np.partition(dz_av, H - k, axis=0)[H - k :].mean(axis=0)
+    else:
+        ev_p, ev_z_av = dp.mean(axis=0), dz_av.mean(axis=0)
+    ev_p[:, ~avail] = 0.0
+    ev_z = np.zeros((Lp, nb), dtype=np.float64)
+    ev_z[:, avail] = ev_z_av
+    ue = np.zeros(nb, dtype=np.float64)
+    be = np.zeros(nb, dtype=np.float64)
+    pr_cap = max(2.0, 0.25 * float(n_avail))
+    pos_all = np.asarray(block_ids, dtype=np.int64) if block_ids is not None else np.arange(nb)
+    zt = max(0.25, float(z_thresh))
+    zt2 = zt * zt
+    for u in range(Lp):
+        vp, vz = ev_p[u], ev_z[u]
+        top1_p, top1_z = float(vp.max()), float(vz.max())
+        if top1_p > 1e-12 and top1_z > 1e-9:
+            act = (top1_z * top1_z) / (top1_z * top1_z + zt2)
+            p_star = int(np.argmax(vp))
+            if pad <= 0:
+                non_adj = avail & (np.arange(nb) != p_star)
+            else:
+                non_adj = avail & (np.abs(pos_all - pos_all[p_star]) > pad)
+            second = float(vp[non_adj].max()) if non_adj.any() else 0.0
+            sh = max(0.0, min(1.0, (top1_p - second) / (top1_p + 1e-12)))
+            g = sh**4
+            if g > 1e-12:
+                ue += (act * g) * vp
+        ex = np.maximum(0.0, vz - zt)
+        if float(ex.sum()) > 1e-9:
+            ex2 = ex * ex
+            s1_2 = float(ex2.sum())
+            s2_2 = float(np.dot(ex2, ex2))
+            pr_u = (s1_2 * s1_2) / max(s2_2, 1e-12)
+            if pr_u < pr_cap:
+                be += max(0.0, 1.0 - pr_u / pr_cap) * ex2
+    return ue, be
+
+
+@pytest.mark.parametrize("nb", [31, 64])
+@pytest.mark.parametrize("Lp", [3, 13])
+@pytest.mark.parametrize("head_agg", ["max", "top2", "mean"])
+def test_fold_probe_layer_energies_torch_parity_and_sparse_block_ids(nb: int, Lp: int, head_agg: str):
+    rng = np.random.default_rng(1000 + nb * 7 + Lp)
+    H = 6
+    arr = rng.normal(0.0, 0.7, size=(H, Lp, nb)).astype(np.float32)
+    arr[:2, 1, 5] += 8.5
+    arr[:2, 1, 6] += 8.2
+    excluded = {2, 11}
+    sparse_ids = [i * 10 for i in range(nb)]
+    # Make positions 5 and 6 truly adjacent in document block coordinates while all others are far apart
+    sparse_ids[6] = sparse_ids[5] + 1
+
+    ue_ref, be_ref = _numpy_ref_fold_probe_layer_energies(
+        arr, excluded=excluded, head_agg=head_agg, pad=1, z_thresh=1.5, boltzmann_beta=2.5, block_ids=sparse_ids
+    )
+    ue_pt, be_pt = fold_probe_layer_energies(
+        torch.from_numpy(arr),
+        excluded=excluded,
+        head_agg=head_agg,
+        pad=1,
+        z_thresh=1.5,
+        boltzmann_beta=2.5,
+        block_ids=sparse_ids,
+    )
+    assert np.allclose(ue_pt, ue_ref, atol=1e-4, rtol=1e-4)
+    assert np.allclose(be_pt, be_ref, atol=1e-4, rtol=1e-4)
+    assert ue_pt[2] == 0.0 and ue_pt[11] == 0.0
+    assert be_pt[2] == 0.0 and be_pt[11] == 0.0
+    if torch.backends.mps.is_available():
+        ue_m, be_m = fold_probe_layer_energies(
+            torch.from_numpy(arr).to("mps"),
+            excluded=excluded,
+            head_agg=head_agg,
+            pad=1,
+            z_thresh=1.5,
+            boltzmann_beta=2.5,
+            block_ids=sparse_ids,
+        )
+        assert np.allclose(ue_m, ue_ref, atol=1e-4, rtol=1e-4)
+        assert np.allclose(be_m, be_ref, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("n_q,n_kv", [(8, 2), (4, 4)])
+@pytest.mark.parametrize("L_q", [1, 11])
+def test_zero_copy_dense_ro_attention_exact_parity(n_q: int, n_kv: int, L_q: int):
+    from coherence_llm.memory.hooks import _zero_copy_dense_ro_attention
+
+    torch.manual_seed(55 + n_q + L_q)
+    B, L_past, d_h = 1, 75, 32
+    n_groups = n_q // n_kv
+    scaling = 1.0 / float(d_h**0.5)
+    q = torch.randn((B, n_q, L_q, d_h), dtype=torch.float32)
+    k_past = torch.randn((B, n_kv, L_past, d_h), dtype=torch.float32)
+    v_past = torch.randn((B, n_kv, L_past, d_h), dtype=torch.float32)
+    k_cur = torch.randn((B, n_kv, L_q, d_h), dtype=torch.float32)
+    v_cur = torch.randn((B, n_kv, L_q, d_h), dtype=torch.float32)
+
+    out_zc = _zero_copy_dense_ro_attention(
+        q, k_past, v_past, k_cur, v_cur, n_groups=n_groups, scaling=scaling, k_tile=16
+    )
+
+    # Exact concatenated SDPA reference
+    k_all = torch.cat([k_past, k_cur], dim=2).repeat_interleave(n_groups, dim=1)
+    v_all = torch.cat([v_past, v_cur], dim=2).repeat_interleave(n_groups, dim=1)
+    q_pos = torch.arange(L_q).unsqueeze(1) + L_past
+    k_pos = torch.arange(L_past + L_q).unsqueeze(0)
+    mask = k_pos <= q_pos
+    out_ref = torch.nn.functional.scaled_dot_product_attention(q, k_all, v_all, attn_mask=mask, scale=scaling)
+    assert torch.allclose(out_zc, out_ref, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("rebase", [False, True])
+@pytest.mark.parametrize("cold_codec", ["kivi", "hadamard_lm"])
+def test_unpack_keys_unique_and_score_cold_blocks_tokens_zero_mutation(rebase: bool, cold_codec: str):
+    model = _tiny_qwen3(seed=606 + int(rebase), num_layers=3)
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        cold_codec=cold_codec,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=rebase,
+        offload_cold_to_cpu=False,
+    )
+    cache = FoldKVCache.from_model(model, config=cfg)
+    # Include a partial trailing window block (154 - 4 = 150 -> not divisible by 16)
+    doc_ids = torch.randint(10, 200, (154,)).tolist()
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+
+    ly = cache.get_layer(2)
+    arena = ly.cold_blocks_pre if len(ly.cold_blocks_pre) > 0 else ly.cold_blocks
+    idx_u = torch.tensor([0, 2, 4], dtype=torch.long)
+    k_only = arena.unpack_keys_unique(idx_u, device=torch.device("cpu"), dtype=torch.float32)
+    k_both, _ = arena.unpack_unique(idx_u, device=torch.device("cpu"), dtype=torch.float32)
+    assert torch.equal(k_only, k_both)
+
+    seq_before = cache.get_seq_length()
+    kw_before = ly.k_window_pre.clone()
+    n_b = ly.num_archived_blocks
+    cands = [0, 2, n_b, n_b + 1, n_b + 2]  # mix archived + full window + partial final window block!
+    q_p = torch.randn((1, 4, 6, 32), dtype=torch.float32)
+    k_p = torch.randn((1, 2, 6, 32), dtype=torch.float32)
+    sc_q, sc_k = ly.score_cold_blocks_tokens(q_p, k_p, cands, scaling=1.0 / (32.0**0.5), center_bath="unit_centered")
+    assert sc_q.shape == (1, 4, 6, len(cands))
+    assert sc_k.shape == (1, 2, 6, len(cands))
+    assert torch.isfinite(sc_q).all() and torch.isfinite(sc_k).all()
+    assert cache.get_seq_length() == seq_before
+    assert torch.equal(ly.k_window_pre, kw_before)
+
+
+def test_stage15_token_refine_runs_and_preserves_cache():
+    model = _tiny_qwen3(seed=707, num_layers=3)
+    tok = _DummyTokenizer()
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    cache = FoldKVCache.from_model(model, config=cfg)
+    doc_ids = torch.randint(10, 200, (196,)).tolist()  # 12 blocks > stage1_top_m=6
+    q_ids = torch.randint(10, 200, (10,)).tolist()
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+        seq_before = cache.get_seq_length()
+        eng = FoldReasoningEngine(
+            model,
+            tok,
+            fold_q2_layers=(1, 2),
+            q2_layers=(1,),
+            q3_layers=(2,),
+            config=FoldReasoningConfig(
+                stage1_top_m=6,
+                use_stage15_token_refine=True,
+                stage15_coarse_k=10,
+                stage15_max_coarse=12,
+                max_hops=2,
+            ),
+            auto_discover=False,
+        )
+        u, b, n_tot = eng.probe_archive(cache, doc_ids[:4], q_ids, probe_layers=(1, 2), excluded={1, 3})
+        assert n_tot >= 10
+        assert np.all(np.isfinite(u)) and np.all(np.isfinite(b))
+        assert u[1] == 0.0 and u[3] == 0.0 and b[1] == 0.0 and b[3] == 0.0
+        assert cache.get_seq_length() == seq_before
+
+
+def test_significance_gated_snap_repairs_seam_and_rejects_flat_noise():
+    model = _tiny_qwen3(seed=808, num_layers=3)
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=16,
+        k_unfold=2,
+        prefill_k_unfold=0,
+        cold_bits=None,  # exact FP16 cold archive to control synthetic IR profile cleanly
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=0,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    # Build two synthetic caches: (A) sharp seam-split semantic plateau ending 5 tokens into block 2,
+    # and (B) flat constant-direction noise with tiny ripples (must NOT snap outward!).
+    rng = np.random.default_rng(1234)
+    d_h = 32
+    dir_a = rng.normal(size=(d_h,)).astype(np.float32)
+    dir_a /= np.linalg.norm(dir_a)
+    dir_b = rng.normal(size=(d_h,)).astype(np.float32)
+    dir_b -= np.dot(dir_b, dir_a) * dir_a
+    dir_b /= np.linalg.norm(dir_b)
+
+    # Case A: 4 sinks + 3 archived blocks (48 tokens) + 1 window block (16 tokens) = 68 tokens.
+    # Block 1 spans doc [20..36); semantic segment A covers doc [20..41) -> 5 tokens into Block 2!
+    cache_a = FoldKVCache.from_model(model, config=cfg)
+    cache_b = FoldKVCache.from_model(model, config=cfg)
+    for li in range(3):
+        ly_a = cache_a.get_layer(li)
+        ly_b = cache_b.get_layer(li)
+        k_a = torch.zeros((1, 2, 68, d_h), dtype=torch.float32)
+        for t in range(68):
+            vec = dir_a if (20 <= t < 41) else dir_b
+            k_a[0, :, t, :] = torch.from_numpy(vec) + 0.03 * torch.randn((2, d_h))
+        ly_a.append_tokens(k_a, torch.zeros_like(k_a), k_pre=k_a)
+
+        k_flat = torch.from_numpy(dir_a).view(1, 1, 1, d_h).expand(1, 2, 68, d_h) + 0.01 * torch.randn((1, 2, 68, d_h))
+        ly_b.append_tokens(k_flat, torch.zeros_like(k_flat), k_pre=k_flat)
+
+    # Case A: right edge of Block 1 (raw [20, 36)) MUST snap outward to ~41 (within +-2 of true shift 41)
+    s_a, e_a = snap_block_to_coherence_boundaries(
+        cache_a, 1, 68, probe_layers=(0, 1, 2), max_snap=10, win=3, snap_z_thresh=1.5, snap_min_drop=0.08
+    )
+    assert abs(e_a - 41) <= 2, f"Expected right edge to snap to ~41, got ({s_a}, {e_a})"
+
+    # Peak-proximity guard on Case A: peak near left edge (pos 21) does NOT unnecessarily snap right edge
+    # (when prox < distance to right edge); here block_size=16 -> prox=12, 36-21=15 > 12 -> right stays raw!
+    s_pk, e_pk = snap_block_to_coherence_boundaries(
+        cache_a, 1, 68, probe_layers=(0, 1, 2), max_snap=10, win=3, snap_z_thresh=1.5, snap_min_drop=0.08, peak_doc_pos=21
+    )
+    assert e_pk == 36
+
+    # Case B: flat noisy ripples MUST NOT blindly expand outward!
+    s_b, e_b = snap_block_to_coherence_boundaries(
+        cache_b, 1, 68, probe_layers=(0, 1, 2), max_snap=10, win=3, snap_z_thresh=1.5, snap_min_drop=0.08
+    )
+    assert (s_b, e_b) == (20, 36), f"Flat noisy ripples should not snap outward, got ({s_b}, {e_b})"
+
+    # Verify batch snapping matches single-block snapping bit-for-bit
+    from coherence_llm.living.fold_reasoning import _snap_blocks_batch
+
+    batch_a = _snap_blocks_batch(
+        cache_a, [(1, None), (1, 21), (2, None)], 68, probe_layers=(0, 1, 2), max_snap=10, win=3, snap_z_thresh=1.5, snap_min_drop=0.08
+    )
+    assert batch_a[0] == (s_a, e_a)
+    assert batch_a[1] == (s_pk, e_pk)
+    assert batch_a[2] == snap_block_to_coherence_boundaries(
+        cache_a, 2, 68, probe_layers=(0, 1, 2), max_snap=10, win=3, snap_z_thresh=1.5, snap_min_drop=0.08
+    )
+
+
+def test_bench_v12_strict_single_candidate_matcher():
+    from gates.bench_v12_fold_reasoning import _exact_match
+
+    # Numeric targets
+    assert _exact_match(" 5639623\nExplanation: found in log.", "5639623") is True
+    assert _exact_match("Log 3: 98321", "98321") is True
+    assert _exact_match("98321 or 72345", "98321") is False
+    assert _exact_match("5639623, 1712004", "5639623") is False
+    assert _exact_match("not 98321", "98321") is False
+    assert _exact_match("72345\nActually 98321", "98321") is False
+
+    # City targets
+    assert _exact_match(" Trondheim\nYou are an AI assistant", "Trondheim") is True
+    assert _exact_match("The city is Kanazawa.", "Kanazawa") is True
+    assert _exact_match("Trondheim or Trieste", "Trondheim") is False
+    assert _exact_match("not Trondheim", "Trondheim") is False
+    assert _exact_match("Trieste\nActually Trondheim", "Trondheim") is False

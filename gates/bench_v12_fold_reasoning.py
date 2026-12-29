@@ -431,19 +431,41 @@ def build_v12_reasoning_tasks(
     return suite
 
 
+_ALL_QA_CITIES: frozenset[str] = frozenset(c[3].lower() for c in _QA_CHAINS)
+
+
 def _exact_match(pred: str, target: str) -> bool:
-    """Strict first-answer matcher (prevents run-on trailing text or multi-candidate lists from scoring True)."""
+    """Strict single-candidate first-line matcher (rejects multi-candidate guessing lists & negations)."""
     lines = [ln.strip() for ln in pred.splitlines() if ln.strip()]
     if not lines:
         return False
     first_line = lines[0]
+    first_low = first_line.lower()
     tgt = target.strip()
     if tgt.isdigit():
-        # Extract the first numeric sequence on the first answer line (rejects multi-number guessing lists!)
+        # Extract all numeric tokens on line 0; require exact target match AND zero competing
+        # distinct same-length decoy numbers (so "98321 or 72345" fails while "Log 3: 98321" passes!).
         nums = re.findall(r"\d+", first_line)
-        return bool(nums) and nums[0] == tgt
-    # For prose city/entity answers, require whole-word match on the first answer line only
-    return re.search(rf"\b{re.escape(tgt.lower())}\b", first_line.lower()) is not None
+        if tgt not in nums:
+            return False
+        same_len_distinct = {n for n in nums if len(n) == len(tgt)}
+        if same_len_distinct != {tgt}:
+            return False
+        if re.search(rf"\b(?:not|except|excluding|neither)\s+{re.escape(tgt)}\b", first_low):
+            return False
+        return True
+    # For prose city/entity answers, require whole-word match on line 0, zero competing cities
+    # from the task vocabulary, and no explicit negation immediately preceding the target.
+    tgt_low = tgt.lower()
+    if re.search(rf"\b{re.escape(tgt_low)}\b", first_low) is None:
+        return False
+    if re.search(rf"\b(?:not|except|excluding|neither)\s+{re.escape(tgt_low)}\b", first_low):
+        return False
+    if tgt_low in _ALL_QA_CITIES:
+        for other_city in _ALL_QA_CITIES:
+            if other_city != tgt_low and re.search(rf"\b{re.escape(other_city)}\b", first_low):
+                return False
+    return True
 
 
 def _exact_mcnemar_pvalue(pairs: list[tuple[bool, bool]]) -> dict[str, Any]:
@@ -594,7 +616,7 @@ def _run_yoked_random_desk(
     max_new_tokens: int,
     seed: int,
     device: torch.device,
-) -> tuple[str, list[int], list[tuple[int, int]]]:
+) -> tuple[str, list[int], list[tuple[int, int]], int]:
     rng = random.Random(seed)
     k = min(max(1, n_blocks), max(1, n_tot_blocks))
     picks = sorted(rng.sample(range(max(1, n_tot_blocks)), k))
@@ -630,7 +652,7 @@ def _run_yoked_random_desk(
         gen.append(int(nxt[0, 0].item()))
     pre = [t for t in gen if t not in eos_ids]
     text = tok.decode(pre, skip_special_tokens=True) if hasattr(tok, "decode") else ""
-    return text, gen, merged
+    return text, gen, merged, len(desk)
 
 
 def main() -> int:
@@ -647,6 +669,8 @@ def main() -> int:
     p.add_argument("--max-full-kv-len", type=int, default=32768)
     p.add_argument("--offload-cold", action="store_true")
     p.add_argument("--tasks", default="niah_single,vt_multihop_4,qa_multihop_3,adv_negation_12,prose_seam_3hop")
+    p.add_argument("--disable-stage15", action="store_true")
+    p.add_argument("--assert-zero-leakage", action="store_true")
     p.add_argument("--dry-run-tiny", action="store_true")
     p.add_argument("--output", default="results/bench_v12_fold_reasoning.json")
     args = p.parse_args()
@@ -777,15 +801,17 @@ def main() -> int:
         offload_cold_to_cpu=bool(args.offload_cold),
     )
 
-    # Unconfounded ablation ladder: IDENTICAL seam_halo=4 and probe_seam=0 across B1, B1+B2, Unified, and Yoked!
-    # Only B2 (enable_deliberation) and B3 (use_coherence_snap) vary across reasoning arms.
+    # Unconfounded ablation ladder: IDENTICAL seam_halo=4, probe_seam=0, and Stage-1.5 setting across
+    # B1, B1+B2, Unified, and Yoked! Only B2 (enable_deliberation) and B3 (use_coherence_snap) vary.
     matched_halo = 4
+    use_s15 = not bool(args.disable_stage15)
     eng_b1 = FoldReasoningEngine(
         model,
         tok,
         band_report=band_report,
         config=FoldReasoningConfig(
             max_hops=4,
+            use_stage15_token_refine=use_s15,
             enable_deliberation=False,
             use_coherence_snap=False,
             probe_seam=0,
@@ -798,6 +824,7 @@ def main() -> int:
         band_report=band_report,
         config=FoldReasoningConfig(
             max_hops=4,
+            use_stage15_token_refine=use_s15,
             enable_deliberation=True,
             use_coherence_snap=False,
             probe_seam=0,
@@ -810,6 +837,7 @@ def main() -> int:
         band_report=band_report,
         config=FoldReasoningConfig(
             max_hops=4,
+            use_stage15_token_refine=use_s15,
             enable_deliberation=True,
             use_coherence_snap=True,
             max_snap=12,
@@ -960,7 +988,7 @@ def main() -> int:
                 )
                 _reset_vram(device)
                 with cache.bypass():
-                    r_txt, _, r_spans = _run_yoked_random_desk(
+                    r_txt, _, r_spans, r_desk_toks = _run_yoked_random_desk(
                         model,
                         tok,
                         doc_ids,
@@ -982,6 +1010,7 @@ def main() -> int:
                     "exact": _exact_match(r_txt, target),
                     "coverage": round(_span_coverage(r_spans, clue_spans, tgt_idx), 4),
                     "n_blocks": max(1, len(res_u.selected_blocks)),
+                    "desk_tokens": r_desk_toks,
                     "peak_vram_mib": r_vram,
                 }
 
@@ -1037,6 +1066,12 @@ def main() -> int:
                     1 for r in rows if r["arms"][arm]["exact"] is True and r["arms"][arm]["coverage"] >= 1.0
                 )
                 summary[arm]["full_chain_exact_rate"] = round(full_chain_hits / float(len(rows)), 4)
+                dtoks = [r["arms"][arm]["desk_tokens"] for r in rows if "desk_tokens" in r["arms"][arm]]
+                if dtoks:
+                    summary[arm]["mean_desk_tokens"] = round(sum(dtoks) / float(len(dtoks)), 1)
+                rms = [r["arms"][arm]["reason_ms"] for r in rows if "reason_ms" in r["arms"][arm]]
+                if rms:
+                    summary[arm]["mean_reason_ms"] = round(sum(rms) / float(len(rms)), 2)
             vrams = [r["arms"][arm].get("peak_vram_mib", 0.0) for r in rows if "peak_vram_mib" in r["arms"][arm]]
             if vrams:
                 summary[arm]["max_peak_vram_mib"] = round(max(vrams), 2)
@@ -1064,19 +1099,26 @@ def main() -> int:
         macro[arm] = round(sum(rates) / float(len(rates)), 4) if rates else None
 
     all_rows = [r for t in task_names for r in results_by_task[t]["rows"]]
-    paired_uni_vs_sp = [
-        (bool(r["arms"]["fold_reasoning_unified"]["exact"]), bool(r["arms"]["foldkv_single_pass"]["exact"]))
-        for r in all_rows
-    ]
-    paired_uni_vs_full = [
-        (bool(r["arms"]["fold_reasoning_unified"]["exact"]), bool(r["arms"]["exact_full_kv"]["exact"]))
-        for r in all_rows
-        if r["arms"]["exact_full_kv"]["exact"] is not None
-    ]
+
+    def _pair_arm(arm_a: str, arm_b: str) -> list[tuple[bool, bool]]:
+        return [
+            (bool(r["arms"][arm_a]["exact"]), bool(r["arms"][arm_b]["exact"]))
+            for r in all_rows
+            if r["arms"][arm_a]["exact"] is not None and r["arms"][arm_b]["exact"] is not None
+        ]
+
+    paired_uni_vs_sp = _pair_arm("fold_reasoning_unified", "foldkv_single_pass")
+    paired_uni_vs_full = _pair_arm("fold_reasoning_unified", "exact_full_kv")
+    paired_b12_vs_sp = _pair_arm("fold_reasoning_b1_b2", "foldkv_single_pass")
+    paired_b12_vs_full = _pair_arm("fold_reasoning_b1_b2", "exact_full_kv")
+    paired_b1_vs_sp = _pair_arm("fold_reasoning_b1_only", "foldkv_single_pass")
+    paired_b1_vs_full = _pair_arm("fold_reasoning_b1_only", "exact_full_kv")
+    paired_uni_vs_b12 = _pair_arm("fold_reasoning_unified", "fold_reasoning_b1_b2")
+    paired_b12_vs_b1 = _pair_arm("fold_reasoning_b1_b2", "fold_reasoning_b1_only")
     zero_leak_ok = all(r["arms"]["window_only_k0"]["exact"] is False for r in all_rows)
 
     payload = {
-        "benchmark": "v12_fold_reasoning_goal_b",
+        "benchmark": "v13_fold_reasoning_goal_b",
         "locked_sha": _git_sha(),
         "model": model_label,
         "pack_preset": args.pack_preset,
@@ -1086,6 +1128,9 @@ def main() -> int:
         "seed": args.seed,
         "corpus_sha256": corpus_sha,
         "matched_seam_halo": matched_halo,
+        "stage15_token_refine": use_s15,
+        "snap_z_thresh": eng_unified.config.snap_z_thresh,
+        "snap_min_drop": eng_unified.config.snap_min_drop,
         "zero_leakage_floor_passed": zero_leak_ok,
         "band_report": {
             "fold_q2_layers": list(band_report.fold_q2_layers),
@@ -1100,6 +1145,12 @@ def main() -> int:
         "paired_tests": {
             "unified_vs_single_pass_mcnemar": _exact_mcnemar_pvalue(paired_uni_vs_sp),
             "unified_vs_exact_full_kv_mcnemar": _exact_mcnemar_pvalue(paired_uni_vs_full) if paired_uni_vs_full else None,
+            "b1_b2_vs_single_pass_mcnemar": _exact_mcnemar_pvalue(paired_b12_vs_sp),
+            "b1_b2_vs_exact_full_kv_mcnemar": _exact_mcnemar_pvalue(paired_b12_vs_full) if paired_b12_vs_full else None,
+            "b1_only_vs_single_pass_mcnemar": _exact_mcnemar_pvalue(paired_b1_vs_sp),
+            "b1_only_vs_exact_full_kv_mcnemar": _exact_mcnemar_pvalue(paired_b1_vs_full) if paired_b1_vs_full else None,
+            "unified_vs_b1_b2_mcnemar": _exact_mcnemar_pvalue(paired_uni_vs_b12),
+            "b1_b2_vs_b1_only_mcnemar": _exact_mcnemar_pvalue(paired_b12_vs_b1),
         },
         "by_task": results_by_task,
         "total_elapsed_s": round(time.perf_counter() - t0_all, 2),
@@ -1111,6 +1162,9 @@ def main() -> int:
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(json.dumps(payload, indent=2))
         print(f"Saved receipt to {out_p}", flush=True)
+    if args.assert_zero_leakage and not zero_leak_ok:
+        print("ERROR: Zero-leakage floor failed (window_only_k0 scored > 0)!", flush=True)
+        return 2
     return 0
 
 

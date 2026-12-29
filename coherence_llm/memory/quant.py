@@ -1000,6 +1000,48 @@ class PackedKIVIArena:
         v_rec = (vc * vsc + vmin).permute(1, 2, 0, 3, 4)
         return k_rec.to(dtype=dtype), v_rec.to(dtype=dtype)
 
+    def unpack_keys_unique(
+        self,
+        uniq_t: torch.Tensor,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Fast K-only gather + dequant of unique block IDs -> ``[B, n_kv, U_uniq, n_tok, d_k]`` (skips V!)."""
+        if self.n_bits is None or self.n_bits >= 16:
+            assert self.k_exact is not None
+            idx = uniq_t.to(device=self.k_exact.device, dtype=torch.long)
+            return self.k_exact.index_select(0, idx).permute(1, 2, 0, 3, 4).to(device=device, dtype=dtype)
+
+        assert self.k_codes is not None and self.k_scale is not None
+        idx = uniq_t.to(device=self.k_codes.device, dtype=torch.long)
+        kc_raw = self.k_codes.index_select(0, idx).to(device=device)
+        ksc = self.k_scale.index_select(0, idx).to(device=device, dtype=torch.float32)
+        if self.bit_packed:
+            kc_raw = bitunpack_last_dim(kc_raw, self.n_bits, self.head_dim)
+
+        if self.codec == "hadamard_lm":
+            cents, _ = _lloyd_max_tables(self.n_bits, device)
+            U_u, B_b, n_kv, n_g, g_eff, d_h = kc_raw.shape
+            s_t = _deterministic_rht_signs(n_kv, g_eff, seed=self.rotate_seed, salt=11, device=device).view(
+                1, 1, n_kv, 1, g_eff, 1
+            )
+            k_q = cents[kc_raw.long()] * ksc
+            k_unrot = walsh_hadamard_transform(k_q.transpose(-2, -1)).transpose(-2, -1) * s_t
+            k_rec = k_unrot.permute(1, 2, 0, 3, 4, 5).reshape(B_b, n_kv, U_u, n_g * g_eff, d_h)
+            if self.k_pad > 0:
+                k_rec = k_rec[:, :, :, : self.n_tokens, :]
+            return k_rec.to(dtype=dtype)
+
+        assert self.k_min is not None
+        kmin = self.k_min.index_select(0, idx).to(device=device, dtype=torch.float32)
+        kc = kc_raw.to(dtype=torch.float32)
+        U_u, B_b, n_kv, n_g, g_eff, d_h = kc.shape
+        k_rec = (kc * ksc + kmin).permute(1, 2, 0, 3, 4, 5).reshape(B_b, n_kv, U_u, n_g * g_eff, d_h)
+        if self.k_pad > 0:
+            k_rec = k_rec[:, :, :, : self.n_tokens, :]
+        return k_rec.to(dtype=dtype)
+
 
 def quantize_nbit_clean(
     x: torch.Tensor,

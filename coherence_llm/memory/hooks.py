@@ -89,6 +89,68 @@ def _merge_local_and_unfolded_lse(
     return ((w_loc / denom).unsqueeze(-1) * out_loc + (w_unf / denom).unsqueeze(-1) * out_unf).to(dtype=out_dt)
 
 
+def _zero_copy_dense_ro_attention(
+    q_dense: torch.Tensor,   # [B, n_q, L_q, d_h]
+    k_past: torch.Tensor,    # [B, n_kv, L_past, d_h]
+    v_past: torch.Tensor,    # [B, n_kv, L_past, d_v]
+    k_cur: torch.Tensor,     # [B, n_kv, L_q, d_h]
+    v_cur: torch.Tensor,     # [B, n_kv, L_q, d_v]
+    *,
+    n_groups: int,
+    scaling: float,
+    k_tile: int = 4096,
+) -> torch.Tensor:
+    """Zero-copy K-tiled online-LSE causal attention over ``[k_past | k_cur]`` without concatenating ``k_past``.
+
+    Eliminates 128-512 MiB full-history ``torch.cat([k_window, k_dense])`` allocations during
+    ``cache.read_only_probe()`` on dense early layers at 65K-262K while preserving exact FP32
+    online-softmax parity across CPU, MPS, and CUDA.
+    """
+    B_batch, n_q, L_q, d_h = q_dense.shape
+    n_kv = int(k_cur.shape[1])
+    d_v = int(v_cur.shape[-1])
+    L_past = int(k_past.shape[2])
+    dev, dt = q_dense.device, q_dense.dtype
+    work_dt = dt if dev.type == "cuda" else torch.float32
+
+    q_g = q_dense.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups * L_q, d_h)
+    m = torch.full((B_batch, n_kv, n_groups * L_q, 1), float("-inf"), dtype=torch.float32, device=dev)
+    l = torch.zeros((B_batch, n_kv, n_groups * L_q, 1), dtype=torch.float32, device=dev)
+    acc = torch.zeros((B_batch, n_kv, n_groups * L_q, d_v), dtype=torch.float32, device=dev)
+
+    # Stream zero-copy views across archived dense history (all past tokens causally visible to every probe token)
+    for t0 in range(0, L_past, k_tile):
+        t1 = min(L_past, t0 + k_tile)
+        kt = k_past[:, :, t0:t1, :]
+        vt = v_past[:, :, t0:t1, :]
+        sc = torch.matmul(q_g, kt.to(device=dev, dtype=work_dt).transpose(-2, -1)).float() * scaling
+        m_t = sc.amax(dim=-1, keepdim=True)
+        m_new = torch.maximum(m, m_t)
+        alpha = torch.exp(m - m_new)
+        p_t = torch.exp(sc - m_new)
+        l = l * alpha + p_t.sum(dim=-1, keepdim=True)
+        acc = acc * alpha + torch.matmul(p_t.to(dtype=work_dt), vt.to(device=dev, dtype=work_dt)).float()
+        m = m_new
+
+    # Final causal tile over the probe chunk [k_cur, v_cur]
+    sc_c = torch.matmul(q_g, k_cur.to(dtype=work_dt).transpose(-2, -1)).float() * scaling
+    if L_q > 1:
+        causal_triu = torch.triu(
+            torch.full((L_q, L_q), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
+        )
+        sc_c = (sc_c.view(B_batch, n_kv, n_groups, L_q, L_q) + causal_triu).reshape(
+            B_batch, n_kv, n_groups * L_q, L_q
+        )
+    m_c = sc_c.amax(dim=-1, keepdim=True)
+    m_new = torch.maximum(m, m_c)
+    alpha = torch.exp(m - m_new)
+    p_c = torch.exp(sc_c - m_new)
+    l = l * alpha + p_c.sum(dim=-1, keepdim=True)
+    acc = acc * alpha + torch.matmul(p_c.to(dtype=work_dt), v_cur.to(dtype=work_dt)).float()
+
+    return (acc / l.clamp_min(1e-30)).reshape(B_batch, n_q, L_q, d_v).to(dtype=dt)
+
+
 def _validate_attention_mask(attention_mask: torch.Tensor | dict[str, Any] | None) -> None:
     """Fail-closed guard rejecting padded or non-causal attention masks on global FoldKVCache layers."""
     if attention_mask is None:
@@ -257,16 +319,24 @@ def _make_fold_attention_forward(
                 q_dense, k_dense = q_lab, k_lab
 
             if ro_flag:
-                k_d_use = (
-                    torch.cat([layer_cache.k_window, k_dense], dim=2)
-                    if layer_cache.k_window is not None
-                    else k_dense
-                )
-                v_d_use = (
-                    torch.cat([layer_cache.v_window, v_raw], dim=2)
-                    if layer_cache.v_window is not None
-                    else v_raw
-                )
+                if (
+                    layer_cache.k_window is not None
+                    and layer_cache.v_window is not None
+                    and int(layer_cache.k_window.shape[2]) > 0
+                ):
+                    attn_out = _zero_copy_dense_ro_attention(
+                        q_dense,
+                        layer_cache.k_window,
+                        layer_cache.v_window,
+                        k_dense,
+                        v_raw,
+                        n_groups=n_groups,
+                        scaling=scaling,
+                    )
+                    attn_out = attn_out.transpose(1, 2).reshape(B_batch, L_q, -1).contiguous()
+                    return self.o_proj(attn_out), None
+                k_d_use = k_dense
+                v_d_use = v_raw
             else:
                 layer_cache.append_tokens(k_dense, v_raw)
                 assert layer_cache.k_window is not None and layer_cache.v_window is not None
