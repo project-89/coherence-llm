@@ -10,13 +10,14 @@ SCIENTIFIC RIGOR & ZERO-ORACLE GUARANTEES:
      raw ``doc_ids``, and ``question_ids`` — ZERO clue positions, ZERO paragraph boundaries,
      ZERO task labels, ZERO regex/text routing, and ZERO neural training.
   2. Strictly disjoint entity vocabularies from ``discover_fold_radar_layers`` synthetic probes.
-  3. Exact 6-arm head-to-head controls on IDENTICAL real PG-19 book haystacks:
+  3. Exact 7-arm head-to-head controls on IDENTICAL real PG-19 book haystacks:
        - ``window_only_k0``         : Strict zero-leakage floor (must score 0.0%)
        - ``exact_full_kv``          : Uncompressed full-KV ceiling (where VRAM permits)
        - ``foldkv_single_pass``     : Production v1.1 single-pass FoldKVCache baseline
        - ``yoked_random_desk``      : Matched-block-count random Clean-Desk causal control
-       - ``fold_reasoning_b1_only`` : Ablation (Wavefront only, no Mirror Delib, no Phase B3 snap)
-       - ``fold_reasoning_unified`` : Full Goal B (B1 + B2 + B3)
+       - ``fold_reasoning_b1_only`` : Ablation (B1 Wavefront only, identical seam_halo=4, probe_seam=0)
+       - ``fold_reasoning_b1_b2``   : Ablation (B1 Wavefront + B2 Mirror Delib, NO B3 snapping)
+       - ``fold_reasoning_unified`` : Full Goal B (B1 + B2 + B3 coherence-boundary snapping)
   4. Five diverse reasoning regimes:
        - ``niah_single``      : Easy 1-hop passkey (tests B2 zero-waste early stopping)
        - ``vt_multihop_4``    : 4-hop scrambled variable chain (tests B1 multi-hop relay)
@@ -42,6 +43,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -430,7 +432,35 @@ def build_v12_reasoning_tasks(
 
 
 def _exact_match(pred: str, target: str) -> bool:
-    return target.strip().lower() in pred.strip().lower()
+    """Strict first-answer matcher (prevents run-on trailing text or multi-candidate lists from scoring True)."""
+    lines = [ln.strip() for ln in pred.splitlines() if ln.strip()]
+    if not lines:
+        return False
+    first_line = lines[0]
+    tgt = target.strip()
+    if tgt.isdigit():
+        # Extract the first numeric sequence on the first answer line (rejects multi-number guessing lists!)
+        nums = re.findall(r"\d+", first_line)
+        return bool(nums) and nums[0] == tgt
+    # For prose city/entity answers, require whole-word match on the first answer line only
+    return re.search(rf"\b{re.escape(tgt.lower())}\b", first_line.lower()) is not None
+
+
+def _exact_mcnemar_pvalue(pairs: list[tuple[bool, bool]]) -> dict[str, Any]:
+    """Exact two-sided binomial McNemar test on paired (arm_a_correct, arm_b_correct) outcomes."""
+    b_wins = sum(1 for a, b in pairs if a and not b)  # arm_a=True, arm_b=False
+    c_losses = sum(1 for a, b in pairs if (not a) and b)  # arm_a=False, arm_b=True
+    n_disc = b_wins + c_losses
+    if n_disc == 0:
+        return {"n_pairs": len(pairs), "a_only": 0, "b_only": 0, "p_two_sided": 1.0}
+    k = min(b_wins, c_losses)
+    tail = sum(math.comb(n_disc, i) for i in range(k + 1)) / float(2**n_disc)
+    return {
+        "n_pairs": len(pairs),
+        "a_only": b_wins,
+        "b_only": c_losses,
+        "p_two_sided": round(min(1.0, 2.0 * tail), 6),
+    }
 
 
 def _span_coverage(selected_spans: list[tuple[int, int]], clue_spans: list[tuple[int, int]], target_idx: int | None) -> float:
@@ -747,6 +777,9 @@ def main() -> int:
         offload_cold_to_cpu=bool(args.offload_cold),
     )
 
+    # Unconfounded ablation ladder: IDENTICAL seam_halo=4 and probe_seam=0 across B1, B1+B2, Unified, and Yoked!
+    # Only B2 (enable_deliberation) and B3 (use_coherence_snap) vary across reasoning arms.
+    matched_halo = 4
     eng_b1 = FoldReasoningEngine(
         model,
         tok,
@@ -756,7 +789,19 @@ def main() -> int:
             enable_deliberation=False,
             use_coherence_snap=False,
             probe_seam=0,
-            seam_halo=8,
+            seam_halo=matched_halo,
+        ),
+    )
+    eng_b1_b2 = FoldReasoningEngine(
+        model,
+        tok,
+        band_report=band_report,
+        config=FoldReasoningConfig(
+            max_hops=4,
+            enable_deliberation=True,
+            use_coherence_snap=False,
+            probe_seam=0,
+            seam_halo=matched_halo,
         ),
     )
     eng_unified = FoldReasoningEngine(
@@ -768,8 +813,8 @@ def main() -> int:
             enable_deliberation=True,
             use_coherence_snap=True,
             max_snap=12,
-            probe_seam=6,
-            seam_halo=10,
+            probe_seam=0,
+            seam_halo=matched_halo,
         ),
     )
 
@@ -779,6 +824,7 @@ def main() -> int:
         "foldkv_single_pass",
         "yoked_random_desk",
         "fold_reasoning_b1_only",
+        "fold_reasoning_b1_b2",
         "fold_reasoning_unified",
     ]
     results_by_task: dict[str, dict[str, Any]] = {}
@@ -822,21 +868,32 @@ def main() -> int:
                 except RuntimeError as exc:
                     if "out of memory" in str(exc).lower():
                         _reset_vram(device)
-                        row["arms"]["exact_full_kv"] = {"pred": "[OOM]", "exact": False, "oom": True}
+                        row["arms"]["exact_full_kv"] = {"pred": "[OOM]", "exact": None, "oom": True}
                     else:
                         raise
             else:
                 row["arms"]["exact_full_kv"] = {"pred": "[SKIPPED_OOM_GUARD]", "exact": None, "skipped": True}
 
-            # Shared SINGLE FoldKVCache prefill reused read-only across B1, Unified, Yoked, and finally Single-Pass!
+            # Shared SINGLE FoldKVCache prefill reused read-only across B1, B1+B2, Unified, Yoked, and finally Single-Pass!
+            # Peak VRAM is reset and recorded independently around prefill and EVERY arm cleanly.
             _reset_vram(device)
             cache = FoldKVCache.from_model(model, config=fold_cfg)
             with attach_fold_memory(model, cache):
                 prefill_s = _prefill_fold_cache(model, cache, doc_ids, chunk_size=chunk_size, device=device)
+                prefill_vram = _peak_vram_mib(device)
+                cold_mib = round(cache.memory_stats()["cold_occupied_mib"], 2)
                 seq_pre = cache.get_seq_length()
+                row["fold_prefill"] = {
+                    "prefill_sec": round(prefill_s, 3),
+                    "peak_vram_mib": prefill_vram,
+                    "cold_occupied_mib": cold_mib,
+                }
 
                 # Arm 5: fold_reasoning_b1_only (read-only on cache!)
+                _reset_vram(device)
                 res_b1 = eng_b1.answer(cache, doc_ids, q_ids, max_new_tokens=max_new)
+                _sync_dev(device)
+                b1_vram = _peak_vram_mib(device)
                 assert cache.get_seq_length() == seq_pre, "FoldReasoningEngine mutated FoldKVCache!"
                 row["arms"]["fold_reasoning_b1_only"] = {
                     "pred": res_b1.text,
@@ -847,10 +904,35 @@ def main() -> int:
                     "desk_tokens": res_b1.desk_tokens,
                     "compaction_ratio": res_b1.compaction_ratio,
                     "reason_ms": res_b1.timings_ms.get("total_ms", 0.0),
+                    "peak_vram_mib": b1_vram,
                 }
 
-                # Arm 6: fold_reasoning_unified (B1 + B2 + B3, read-only on cache!)
+                # Arm 6: fold_reasoning_b1_b2 (B1 + B2 Mirror Delib, NO B3 snapping, read-only on cache!)
+                _reset_vram(device)
+                res_b12 = eng_b1_b2.answer(cache, doc_ids, q_ids, max_new_tokens=max_new)
+                _sync_dev(device)
+                b12_vram = _peak_vram_mib(device)
+                assert cache.get_seq_length() == seq_pre, "FoldReasoningEngine mutated FoldKVCache!"
+                row["arms"]["fold_reasoning_b1_b2"] = {
+                    "pred": res_b12.text,
+                    "exact": _exact_match(res_b12.text, target),
+                    "coverage": round(_span_coverage(res_b12.selected_spans, clue_spans, tgt_idx), 4),
+                    "hops": res_b12.hops_executed,
+                    "n_blocks": len(res_b12.selected_blocks),
+                    "delib_triggered": res_b12.deliberation_triggered,
+                    "delib_passes": res_b12.deliberation_passes,
+                    "delib_margin": res_b12.deliberation_margin,
+                    "desk_tokens": res_b12.desk_tokens,
+                    "compaction_ratio": res_b12.compaction_ratio,
+                    "reason_ms": res_b12.timings_ms.get("total_ms", 0.0),
+                    "peak_vram_mib": b12_vram,
+                }
+
+                # Arm 7: fold_reasoning_unified (B1 + B2 + B3 coherence-boundary snapping, read-only on cache!)
+                _reset_vram(device)
                 res_u = eng_unified.answer(cache, doc_ids, q_ids, max_new_tokens=max_new)
+                _sync_dev(device)
+                u_vram = _peak_vram_mib(device)
                 assert cache.get_seq_length() == seq_pre, "FoldReasoningEngine mutated FoldKVCache!"
                 row["arms"]["fold_reasoning_unified"] = {
                     "pred": res_u.text,
@@ -868,10 +950,15 @@ def main() -> int:
                     "desk_tokens": res_u.desk_tokens,
                     "compaction_ratio": res_u.compaction_ratio,
                     "reason_ms": res_u.timings_ms.get("total_ms", 0.0),
+                    "peak_vram_mib": u_vram,
                 }
 
-                # Arm 4: yoked_random_desk (matched block count causal control, inside cache.bypass())
+                # Arm 4: yoked_random_desk (matched block count & halo causal control, collision-free seed)
                 n_tot_blks = max(1, (len(doc_ids) - 4 + block_size - 1) // block_size)
+                yoked_seed = int.from_bytes(
+                    hashlib.sha256(f"{args.seed}:{tname}:{item['trial']}".encode()).digest()[:8], "little"
+                )
+                _reset_vram(device)
                 with cache.bypass():
                     r_txt, _, r_spans = _run_yoked_random_desk(
                         model,
@@ -882,34 +969,38 @@ def main() -> int:
                         n_tot_blocks=n_tot_blks,
                         sink_tokens=4,
                         block_size=block_size,
-                        seam_halo=8,
+                        seam_halo=matched_halo,
                         max_new_tokens=max_new,
-                        seed=args.seed + item["trial"] * 101 + len(tname),
+                        seed=yoked_seed,
                         device=device,
                     )
+                _sync_dev(device)
+                r_vram = _peak_vram_mib(device)
                 assert cache.get_seq_length() == seq_pre
                 row["arms"]["yoked_random_desk"] = {
                     "pred": r_txt,
                     "exact": _exact_match(r_txt, target),
                     "coverage": round(_span_coverage(r_spans, clue_spans, tgt_idx), 4),
                     "n_blocks": max(1, len(res_u.selected_blocks)),
+                    "peak_vram_mib": r_vram,
                 }
 
                 # Arm 3: foldkv_single_pass (mutates cache by appending question + decode, run LAST!)
+                _reset_vram(device)
                 t_sp0 = time.perf_counter()
                 sp_txt, _ = _greedy_generate_from_cache(
                     model, tok, cache, q_ids, max_new_tokens=max_new, device=device
                 )
                 _sync_dev(device)
                 sp_ms = round((time.perf_counter() - t_sp0) * 1000.0, 2)
-                fold_vram = _peak_vram_mib(device)
+                sp_vram = _peak_vram_mib(device)
                 row["arms"]["foldkv_single_pass"] = {
                     "pred": sp_txt,
                     "exact": _exact_match(sp_txt, target),
                     "prefill_sec": round(prefill_s, 3),
                     "query_decode_ms": sp_ms,
-                    "peak_vram_mib": fold_vram,
-                    "cold_occupied_mib": round(cache.memory_stats()["cold_occupied_mib"], 2),
+                    "peak_vram_mib": sp_vram,
+                    "cold_occupied_mib": cold_mib,
                 }
 
             del cache
@@ -922,6 +1013,7 @@ def main() -> int:
                 f"sp={row['arms']['foldkv_single_pass']['exact']} "
                 f"rand={row['arms']['yoked_random_desk']['exact']} "
                 f"b1={row['arms']['fold_reasoning_b1_only']['exact']} (cov={row['arms']['fold_reasoning_b1_only']['coverage']:.2f}) "
+                f"b12={row['arms']['fold_reasoning_b1_b2']['exact']} (cov={row['arms']['fold_reasoning_b1_b2']['coverage']:.2f}) "
                 f"uni={row['arms']['fold_reasoning_unified']['exact']} (cov={row['arms']['fold_reasoning_unified']['coverage']:.2f}, "
                 f"hops={row['arms']['fold_reasoning_unified']['hops']}, delib={row['arms']['fold_reasoning_unified']['delib_triggered']})",
                 flush=True,
@@ -936,9 +1028,18 @@ def main() -> int:
                 "exact_count": sum(1 for v in vals if v),
                 "n_valid": len(vals),
             }
-            if arm in ("fold_reasoning_b1_only", "fold_reasoning_unified", "yoked_random_desk"):
+            if arm == "exact_full_kv":
+                summary[arm]["oom_count"] = sum(1 for r in rows if r["arms"][arm].get("oom"))
+            if arm in ("fold_reasoning_b1_only", "fold_reasoning_b1_b2", "fold_reasoning_unified", "yoked_random_desk"):
                 covs = [r["arms"][arm]["coverage"] for r in rows]
                 summary[arm]["mean_coverage"] = round(sum(covs) / float(len(covs)), 4)
+                full_chain_hits = sum(
+                    1 for r in rows if r["arms"][arm]["exact"] is True and r["arms"][arm]["coverage"] >= 1.0
+                )
+                summary[arm]["full_chain_exact_rate"] = round(full_chain_hits / float(len(rows)), 4)
+            vrams = [r["arms"][arm].get("peak_vram_mib", 0.0) for r in rows if "peak_vram_mib" in r["arms"][arm]]
+            if vrams:
+                summary[arm]["max_peak_vram_mib"] = round(max(vrams), 2)
             if arm == "fold_reasoning_unified":
                 summary[arm]["mean_hops"] = round(sum(r["arms"][arm]["hops"] for r in rows) / float(len(rows)), 2)
                 summary[arm]["delib_rate"] = round(
@@ -952,7 +1053,7 @@ def main() -> int:
                 )
         results_by_task[tname] = {"summary": summary, "rows": rows}
 
-    # Macro summary across all evaluated tasks
+    # Macro summary & exact paired McNemar tests across all evaluated trials
     macro: dict[str, float | None] = {}
     for arm in arm_names:
         rates = [
@@ -961,6 +1062,18 @@ def main() -> int:
             if results_by_task[t]["summary"][arm]["exact_rate"] is not None
         ]
         macro[arm] = round(sum(rates) / float(len(rates)), 4) if rates else None
+
+    all_rows = [r for t in task_names for r in results_by_task[t]["rows"]]
+    paired_uni_vs_sp = [
+        (bool(r["arms"]["fold_reasoning_unified"]["exact"]), bool(r["arms"]["foldkv_single_pass"]["exact"]))
+        for r in all_rows
+    ]
+    paired_uni_vs_full = [
+        (bool(r["arms"]["fold_reasoning_unified"]["exact"]), bool(r["arms"]["exact_full_kv"]["exact"]))
+        for r in all_rows
+        if r["arms"]["exact_full_kv"]["exact"] is not None
+    ]
+    zero_leak_ok = all(r["arms"]["window_only_k0"]["exact"] is False for r in all_rows)
 
     payload = {
         "benchmark": "v12_fold_reasoning_goal_b",
@@ -972,6 +1085,8 @@ def main() -> int:
         "n_trials": n_trials,
         "seed": args.seed,
         "corpus_sha256": corpus_sha,
+        "matched_seam_halo": matched_halo,
+        "zero_leakage_floor_passed": zero_leak_ok,
         "band_report": {
             "fold_q2_layers": list(band_report.fold_q2_layers),
             "q2_layers": list(band_report.q2_layers),
@@ -982,6 +1097,10 @@ def main() -> int:
             "discover_sec": band_report.discover_sec,
         },
         "macro_exact_rate": macro,
+        "paired_tests": {
+            "unified_vs_single_pass_mcnemar": _exact_mcnemar_pvalue(paired_uni_vs_sp),
+            "unified_vs_exact_full_kv_mcnemar": _exact_mcnemar_pvalue(paired_uni_vs_full) if paired_uni_vs_full else None,
+        },
         "by_task": results_by_task,
         "total_elapsed_s": round(time.perf_counter() - t0_all, 2),
     }
