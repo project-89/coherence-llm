@@ -20,15 +20,29 @@ struct alignas(2) bf16_bits_t {
     uint16_t raw;
 };
 
-__constant__ float C_LM4[16] = {
-    -2.7326f, -2.0690f, -1.6180f, -1.2562f, -0.9424f, -0.6568f, -0.3881f, -0.1284f,
-     0.1284f,  0.3881f,  0.6568f,  0.9424f,  1.2562f,  1.6180f,  2.0690f,  2.7326f
-};
+// Exact bit-for-bit odd-symmetric N(0,1) Lloyd-Max ALU select trees:
+// Zero __constant__ cache serialization, zero MIO __shfl_sync stalls, zero LDS bank conflicts!
+__device__ __forceinline__ float lm4_exact_alu(int q) {
+    const bool neg = (q < 8);
+    const int m = neg ? (7 - q) : (q - 8);
+    const float t0 = (m & 1) ? 0.3881f : 0.1284f;
+    const float t1 = (m & 1) ? 0.9424f : 0.6568f;
+    const float t2 = (m & 1) ? 1.6180f : 1.2562f;
+    const float t3 = (m & 1) ? 2.7326f : 2.0690f;
+    const float u0 = (m & 2) ? t1 : t0;
+    const float u1 = (m & 2) ? t3 : t2;
+    const float v  = (m & 4) ? u1 : u0;
+    return neg ? -v : v;
+}
 
-__constant__ float C_LM3[8] = {
-    -2.1519457f, -1.3439093f, -0.7560052f, -0.2450942f,
-     0.2450942f,  0.7560052f,  1.3439093f,  2.1519457f
-};
+__device__ __forceinline__ float lm3_exact_alu(int q) {
+    const bool neg = (q < 4);
+    const int m = neg ? (3 - q) : (q - 4);
+    const float u0 = (m & 1) ? 0.7560052f : 0.2450942f;
+    const float u1 = (m & 1) ? 2.1519457f : 1.3439093f;
+    const float v  = (m & 2) ? u1 : u0;
+    return neg ? -v : v;
+}
 
 template <typename T>
 __device__ __forceinline__ float to_f32(T v);
@@ -210,15 +224,6 @@ __global__ void tq_gemv_fused_kernel(
     const uint8_t* w_row = w_packed + static_cast<int64_t>(safe_row) * N_blk * PB;
     const __half* s_row = scales + static_cast<int64_t>(safe_row) * N_blk;
 
-    // Warp-register LUTs (1-cycle __shfl_sync broadcast — eliminates Turing/Ampere
-    // constant-cache serialization when 32 lanes decode random W3/W4 indices!)
-    float lut_reg = 0.0f;
-    if constexpr (USE_LUT && N_BITS == 4) {
-        lut_reg = C_LM4[lane & 15];
-    } else if constexpr (USE_LUT && N_BITS == 3) {
-        lut_reg = C_LM3[lane & 7];
-    }
-
     float acc = 0.0f;
 
     for (int b0 = 0; b0 < N_blk; b0 += T_BLKS) {
@@ -254,7 +259,7 @@ __global__ void tq_gemv_fused_kernel(
                         #pragma unroll
                         for (int u = 0; u < 8; ++u) {
                             int q = static_cast<int>((raw >> (u * 4)) & 0x0Fu);
-                            float v = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q) : (static_cast<float>(q) - Q_ZERO);
+                            float v = USE_LUT ? lm4_exact_alu(q) : (static_cast<float>(q) - Q_ZERO);
                             bd += v * xb[u];
                         }
                         acc += bd * sc;
@@ -266,8 +271,8 @@ __global__ void tq_gemv_fused_kernel(
                         int q0 = static_cast<int>(raw & 0x0Fu);
                         int q1 = static_cast<int>((raw >> 4) & 0x0Fu);
                         const float* xb = s_x + bl * 64 + (lane << 1);
-                        float v0 = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q0) : (static_cast<float>(q0) - Q_ZERO);
-                        float v1 = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q1) : (static_cast<float>(q1) - Q_ZERO);
+                        float v0 = USE_LUT ? lm4_exact_alu(q0) : (static_cast<float>(q0) - Q_ZERO);
+                        float v1 = USE_LUT ? lm4_exact_alu(q1) : (static_cast<float>(q1) - Q_ZERO);
                         acc += (v0 * xb[0] + v1 * xb[1]) * sc;
                     }
                 } else if constexpr (BLOCK_K == 128) {
@@ -283,7 +288,7 @@ __global__ void tq_gemv_fused_kernel(
                         #pragma unroll
                         for (int u = 0; u < 8; ++u) {
                             int q = static_cast<int>((raw >> (u * 4)) & 0x0Fu);
-                            float v = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q) : (static_cast<float>(q) - Q_ZERO);
+                            float v = USE_LUT ? lm4_exact_alu(q) : (static_cast<float>(q) - Q_ZERO);
                             bd += v * xb[u];
                         }
                         acc += bd * sc;
@@ -300,10 +305,10 @@ __global__ void tq_gemv_fused_kernel(
                         const float* xb = s_x + bl * 128 + (lane << 2);
                         float bd;
                         if constexpr (USE_LUT) {
-                            bd = __shfl_sync(0xffffffffu, lut_reg, q0) * xb[0]
-                               + __shfl_sync(0xffffffffu, lut_reg, q1) * xb[1]
-                               + __shfl_sync(0xffffffffu, lut_reg, q2) * xb[2]
-                               + __shfl_sync(0xffffffffu, lut_reg, q3) * xb[3];
+                            bd = lm4_exact_alu(q0) * xb[0]
+                               + lm4_exact_alu(q1) * xb[1]
+                               + lm4_exact_alu(q2) * xb[2]
+                               + lm4_exact_alu(q3) * xb[3];
                         } else {
                             bd = (static_cast<float>(q0) - Q_ZERO) * xb[0]
                                + (static_cast<float>(q1) - Q_ZERO) * xb[1]
@@ -323,22 +328,21 @@ __global__ void tq_gemv_fused_kernel(
                         #pragma unroll
                         for (int u = 0; u < 8; ++u) {
                             int q = static_cast<int>((raw >> (u * 4)) & 0x0Fu);
-                            float v = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q) : (static_cast<float>(q) - Q_ZERO);
+                            float v = USE_LUT ? lm4_exact_alu(q) : (static_cast<float>(q) - Q_ZERO);
                             bd += v * xb[u];
                         }
                         acc += bd * sc;
                     }
-                } else {  // BLOCK_K == 32 (convergent 32-lane warp shuffle)
-                    for (int bl = 0; bl < nb_tile; ++bl) {
-                        int b = b0 + bl;
-                        bool active = (lane < 16);
-                        float sc = active ? __half2float(s_row[b]) : 0.0f;
-                        uint8_t raw = active ? w_row[b * PB + lane] : 0u;
-                        int q0 = static_cast<int>(raw & 0x0Fu);
-                        int q1 = static_cast<int>((raw >> 4) & 0x0Fu);
-                        float v0 = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q0) : (static_cast<float>(q0) - Q_ZERO);
-                        float v1 = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q1) : (static_cast<float>(q1) - Q_ZERO);
-                        if (active) {
+                } else {  // BLOCK_K == 32
+                    if (lane < 16) {
+                        for (int bl = 0; bl < nb_tile; ++bl) {
+                            int b = b0 + bl;
+                            float sc = __half2float(s_row[b]);
+                            uint8_t raw = w_row[b * PB + lane];
+                            int q0 = static_cast<int>(raw & 0x0Fu);
+                            int q1 = static_cast<int>((raw >> 4) & 0x0Fu);
+                            float v0 = USE_LUT ? lm4_exact_alu(q0) : (static_cast<float>(q0) - Q_ZERO);
+                            float v1 = USE_LUT ? lm4_exact_alu(q1) : (static_cast<float>(q1) - Q_ZERO);
                             const float* xb = s_x + bl * 32 + (lane << 1);
                             acc += (v0 * xb[0] + v1 * xb[1]) * sc;
                         }
@@ -413,34 +417,25 @@ __global__ void tq_gemv_fused_kernel(
                              + (static_cast<float>((v >> 18) & 0x3Fu) - Q_ZERO) * xb[3];
                     acc += bd * sc;
                 }
-            } else {  // N_BITS == 3 (convergent 32-lane warp shuffle)
+            } else {  // N_BITS == 3
                 constexpr int N_TRIP = BLOCK_K / 8;
                 const int total_trip = nb_tile * N_TRIP;
-                for (int ti_base = 0; ti_base < total_trip; ti_base += 32) {
-                    int ti = ti_base + lane;
-                    bool valid = (ti < total_trip);
-                    int bl = valid ? (ti / N_TRIP) : 0;
-                    int tr = valid ? (ti - bl * N_TRIP) : 0;
+                for (int ti = lane; ti < total_trip; ti += 32) {
+                    int bl = ti / N_TRIP;
+                    int tr = ti - bl * N_TRIP;
                     int b = b0 + bl;
-                    float sc = valid ? __half2float(s_row[b]) : 0.0f;
-                    uint32_t v = 0u;
-                    if (valid) {
-                        const uint8_t* p = w_row + b * PB + tr * 3;
-                        v = uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16);
-                    }
+                    float sc = __half2float(s_row[b]);
+                    const uint8_t* p = w_row + b * PB + tr * 3;
+                    uint32_t v = uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16);
                     const float* xb = s_x + bl * BLOCK_K + (tr << 3);
                     float bd = 0.0f;
                     #pragma unroll
                     for (int u = 0; u < 8; ++u) {
                         int q = static_cast<int>((v >> (u * 3)) & 7u);
-                        float val = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q) : (static_cast<float>(q) - Q_ZERO);
-                        if (valid) {
-                            bd += val * xb[u];
-                        }
+                        float val = USE_LUT ? lm3_exact_alu(q) : (static_cast<float>(q) - Q_ZERO);
+                        bd += val * xb[u];
                     }
-                    if (valid) {
-                        acc += bd * sc;
-                    }
+                    acc += bd * sc;
                 }
             }
         }
@@ -502,26 +497,15 @@ __global__ void tq_unpack_tile_kernel(
     const float sc = __half2float(scales[static_cast<int64_t>(row) * N_blk + b]);
     T* ob = out_tile + (static_cast<int64_t>(row) * N_blk + b) * BLOCK_K;
 
-    float lut_reg = 0.0f;
-    if constexpr (USE_LUT && N_BITS == 4) {
-        lut_reg = C_LM4[lane & 15];
-    } else if constexpr (USE_LUT && N_BITS == 3) {
-        lut_reg = C_LM3[lane & 7];
-    }
-
     if constexpr (N_BITS == 4) {
-        for (int bi_base = 0; bi_base < PB; bi_base += 32) {
-            int bi = bi_base + lane;
-            bool valid = (bi < PB);
-            uint8_t raw = valid ? wb[bi] : 0u;
+        for (int bi = lane; bi < PB; bi += 32) {
+            uint8_t raw = wb[bi];
             int q0 = static_cast<int>(raw & 0x0Fu);
             int q1 = static_cast<int>((raw >> 4) & 0x0Fu);
-            float v0 = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q0) : (static_cast<float>(q0) - Q_ZERO);
-            float v1 = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q1) : (static_cast<float>(q1) - Q_ZERO);
-            if (valid) {
-                ob[2 * bi    ] = from_f32<T>(v0 * sc);
-                ob[2 * bi + 1] = from_f32<T>(v1 * sc);
-            }
+            float v0 = USE_LUT ? lm4_exact_alu(q0) : (static_cast<float>(q0) - Q_ZERO);
+            float v1 = USE_LUT ? lm4_exact_alu(q1) : (static_cast<float>(q1) - Q_ZERO);
+            ob[2 * bi    ] = from_f32<T>(v0 * sc);
+            ob[2 * bi + 1] = from_f32<T>(v1 * sc);
         }
     } else if constexpr (N_BITS == 8) {
         const int8_t* w8 = reinterpret_cast<const int8_t*>(wb);
@@ -538,23 +522,16 @@ __global__ void tq_unpack_tile_kernel(
             ob[tr * 4 + 2] = from_f32<T>((static_cast<float>((v >> 12) & 0x3Fu) - Q_ZERO) * sc);
             ob[tr * 4 + 3] = from_f32<T>((static_cast<float>((v >> 18) & 0x3Fu) - Q_ZERO) * sc);
         }
-    } else {  // N_BITS == 3 (convergent 32-lane warp shuffle)
+    } else {  // N_BITS == 3
         constexpr int N_TRIP = BLOCK_K / 8;
-        for (int tr_base = 0; tr_base < N_TRIP; tr_base += 32) {
-            int tr = tr_base + lane;
-            bool valid = (tr < N_TRIP);
-            uint32_t v = 0u;
-            if (valid) {
-                const uint8_t* p = wb + tr * 3;
-                v = uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16);
-            }
+        for (int tr = lane; tr < N_TRIP; tr += 32) {
+            const uint8_t* p = wb + tr * 3;
+            uint32_t v = uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16);
             #pragma unroll
             for (int u = 0; u < 8; ++u) {
                 int q = static_cast<int>((v >> (u * 3)) & 7u);
-                float val = USE_LUT ? __shfl_sync(0xffffffffu, lut_reg, q) : (static_cast<float>(q) - Q_ZERO);
-                if (valid) {
-                    ob[tr * 8 + u] = from_f32<T>(val * sc);
-                }
+                float val = USE_LUT ? lm3_exact_alu(q) : (static_cast<float>(q) - Q_ZERO);
+                ob[tr * 8 + u] = from_f32<T>(val * sc);
             }
         }
     }
