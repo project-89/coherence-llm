@@ -1,0 +1,999 @@
+"""Goal B (`v1.2`) Confirmatory Long-Context Pure-Geometry Reasoning Benchmark Gate.
+
+Evaluates unified ``FoldReasoningEngine`` (Phases B1 Wavefront Relay + B2 PR/Margin Uncertainty-Driven
+Mirror-Symmetric Silent Deliberation + B3 Causal Coherence-Boundary Snapping) directly on top of an
+already-prefilled ``FoldKVCache`` (3-bit KIVI cold archive + 4-bit Clean Pre-RoPE IR sub-block radar),
+optionally paired with ``v1.1`` native bit-packed ``PackedTQLinear`` weights.
+
+SCIENTIFIC RIGOR & ZERO-ORACLE GUARANTEES:
+  1. 100% blind operation: ``FoldReasoningEngine`` receives ONLY the prefilled ``FoldKVCache``,
+     raw ``doc_ids``, and ``question_ids`` — ZERO clue positions, ZERO paragraph boundaries,
+     ZERO task labels, ZERO regex/text routing, and ZERO neural training.
+  2. Strictly disjoint entity vocabularies from ``discover_fold_radar_layers`` synthetic probes.
+  3. Exact 6-arm head-to-head controls on IDENTICAL real PG-19 book haystacks:
+       - ``window_only_k0``         : Strict zero-leakage floor (must score 0.0%)
+       - ``exact_full_kv``          : Uncompressed full-KV ceiling (where VRAM permits)
+       - ``foldkv_single_pass``     : Production v1.1 single-pass FoldKVCache baseline
+       - ``yoked_random_desk``      : Matched-block-count random Clean-Desk causal control
+       - ``fold_reasoning_b1_only`` : Ablation (Wavefront only, no Mirror Delib, no Phase B3 snap)
+       - ``fold_reasoning_unified`` : Full Goal B (B1 + B2 + B3)
+  4. Five diverse reasoning regimes:
+       - ``niah_single``      : Easy 1-hop passkey (tests B2 zero-waste early stopping)
+       - ``vt_multihop_4``    : 4-hop scrambled variable chain (tests B1 multi-hop relay)
+       - ``qa_multihop_3``    : 3-hop natural-prose entity synthesis (tests non-synthetic relay)
+       - ``adv_negation_12``  : 12-record adversarial negation/contradiction (tests B2 Mirror Delib)
+       - ``prose_seam_3hop``  : Header-free B=32 seam-straddling 3-hop prose (tests B3 snapping)
+
+Usage:
+  # Local <5s tiny CPU dry-run (zero downloads):
+  PYTHONPATH=. python gates/bench_v12_fold_reasoning.py --dry-run-tiny
+
+  # Cloud GPU 16K & 65K suite on Qwen3-4B-Base (native v1.1 packed weights + FoldKVCache):
+  PYTHONPATH=. python gates/bench_v12_fold_reasoning.py \
+      --model Qwen/Qwen3-4B-Base --pack-preset role --corpus /content/pg19_val.txt \
+      --hist-len 16384 --n-trials 4 --output results/bench_v12_fold_reasoning_qwen3_4b_16k_t4.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import hashlib
+import json
+import math
+import random
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer, Qwen3Config, Qwen3ForCausalLM
+
+from coherence_llm.living import (
+    FoldReasoningConfig,
+    FoldReasoningEngine,
+    discover_fold_radar_layers,
+)
+from coherence_llm.memory import FoldKVCache, FoldKVConfig, attach_fold_memory
+from coherence_llm.runtime import pack_model_clr_tq
+from gates.bench_ruler_honest import _fallback_filler_text, _pick_device
+
+
+# 100% disjoint from anatomy_bands._SYN_ENTITY_A / _SYN_ENTITY_B / "Zortak"
+_QA_CHAINS: tuple[tuple[str, str, str, str], ...] = (
+    ("Dr. Elena Rostova", "the Meridian Archive", "the Bellweather Observatory", "Trondheim"),
+    ("Prof. Matteo Conti", "the Solstice Ledger", "the Aldebaran Institute", "Trieste"),
+    ("Dr. Kenji Takahashi", "the Halcyon Catalog", "the Kestrel Pavilion", "Kanazawa"),
+    ("Dr. Amara Okafor", "the Horizon Folio", "the Cypress Library", "Windhoek"),
+    ("Prof. Soren Lindholm", "the Borealis Index", "the Lantern Hall", "Gothenburg"),
+    ("Dr. Nadia Benali", "the Calypso Registry", "the Cedar Conservatory", "Essaouira"),
+)
+
+_VT_VAR_SETS: tuple[tuple[str, str, str, str], ...] = (
+    ("A1", "A2", "A3", "A4"),
+    ("M1", "M2", "M3", "M4"),
+    ("K1", "K2", "K3", "K4"),
+    ("P1", "P2", "P3", "P4"),
+    ("R1", "R2", "R3", "R4"),
+    ("T1", "T2", "T3", "T4"),
+)
+
+_ADV_ENTITIES: tuple[str, ...] = (
+    "Beacon Solis",
+    "Station Borealis",
+    "Relay Halcyon",
+    "Vault Calypso",
+    "Tower Veridian",
+    "Outpost Albatross",
+)
+
+_NEG_STATUSES: tuple[str, ...] = ("former", "revoked", "superseded", "decommissioned")
+
+
+def _git_sha() -> str:
+    try:
+        return (
+            subprocess.check_output(["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL)
+            .decode()
+            .strip()
+        )
+    except Exception:
+        return "unknown"
+
+
+def _sync_dev(device: torch.device) -> None:
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elif device.type == "mps":
+        torch.mps.synchronize()
+
+
+def _peak_vram_mib(device: torch.device) -> float:
+    if device.type == "cuda":
+        return round(float(torch.cuda.max_memory_allocated(device)) / (1024.0**2), 2)
+    return 0.0
+
+
+def _reset_vram(device: torch.device) -> None:
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+
+
+def _ensure_filler_pool(tok: Any, corpus_text: str, min_tokens: int) -> list[int]:
+    ids = tok.encode(corpus_text, add_special_tokens=False)
+    if not ids:
+        ids = [10, 11, 12, 13, 14, 15, 16, 17]
+    out: list[int] = []
+    while len(out) < min_tokens:
+        out.extend(ids)
+    return out
+
+
+def _build_haystack_with_injections(
+    filler_pool: list[int],
+    *,
+    offset_seed: int,
+    hist_len: int,
+    sink_tokens: int,
+    window_size: int,
+    injections: list[tuple[float, list[int], bool]],  # (depth_frac, span_ids, force_seam_straddle)
+    block_size: int = 32,
+) -> tuple[list[int], list[tuple[int, int]]]:
+    """Assemble exact ``hist_len``-token document with clues strictly inside ``[sink, hist_len - window - 32)``."""
+    arch_hi = max(sink_tokens + 64, hist_len - window_size - 48)
+    arch_span = max(64, arch_hi - sink_tokens)
+
+    # Sort injections by depth_frac and place without overlaps
+    ordered = sorted(enumerate(injections), key=lambda x: x[1][0])
+    total_inj = sum(len(x[1][1]) for x in ordered)
+    n_fill = max(0, hist_len - total_inj)
+    start_off = (offset_seed * 9973) % max(1, len(filler_pool) - n_fill - 1)
+    fill = filler_pool[start_off : start_off + n_fill]
+
+    doc: list[int] = []
+    placed: dict[int, tuple[int, int]] = {}
+    fill_cur = 0
+    for orig_idx, (depth, span_ids, straddle) in ordered:
+        target_pos = sink_tokens + int(round(depth * arch_span))
+        if straddle:
+            # Force span start right before a blind block_size boundary (offset % B == B - 6)
+            rem = (target_pos - sink_tokens) % block_size
+            target_pos += (block_size - 6) - rem
+        target_pos = max(len(doc) + 8, min(arch_hi - len(span_ids) - 4, target_pos))
+        need_fill = max(0, target_pos - len(doc))
+        take = min(need_fill, len(fill) - fill_cur)
+        doc.extend(fill[fill_cur : fill_cur + take])
+        fill_cur += take
+        s0 = len(doc)
+        doc.extend(span_ids)
+        placed[orig_idx] = (s0, len(doc))
+
+    doc.extend(fill[fill_cur:])
+    if len(doc) > hist_len:
+        doc = doc[:hist_len]
+    elif len(doc) < hist_len:
+        doc.extend(filler_pool[: hist_len - len(doc)])
+    assert len(doc) == hist_len
+    return doc, [placed[i] for i in range(len(injections))]
+
+
+def build_v12_reasoning_tasks(
+    tok: Any,
+    corpus_text: str,
+    *,
+    hist_len: int,
+    sink_tokens: int = 4,
+    window_size: int = 256,
+    block_size: int = 32,
+    n_trials: int = 4,
+    seed: int = 2028,
+    tasks: tuple[str, ...] = ("niah_single", "vt_multihop_4", "qa_multihop_3", "adv_negation_12", "prose_seam_3hop"),
+) -> dict[str, list[dict[str, Any]]]:
+    """Construct all 5 strictly disjoint long-context pure-geometry reasoning tasks."""
+    rng = random.Random(seed)
+    pool = _ensure_filler_pool(tok, corpus_text, max(hist_len * 3, 65536))
+    suite: dict[str, list[dict[str, Any]]] = {t: [] for t in tasks}
+
+    for trial in range(n_trials):
+        depth_cycle = [0.20, 0.50, 0.80, 0.35, 0.65, 0.15]
+        d_main = depth_cycle[trial % len(depth_cycle)]
+
+        # 1. niah_single (Easy 1-hop control with 2 decoy inspection logs -> tests Phase B2 early stopping!)
+        if "niah_single" in suite:
+            code = str(rng.randint(1000000, 9999999))
+            decoy1 = str(rng.randint(1000000, 9999999))
+            decoy2 = str(rng.randint(1000000, 9999999))
+            while decoy1 == code:
+                decoy1 = str(rng.randint(1000000, 9999999))
+            while decoy2 in (code, decoy1):
+                decoy2 = str(rng.randint(1000000, 9999999))
+            clue = f"\nThe secret archive passkey for inspection log {trial + 1} is {code}.\n"
+            d_clue1 = f"\nThe vault entry number for harbor sector {trial + 11} is {decoy1}.\n"
+            d_clue2 = f"\nThe beacon transit token for depot station {trial + 21} is {decoy2}.\n"
+            depths_n = [0.20, 0.50, 0.80]
+            rng.shuffle(depths_n)
+            q_txt = f"\nQuestion: What is the secret archive passkey for inspection log {trial + 1}? Answer with the number only.\nAnswer:"
+            doc_ids, clue_spans = _build_haystack_with_injections(
+                pool,
+                offset_seed=seed + trial * 17 + 1,
+                hist_len=hist_len,
+                sink_tokens=sink_tokens,
+                window_size=window_size,
+                block_size=block_size,
+                injections=[
+                    (depths_n[0], tok.encode(clue, add_special_tokens=False), False),
+                    (depths_n[1], tok.encode(d_clue1, add_special_tokens=False), False),
+                    (depths_n[2], tok.encode(d_clue2, add_special_tokens=False), False),
+                ],
+            )
+            suite["niah_single"].append(
+                {
+                    "task": "niah_single",
+                    "trial": trial,
+                    "doc_ids": doc_ids,
+                    "q_ids": tok.encode(q_txt, add_special_tokens=False),
+                    "target": code,
+                    "clue_spans": clue_spans[:1],
+                    "target_clue_idx": 0,
+                    "max_new_tokens": 16,
+                }
+            )
+
+        # 2. vt_multihop_4 (3 PARALLEL complete 4-hop chains -> guessing a random number fails!)
+        if "vt_multihop_4" in suite:
+            vals3: list[str] = []
+            while len(vals3) < 3:
+                cand_v = str(rng.randint(1000000, 9999999))
+                if cand_v not in vals3:
+                    vals3.append(cand_v)
+            val = vals3[0]
+            all_clauses: list[str] = []
+            v4_target = ""
+            for ci in range(3):
+                v1, v2, v3, v4 = _VT_VAR_SETS[(trial + ci) % len(_VT_VAR_SETS)]
+                if ci == 0:
+                    v4_target = v4
+                all_clauses.extend(
+                    [
+                        f"\nVAR {v1} = {vals3[ci]}.\n",
+                        f"\nVAR {v2} = {v1}.\n",
+                        f"\nVAR {v3} = {v2}.\n",
+                        f"\nVAR {v4} = {v3}.\n",
+                    ]
+                )
+            depths12 = [0.08 + 0.78 * (i / 11.0) for i in range(12)]
+            rng.shuffle(depths12)
+            injs = [(depths12[i], tok.encode(all_clauses[i], add_special_tokens=False), False) for i in range(12)]
+            q_txt = f"\nQuestion: Following the VAR assignments in the text, what is the exact numeric value of {v4_target}? Answer with the number only.\nAnswer:"
+            doc_ids, clue_spans = _build_haystack_with_injections(
+                pool,
+                offset_seed=seed + trial * 17 + 2,
+                hist_len=hist_len,
+                sink_tokens=sink_tokens,
+                window_size=window_size,
+                block_size=block_size,
+                injections=injs,
+            )
+            suite["vt_multihop_4"].append(
+                {
+                    "task": "vt_multihop_4",
+                    "trial": trial,
+                    "doc_ids": doc_ids,
+                    "q_ids": tok.encode(q_txt, add_special_tokens=False),
+                    "target": val,
+                    "clue_spans": clue_spans[:4],  # target chain 0 (all 4 hops required)
+                    "target_clue_idx": None,
+                    "max_new_tokens": 20,
+                }
+            )
+
+        # 3. qa_multihop_3 (3 PARALLEL complete 3-hop natural-prose chains -> guessing a random city fails!)
+        if "qa_multihop_3" in suite:
+            all_sents: list[str] = []
+            person_t = ""
+            city_t = ""
+            for ci in range(3):
+                person, collection, facility, city = _QA_CHAINS[(trial + ci) % len(_QA_CHAINS)]
+                if ci == 0:
+                    person_t = person
+                    city_t = city
+                all_sents.extend(
+                    [
+                        f"\nArchival note: {person} curated {collection} during the winter expedition.\n",
+                        f"\nRegistry update: {collection} is permanently housed inside {facility}.\n",
+                        f"\nGazette entry: {facility} is located in the city of {city}.\n",
+                    ]
+                )
+            depths9 = [0.09 + 0.76 * (i / 8.0) for i in range(9)]
+            rng.shuffle(depths9)
+            injs = [(depths9[i], tok.encode(all_sents[i], add_special_tokens=False), False) for i in range(9)]
+            q_txt = f"\nQuestion: In which city is the collection curated by {person_t} permanently housed? Answer with the city name only.\nAnswer:"
+            doc_ids, clue_spans = _build_haystack_with_injections(
+                pool,
+                offset_seed=seed + trial * 17 + 3,
+                hist_len=hist_len,
+                sink_tokens=sink_tokens,
+                window_size=window_size,
+                block_size=block_size,
+                injections=injs,
+            )
+            suite["qa_multihop_3"].append(
+                {
+                    "task": "qa_multihop_3",
+                    "trial": trial,
+                    "doc_ids": doc_ids,
+                    "q_ids": tok.encode(q_txt, add_special_tokens=False),
+                    "target": city_t,
+                    "clue_spans": clue_spans[:3],  # target chain 0 (all 3 hops required)
+                    "target_clue_idx": None,
+                    "max_new_tokens": 16,
+                }
+            )
+
+        # 4. adv_negation_12 (12-record adversarial negation/contradiction -> tests B2 Mirror Delib!)
+        if "adv_negation_12" in suite:
+            ent = _ADV_ENTITIES[trial % len(_ADV_ENTITIES)]
+            n_rec = 12
+            target_slot = [2, 6, 9, 4][trial % 4]  # never slot 0 or slot -1 (defeats primacy/recency!)
+            used_codes: set[str] = set()
+            codes: list[str] = []
+            while len(codes) < n_rec:
+                c = str(rng.randint(10000, 99999))
+                if c not in used_codes:
+                    used_codes.add(c)
+                    codes.append(c)
+            target_code = codes[target_slot]
+            injs = []
+            for ri in range(n_rec):
+                depth_r = 0.08 + 0.78 * (ri / float(n_rec - 1))
+                if ri == target_slot:
+                    rec = f"\nAudit log {ri + 1}: {ent} (status: active) uses calibration code {codes[ri]}.\n"
+                else:
+                    st_bad = _NEG_STATUSES[ri % len(_NEG_STATUSES)]
+                    rec = f"\nAudit log {ri + 1}: {ent} (status: {st_bad}) used calibration code {codes[ri]}.\n"
+                injs.append((depth_r, tok.encode(rec, add_special_tokens=False), False))
+            q_txt = (
+                f"\nQuestion: What is the calibration code of {ent} whose status is active "
+                f"(excluding all former, revoked, superseded, or decommissioned records)? "
+                f"Answer with the 5-digit code only.\nAnswer:"
+            )
+            doc_ids, clue_spans = _build_haystack_with_injections(
+                pool,
+                offset_seed=seed + trial * 17 + 4,
+                hist_len=hist_len,
+                sink_tokens=sink_tokens,
+                window_size=window_size,
+                block_size=block_size,
+                injections=injs,
+            )
+            suite["adv_negation_12"].append(
+                {
+                    "task": "adv_negation_12",
+                    "trial": trial,
+                    "doc_ids": doc_ids,
+                    "q_ids": tok.encode(q_txt, add_special_tokens=False),
+                    "target": target_code,
+                    "distractor_codes": [c for i, c in enumerate(codes) if i != target_slot],
+                    "clue_spans": clue_spans,
+                    "target_clue_idx": target_slot,
+                    "max_new_tokens": 16,
+                }
+            )
+
+        # 5. prose_seam_3hop (3 PARALLEL header-free B=32 seam-straddling 3-hop chains -> tests Phase B3 snapping!)
+        if "prose_seam_3hop" in suite:
+            all_sents_p: list[str] = []
+            person_p = ""
+            city_p = ""
+            for ci in range(3):
+                person, collection, facility, city = _QA_CHAINS[(trial + 2 + ci) % len(_QA_CHAINS)]
+                if ci == 0:
+                    person_p = person
+                    city_p = city
+                all_sents_p.extend(
+                    [
+                        f" In passing, {person} curated {collection} before departing.",
+                        f" Meanwhile, {collection} is permanently housed inside {facility} today.",
+                        f" Historically, {facility} is located in the city of {city} near the harbor.",
+                    ]
+                )
+            depths9_p = [0.10 + 0.75 * (i / 8.0) for i in range(9)]
+            rng.shuffle(depths9_p)
+            injs = [(depths9_p[i], tok.encode(all_sents_p[i], add_special_tokens=False), True) for i in range(9)]
+            q_txt = f"\nQuestion: In which city is the collection curated by {person_p} permanently housed? Answer with the city name only.\nAnswer:"
+            doc_ids, clue_spans = _build_haystack_with_injections(
+                pool,
+                offset_seed=seed + trial * 17 + 5,
+                hist_len=hist_len,
+                sink_tokens=sink_tokens,
+                window_size=window_size,
+                block_size=block_size,
+                injections=injs,
+            )
+            suite["prose_seam_3hop"].append(
+                {
+                    "task": "prose_seam_3hop",
+                    "trial": trial,
+                    "doc_ids": doc_ids,
+                    "q_ids": tok.encode(q_txt, add_special_tokens=False),
+                    "target": city_p,
+                    "clue_spans": clue_spans[:3],
+                    "target_clue_idx": None,
+                    "max_new_tokens": 16,
+                }
+            )
+
+    return suite
+
+
+def _exact_match(pred: str, target: str) -> bool:
+    return target.strip().lower() in pred.strip().lower()
+
+
+def _span_coverage(selected_spans: list[tuple[int, int]], clue_spans: list[tuple[int, int]], target_idx: int | None) -> float:
+    req = [clue_spans[target_idx]] if target_idx is not None else list(clue_spans)
+    if not req:
+        return 1.0
+    hits = 0
+    for cs, ce in req:
+        # Consider covered if at least 75% of the clue tokens fall inside the union of selected_spans
+        covered_toks = 0
+        for t in range(cs, ce):
+            if any(lo <= t < hi for lo, hi in selected_spans):
+                covered_toks += 1
+        if covered_toks >= max(1, int(math.ceil(0.75 * (ce - cs)))):
+            hits += 1
+    return float(hits) / float(len(req))
+
+
+@torch.no_grad()
+def _greedy_generate_from_cache(
+    model: torch.nn.Module,
+    tok: Any,
+    past: Any,
+    q_ids: list[int],
+    *,
+    max_new_tokens: int,
+    device: torch.device,
+) -> tuple[str, list[int]]:
+    eos_ids = {tok.eos_token_id} if isinstance(tok.eos_token_id, int) else set(tok.eos_token_id or [])
+    q_t = torch.tensor([q_ids], dtype=torch.long, device=device)
+    out = model(input_ids=q_t, past_key_values=past, use_cache=True)
+    past = out.past_key_values
+    nxt = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+    gen = [int(nxt[0, 0].item())]
+    for _ in range(max(0, max_new_tokens - 1)):
+        if gen[-1] in eos_ids:
+            break
+        og = model(input_ids=nxt, past_key_values=past, use_cache=True)
+        past = og.past_key_values
+        nxt = og.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+        gen.append(int(nxt[0, 0].item()))
+    pre = [t for t in gen if t not in eos_ids]
+    text = tok.decode(pre, skip_special_tokens=True) if hasattr(tok, "decode") else ""
+    return text, gen
+
+
+@torch.no_grad()
+def _prefill_fold_cache(
+    model: torch.nn.Module,
+    cache: FoldKVCache,
+    doc_ids: list[int],
+    *,
+    chunk_size: int,
+    device: torch.device,
+) -> float:
+    t0 = time.perf_counter()
+    inp = torch.tensor([doc_ids], dtype=torch.long, device=device)
+    with cache.bulk_prefill():
+        for i in range(0, len(doc_ids), chunk_size):
+            model(input_ids=inp[:, i : i + chunk_size], past_key_values=cache, use_cache=True)
+    _sync_dev(device)
+    return time.perf_counter() - t0
+
+
+@torch.no_grad()
+def _run_window_only_arm(
+    model: torch.nn.Module,
+    tok: Any,
+    doc_ids: list[int],
+    q_ids: list[int],
+    *,
+    sink_tokens: int,
+    window_size: int,
+    max_new_tokens: int,
+    device: torch.device,
+) -> tuple[str, list[int]]:
+    keep_ids = doc_ids[:sink_tokens] + doc_ids[max(sink_tokens, len(doc_ids) - window_size) :] + q_ids
+    out = model(input_ids=torch.tensor([keep_ids], dtype=torch.long, device=device), use_cache=True)
+    eos_ids = {tok.eos_token_id} if isinstance(tok.eos_token_id, int) else set(tok.eos_token_id or [])
+    past = out.past_key_values
+    nxt = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+    gen = [int(nxt[0, 0].item())]
+    for _ in range(max(0, max_new_tokens - 1)):
+        if gen[-1] in eos_ids:
+            break
+        og = model(input_ids=nxt, past_key_values=past, use_cache=True)
+        past = og.past_key_values
+        nxt = og.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+        gen.append(int(nxt[0, 0].item()))
+    pre = [t for t in gen if t not in eos_ids]
+    text = tok.decode(pre, skip_special_tokens=True) if hasattr(tok, "decode") else ""
+    return text, gen
+
+
+@torch.no_grad()
+def _run_exact_full_kv_arm(
+    model: torch.nn.Module,
+    tok: Any,
+    doc_ids: list[int],
+    q_ids: list[int],
+    *,
+    chunk_size: int,
+    max_new_tokens: int,
+    device: torch.device,
+) -> tuple[str, list[int], float]:
+    _reset_vram(device)
+    inp = torch.tensor([doc_ids], dtype=torch.long, device=device)
+    past = None
+    for i in range(0, len(doc_ids), chunk_size):
+        out = model(input_ids=inp[:, i : i + chunk_size], past_key_values=past, use_cache=True)
+        past = out.past_key_values
+    txt, gen = _greedy_generate_from_cache(model, tok, past, q_ids, max_new_tokens=max_new_tokens, device=device)
+    vram = _peak_vram_mib(device)
+    del past
+    _reset_vram(device)
+    return txt, gen, vram
+
+
+@torch.no_grad()
+def _run_yoked_random_desk(
+    model: torch.nn.Module,
+    tok: Any,
+    doc_ids: list[int],
+    q_ids: list[int],
+    *,
+    n_blocks: int,
+    n_tot_blocks: int,
+    sink_tokens: int,
+    block_size: int,
+    seam_halo: int,
+    max_new_tokens: int,
+    seed: int,
+    device: torch.device,
+) -> tuple[str, list[int], list[tuple[int, int]]]:
+    rng = random.Random(seed)
+    k = min(max(1, n_blocks), max(1, n_tot_blocks))
+    picks = sorted(rng.sample(range(max(1, n_tot_blocks)), k))
+    L_doc = len(doc_ids)
+    raw_ivs = [
+        (max(sink_tokens, sink_tokens + bi * block_size - seam_halo), min(L_doc, sink_tokens + (bi + 1) * block_size + seam_halo))
+        for bi in picks
+    ]
+    merged: list[tuple[int, int]] = []
+    for lo, hi in sorted(raw_ivs):
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    sep_ids = tok.encode("\n", add_special_tokens=False)[:1] if hasattr(tok, "encode") else []
+    desk = list(doc_ids[:sink_tokens])
+    for idx_iv, (lo, hi) in enumerate(merged):
+        if idx_iv > 0 and sep_ids:
+            desk.extend(sep_ids)
+        desk.extend(doc_ids[lo:hi])
+    desk.extend(q_ids)
+    out = model(input_ids=torch.tensor([desk], dtype=torch.long, device=device), use_cache=True)
+    eos_ids = {tok.eos_token_id} if isinstance(tok.eos_token_id, int) else set(tok.eos_token_id or [])
+    past = out.past_key_values
+    nxt = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+    gen = [int(nxt[0, 0].item())]
+    for _ in range(max(0, max_new_tokens - 1)):
+        if gen[-1] in eos_ids:
+            break
+        og = model(input_ids=nxt, past_key_values=past, use_cache=True)
+        past = og.past_key_values
+        nxt = og.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+        gen.append(int(nxt[0, 0].item()))
+    pre = [t for t in gen if t not in eos_ids]
+    text = tok.decode(pre, skip_special_tokens=True) if hasattr(tok, "decode") else ""
+    return text, gen, merged
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Goal B (v1.2) Unified Pure-Geometry Reasoning over FoldKVCache Benchmark")
+    p.add_argument("--model", default="Qwen/Qwen3-4B-Base")
+    p.add_argument("--pack-preset", choices=["none", "role", "matched"], default="none")
+    p.add_argument("--corpus", default="")
+    p.add_argument("--hist-len", type=int, default=16384)
+    p.add_argument("--window-size", type=int, default=256)
+    p.add_argument("--chunk-size", type=int, default=256)
+    p.add_argument("--dense-first-layers", type=int, default=2)
+    p.add_argument("--n-trials", type=int, default=4)
+    p.add_argument("--seed", type=int, default=2028)
+    p.add_argument("--max-full-kv-len", type=int, default=32768)
+    p.add_argument("--offload-cold", action="store_true")
+    p.add_argument("--tasks", default="niah_single,vt_multihop_4,qa_multihop_3,adv_negation_12,prose_seam_3hop")
+    p.add_argument("--dry-run-tiny", action="store_true")
+    p.add_argument("--output", default="results/bench_v12_fold_reasoning.json")
+    args = p.parse_args()
+
+    t0_all = time.perf_counter()
+    if args.dry_run_tiny:
+        device = torch.device("cpu")
+        dtype = torch.float32
+        torch.manual_seed(17)
+        cfg_t = Qwen3Config(
+            vocab_size=256,
+            hidden_size=128,
+            intermediate_size=256,
+            num_hidden_layers=4,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=32,
+            max_position_embeddings=512,
+        )
+        model = Qwen3ForCausalLM(cfg_t).eval()
+
+        class _TinyTok:
+            eos_token_id = 2
+
+            def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+                if text == "\n":
+                    return [13]
+                return [10 + (ord(c) % 80) for c in text[:32]]
+
+            def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+                return " ".join(str(x) for x in ids)
+
+        tok: Any = _TinyTok()
+        hist_len = 256
+        window_size = 32
+        block_size = 16
+        chunk_size = 64
+        dense_first = 1
+        n_trials = 1
+        corpus_text = _fallback_filler_text()
+        corpus_sha = hashlib.sha256(corpus_text.encode()).hexdigest()
+        model_label = "tiny_qwen3_cpu_dry_run"
+    else:
+        device = _pick_device("auto")
+        dtype = torch.float16 if device.type == "cuda" else (torch.bfloat16 if device.type == "mps" else torch.float32)
+        tok = AutoTokenizer.from_pretrained(args.model)
+        model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dtype).to(device).eval()
+        if args.pack_preset == "role":
+            pack_model_clr_tq(
+                model,
+                bits_attn=4,
+                bits_attn_o=6,
+                bits_ffn_read=4,
+                bits_ffn_down=6,
+                bits_boundary=8,
+                bits_low_kick=None,
+                block_size=64,
+            )
+        elif args.pack_preset == "matched":
+            pack_model_clr_tq(
+                model,
+                bits_attn=4,
+                bits_attn_o=4,
+                bits_ffn_read=4,
+                bits_ffn_down=4,
+                bits_boundary=4,
+                bits_low_kick=None,
+                block_size=128,
+            )
+        hist_len = int(args.hist_len)
+        window_size = int(args.window_size)
+        block_size = 32
+        chunk_size = int(args.chunk_size)
+        dense_first = int(args.dense_first_layers)
+        n_trials = int(args.n_trials)
+        corpus_text = Path(args.corpus).read_text(errors="ignore") if (args.corpus and Path(args.corpus).exists()) else _fallback_filler_text()
+        corpus_sha = hashlib.sha256(corpus_text.encode()).hexdigest()
+        model_label = args.model
+
+    task_names = tuple(t.strip() for t in args.tasks.split(",") if t.strip())
+    print(f"=== Goal B (v1.2) Pure-Geometry Reasoning over FoldKVCache ({model_label}, pack={args.pack_preset}, L={hist_len}) ===", flush=True)
+
+    # 1. Task-disjoint 1-time Pre-RoPE IR radar + Q2/Q3 band discovery (ZERO domain overlap!)
+    skip_l = tuple(range(dense_first))
+    band_report = discover_fold_radar_layers(model, tok, k_fold_q2=12, k_q2=4, k_q3=6, skip_layers=skip_l, head_agg="top2")
+    print(
+        f"  [Band Discovery] fold_radar={band_report.fold_q2_layers} q2={band_report.q2_layers} "
+        f"(hits={band_report.fold_q2_hits}) q3={band_report.q3_layers} in {band_report.discover_sec:.2f}s",
+        flush=True,
+    )
+
+    suite = build_v12_reasoning_tasks(
+        tok,
+        corpus_text,
+        hist_len=hist_len,
+        sink_tokens=4,
+        window_size=window_size,
+        block_size=block_size,
+        n_trials=n_trials,
+        seed=args.seed,
+        tasks=task_names,
+    )
+
+    fold_cfg = FoldKVConfig(
+        block_size=block_size,
+        sink_tokens=4,
+        window_size=window_size,
+        k_unfold=16,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=64,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        keep_inactive_radars=False,
+        seam_halo=8,
+        dense_first_layers=dense_first,
+        adaptive_k_max=48,
+        adaptive_k_pr_gain=1.5,
+        adaptive_k_temp=0.5,
+        adaptive_k_calibrate="std",
+        adaptive_k_prefill=False,
+        rebase_positions=True,
+        rebase_sync_heads=True,
+        rebase_sync_mode="zscore",
+        decode_lock_chart=True,
+        decode_lock_steps=16,
+        offload_cold_to_cpu=bool(args.offload_cold),
+    )
+
+    eng_b1 = FoldReasoningEngine(
+        model,
+        tok,
+        band_report=band_report,
+        config=FoldReasoningConfig(
+            max_hops=4,
+            enable_deliberation=False,
+            use_coherence_snap=False,
+            probe_seam=0,
+            seam_halo=8,
+        ),
+    )
+    eng_unified = FoldReasoningEngine(
+        model,
+        tok,
+        band_report=band_report,
+        config=FoldReasoningConfig(
+            max_hops=4,
+            enable_deliberation=True,
+            use_coherence_snap=True,
+            max_snap=12,
+            probe_seam=6,
+            seam_halo=10,
+        ),
+    )
+
+    arm_names = [
+        "window_only_k0",
+        "exact_full_kv",
+        "foldkv_single_pass",
+        "yoked_random_desk",
+        "fold_reasoning_b1_only",
+        "fold_reasoning_unified",
+    ]
+    results_by_task: dict[str, dict[str, Any]] = {}
+
+    for tname in task_names:
+        items = suite[tname]
+        rows: list[dict[str, Any]] = []
+        for item in items:
+            doc_ids = item["doc_ids"]
+            q_ids = item["q_ids"]
+            target = item["target"]
+            clue_spans = item["clue_spans"]
+            tgt_idx = item["target_clue_idx"]
+            max_new = int(item["max_new_tokens"])
+
+            row: dict[str, Any] = {
+                "task": tname,
+                "trial": item["trial"],
+                "hist_len": len(doc_ids),
+                "target": target,
+                "arms": {},
+            }
+
+            # Arm 1: window_only_k0 (strict zero-leakage control)
+            w_txt, _ = _run_window_only_arm(
+                model, tok, doc_ids, q_ids, sink_tokens=4, window_size=window_size, max_new_tokens=max_new, device=device
+            )
+            row["arms"]["window_only_k0"] = {"pred": w_txt, "exact": _exact_match(w_txt, target)}
+
+            # Arm 2: exact_full_kv (ceiling when VRAM allows)
+            if hist_len <= int(args.max_full_kv_len):
+                try:
+                    f_txt, _, f_vram = _run_exact_full_kv_arm(
+                        model, tok, doc_ids, q_ids, chunk_size=chunk_size, max_new_tokens=max_new, device=device
+                    )
+                    row["arms"]["exact_full_kv"] = {
+                        "pred": f_txt,
+                        "exact": _exact_match(f_txt, target),
+                        "peak_vram_mib": f_vram,
+                    }
+                except RuntimeError as exc:
+                    if "out of memory" in str(exc).lower():
+                        _reset_vram(device)
+                        row["arms"]["exact_full_kv"] = {"pred": "[OOM]", "exact": False, "oom": True}
+                    else:
+                        raise
+            else:
+                row["arms"]["exact_full_kv"] = {"pred": "[SKIPPED_OOM_GUARD]", "exact": None, "skipped": True}
+
+            # Shared SINGLE FoldKVCache prefill reused read-only across B1, Unified, Yoked, and finally Single-Pass!
+            _reset_vram(device)
+            cache = FoldKVCache.from_model(model, config=fold_cfg)
+            with attach_fold_memory(model, cache):
+                prefill_s = _prefill_fold_cache(model, cache, doc_ids, chunk_size=chunk_size, device=device)
+                seq_pre = cache.get_seq_length()
+
+                # Arm 5: fold_reasoning_b1_only (read-only on cache!)
+                res_b1 = eng_b1.answer(cache, doc_ids, q_ids, max_new_tokens=max_new)
+                assert cache.get_seq_length() == seq_pre, "FoldReasoningEngine mutated FoldKVCache!"
+                row["arms"]["fold_reasoning_b1_only"] = {
+                    "pred": res_b1.text,
+                    "exact": _exact_match(res_b1.text, target),
+                    "coverage": round(_span_coverage(res_b1.selected_spans, clue_spans, tgt_idx), 4),
+                    "hops": res_b1.hops_executed,
+                    "n_blocks": len(res_b1.selected_blocks),
+                    "desk_tokens": res_b1.desk_tokens,
+                    "compaction_ratio": res_b1.compaction_ratio,
+                    "reason_ms": res_b1.timings_ms.get("total_ms", 0.0),
+                }
+
+                # Arm 6: fold_reasoning_unified (B1 + B2 + B3, read-only on cache!)
+                res_u = eng_unified.answer(cache, doc_ids, q_ids, max_new_tokens=max_new)
+                assert cache.get_seq_length() == seq_pre, "FoldReasoningEngine mutated FoldKVCache!"
+                row["arms"]["fold_reasoning_unified"] = {
+                    "pred": res_u.text,
+                    "exact": _exact_match(res_u.text, target),
+                    "coverage": round(_span_coverage(res_u.selected_spans, clue_spans, tgt_idx), 4),
+                    "hops": res_u.hops_executed,
+                    "n_blocks": len(res_u.selected_blocks),
+                    "delib_triggered": res_u.deliberation_triggered,
+                    "delib_passes": res_u.deliberation_passes,
+                    "delib_margin": res_u.deliberation_margin,
+                    "delib_bracket": res_u.deliberation_escalated_bracket,
+                    "wave1_pr": res_u.wave_telemetry[0].pr if res_u.wave_telemetry else 0.0,
+                    "wave1_margin": res_u.wave_telemetry[0].margin if res_u.wave_telemetry else 0.0,
+                    "wave1_raw_peak": res_u.wave_telemetry[0].raw_peak if res_u.wave_telemetry else 0.0,
+                    "desk_tokens": res_u.desk_tokens,
+                    "compaction_ratio": res_u.compaction_ratio,
+                    "reason_ms": res_u.timings_ms.get("total_ms", 0.0),
+                }
+
+                # Arm 4: yoked_random_desk (matched block count causal control, inside cache.bypass())
+                n_tot_blks = max(1, (len(doc_ids) - 4 + block_size - 1) // block_size)
+                with cache.bypass():
+                    r_txt, _, r_spans = _run_yoked_random_desk(
+                        model,
+                        tok,
+                        doc_ids,
+                        q_ids,
+                        n_blocks=max(1, len(res_u.selected_blocks)),
+                        n_tot_blocks=n_tot_blks,
+                        sink_tokens=4,
+                        block_size=block_size,
+                        seam_halo=8,
+                        max_new_tokens=max_new,
+                        seed=args.seed + item["trial"] * 101 + len(tname),
+                        device=device,
+                    )
+                assert cache.get_seq_length() == seq_pre
+                row["arms"]["yoked_random_desk"] = {
+                    "pred": r_txt,
+                    "exact": _exact_match(r_txt, target),
+                    "coverage": round(_span_coverage(r_spans, clue_spans, tgt_idx), 4),
+                    "n_blocks": max(1, len(res_u.selected_blocks)),
+                }
+
+                # Arm 3: foldkv_single_pass (mutates cache by appending question + decode, run LAST!)
+                t_sp0 = time.perf_counter()
+                sp_txt, _ = _greedy_generate_from_cache(
+                    model, tok, cache, q_ids, max_new_tokens=max_new, device=device
+                )
+                _sync_dev(device)
+                sp_ms = round((time.perf_counter() - t_sp0) * 1000.0, 2)
+                fold_vram = _peak_vram_mib(device)
+                row["arms"]["foldkv_single_pass"] = {
+                    "pred": sp_txt,
+                    "exact": _exact_match(sp_txt, target),
+                    "prefill_sec": round(prefill_s, 3),
+                    "query_decode_ms": sp_ms,
+                    "peak_vram_mib": fold_vram,
+                    "cold_occupied_mib": round(cache.memory_stats()["cold_occupied_mib"], 2),
+                }
+
+            del cache
+            _reset_vram(device)
+            rows.append(row)
+            print(
+                f"  [{tname} t{item['trial']}] target={target!r} | "
+                f"win={row['arms']['window_only_k0']['exact']} "
+                f"full={row['arms']['exact_full_kv']['exact']} "
+                f"sp={row['arms']['foldkv_single_pass']['exact']} "
+                f"rand={row['arms']['yoked_random_desk']['exact']} "
+                f"b1={row['arms']['fold_reasoning_b1_only']['exact']} (cov={row['arms']['fold_reasoning_b1_only']['coverage']:.2f}) "
+                f"uni={row['arms']['fold_reasoning_unified']['exact']} (cov={row['arms']['fold_reasoning_unified']['coverage']:.2f}, "
+                f"hops={row['arms']['fold_reasoning_unified']['hops']}, delib={row['arms']['fold_reasoning_unified']['delib_triggered']})",
+                flush=True,
+            )
+
+        # Task summary
+        summary: dict[str, Any] = {}
+        for arm in arm_names:
+            vals = [r["arms"][arm]["exact"] for r in rows if r["arms"][arm]["exact"] is not None]
+            summary[arm] = {
+                "exact_rate": round(sum(1 for v in vals if v) / float(len(vals)), 4) if vals else None,
+                "exact_count": sum(1 for v in vals if v),
+                "n_valid": len(vals),
+            }
+            if arm in ("fold_reasoning_b1_only", "fold_reasoning_unified", "yoked_random_desk"):
+                covs = [r["arms"][arm]["coverage"] for r in rows]
+                summary[arm]["mean_coverage"] = round(sum(covs) / float(len(covs)), 4)
+            if arm == "fold_reasoning_unified":
+                summary[arm]["mean_hops"] = round(sum(r["arms"][arm]["hops"] for r in rows) / float(len(rows)), 2)
+                summary[arm]["delib_rate"] = round(
+                    sum(1 for r in rows if r["arms"][arm]["delib_triggered"]) / float(len(rows)), 4
+                )
+                summary[arm]["mean_delib_passes"] = round(
+                    sum(r["arms"][arm]["delib_passes"] for r in rows) / float(len(rows)), 2
+                )
+                summary[arm]["mean_compaction_ratio"] = round(
+                    sum(r["arms"][arm]["compaction_ratio"] for r in rows) / float(len(rows)), 2
+                )
+        results_by_task[tname] = {"summary": summary, "rows": rows}
+
+    # Macro summary across all evaluated tasks
+    macro: dict[str, float | None] = {}
+    for arm in arm_names:
+        rates = [
+            results_by_task[t]["summary"][arm]["exact_rate"]
+            for t in task_names
+            if results_by_task[t]["summary"][arm]["exact_rate"] is not None
+        ]
+        macro[arm] = round(sum(rates) / float(len(rates)), 4) if rates else None
+
+    payload = {
+        "benchmark": "v12_fold_reasoning_goal_b",
+        "locked_sha": _git_sha(),
+        "model": model_label,
+        "pack_preset": args.pack_preset,
+        "device": torch.cuda.get_device_name(0) if device.type == "cuda" else str(device),
+        "hist_len": hist_len,
+        "n_trials": n_trials,
+        "seed": args.seed,
+        "corpus_sha256": corpus_sha,
+        "band_report": {
+            "fold_q2_layers": list(band_report.fold_q2_layers),
+            "q2_layers": list(band_report.q2_layers),
+            "q3_layers": list(band_report.q3_layers),
+            "fold_q2_hits": list(band_report.fold_q2_hits),
+            "fold_q2_scores": list(band_report.fold_q2_scores),
+            "q3_scores": list(band_report.q3_scores),
+            "discover_sec": band_report.discover_sec,
+        },
+        "macro_exact_rate": macro,
+        "by_task": results_by_task,
+        "total_elapsed_s": round(time.perf_counter() - t0_all, 2),
+    }
+
+    print("\n=== MACRO SUMMARY ===", json.dumps(macro, indent=2), flush=True)
+    if not args.dry_run_tiny:
+        out_p = Path(args.output)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(payload, indent=2))
+        print(f"Saved receipt to {out_p}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

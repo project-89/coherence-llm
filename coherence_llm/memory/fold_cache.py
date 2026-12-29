@@ -1235,6 +1235,264 @@ class FoldKVLayer(CacheLayerMixin):
         self._last_unique_unfolded_val = keep.float().sum(dim=-1).mean().detach()
         return blk_ids, in_blk, keep
 
+    @torch.no_grad()
+    def _window_block_pre_ir_centroids(
+        self,
+        *,
+        device: torch.device,
+        m_sub: int,
+    ) -> tuple[torch.Tensor | None, int]:
+        """Compute clean pre-RoPE IR (sub-)block centroids for trailing ``k_window_pre`` chunks.
+
+        Returns ``(win_rad [B, n_kv, n_win_blks * m_sub, d_h] fp32, n_win_blks)`` without mutating state.
+        """
+        if self.k_window_pre is None or int(self.k_window_pre.shape[2]) == 0:
+            return None, 0
+        B_blk = int(self.config.block_size)
+        kw = self.k_window_pre.detach().to(device=device, dtype=torch.float32)
+        B_b, n_kv, w_len, d_h = kw.shape
+        ir_m = self.ir_mask.to(device=device).view(1, 1, 1, d_h)
+        kw_ir = torch.where(ir_m, kw, torch.zeros_like(kw))
+        n_win = (w_len + B_blk - 1) // B_blk
+        s_sub = max(1, B_blk // max(1, m_sub))
+        out_list: list[torch.Tensor] = []
+        for wi in range(n_win):
+            t0 = wi * B_blk
+            t1 = min(w_len, t0 + B_blk)
+            seg = kw_ir[:, :, t0:t1, :]  # [B, n_kv, seg_len, d_h]
+            seg_len = int(seg.shape[2])
+            for si in range(m_sub):
+                u0 = si * s_sub
+                u1 = min(seg_len, u0 + s_sub)
+                if u0 < seg_len and u1 > u0:
+                    sub = seg[:, :, u0:u1, :]
+                    norms = sub.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+                    c = (sub / norms).mean(dim=2, keepdim=True) * norms.mean(dim=2, keepdim=True)
+                else:
+                    # Tail sub-slot of a partial final window block: repeat last valid sub-centroid
+                    c = out_list[-1] if out_list else torch.zeros((B_b, n_kv, 1, d_h), device=device, dtype=torch.float32)
+                out_list.append(c)
+        return torch.cat(out_list, dim=2), n_win
+
+    @torch.no_grad()
+    def score_probe_blocks(
+        self,
+        q_pre: torch.Tensor,
+        *,
+        scaling: float = 1.0,
+        include_window: bool = True,
+        center_bath: str = "unit_centered",
+    ) -> tuple[torch.Tensor, int, int]:
+        """Read-only per-query-head Pre-RoPE IR radar scoring across archived (+ optional window) blocks.
+
+        Strictly zero-mutation: never modifies archive slabs, bath sums, IVF state, or decode locks.
+        Returns ``(scores [B, n_q, L_p, n_tot] fp32, n_archived_blocks, n_window_blocks)``.
+        """
+        if self.is_dense_override or not self.is_global:
+            B_b, n_q, L_p, _ = q_pre.shape
+            return torch.empty((B_b, n_q, L_p, 0), device=q_pre.device, dtype=torch.float32), 0, 0
+
+        B_b, n_q, L_p, d_h = q_pre.shape
+        dev = q_pre.device
+        n_b = self.num_archived_blocks
+        m_sub_cfg = int(self.config.radar_subblocks)
+
+        arch_rad: torch.Tensor | None = None
+        m_sub = 1
+        if n_b > 0:
+            if m_sub_cfg > 1 and len(self.radar_sub_pre) == n_b * m_sub_cfg:
+                arch_rad = self.radar_sub_pre.as_tensor(dev, dtype=torch.float32)
+                m_sub = m_sub_cfg
+            elif len(self.radar_centroids_pre) == n_b:
+                arch_rad = self.radar_centroids_pre.as_tensor(dev, dtype=torch.float32)
+                m_sub = 1
+            elif m_sub_cfg > 1 and len(self.radar_sub_lab) == n_b * m_sub_cfg:
+                arch_rad = self.radar_sub_lab.as_tensor(dev, dtype=torch.float32)
+                m_sub = m_sub_cfg
+            elif len(self.radar_centroids_lab) == n_b:
+                arch_rad = self.radar_centroids_lab.as_tensor(dev, dtype=torch.float32)
+                m_sub = 1
+        else:
+            m_sub = m_sub_cfg
+
+        win_rad: torch.Tensor | None = None
+        n_win = 0
+        if include_window:
+            win_rad, n_win = self._window_block_pre_ir_centroids(device=dev, m_sub=m_sub)
+
+        if arch_rad is None and win_rad is None:
+            return torch.empty((B_b, n_q, L_p, 0), device=dev, dtype=torch.float32), 0, 0
+        if arch_rad is not None and win_rad is not None:
+            rad = torch.cat([arch_rad, win_rad], dim=2)
+        else:
+            rad = arch_rad if arch_rad is not None else win_rad
+            assert rad is not None
+
+        n_tot = n_b + n_win
+        n_kv = int(rad.shape[1])
+        n_groups = max(1, n_q // n_kv)
+
+        # Apply strictly read-only bath centering on IR coordinates
+        ir_m = self.ir_mask.to(device=dev).view(1, 1, 1, d_h)
+        rad_ir = torch.where(ir_m, rad, torch.zeros_like(rad))
+        if center_bath == "unit_centered" and rad_ir.shape[2] > 1:
+            mu = rad_ir.mean(dim=2, keepdim=True)
+            rad_eff = F.normalize(rad_ir - mu, dim=-1, eps=1e-6)
+        elif center_bath == "schur_proj" and rad_ir.shape[2] > 1:
+            mu_hat = F.normalize(rad_ir.mean(dim=2, keepdim=True), dim=-1, eps=1e-6)
+            rad_eff = rad_ir - (rad_ir * mu_hat).sum(dim=-1, keepdim=True) * mu_hat
+        else:
+            rad_eff = rad_ir
+
+        q_ir = torch.where(ir_m, q_pre.float(), torch.zeros_like(q_pre, dtype=torch.float32))
+        q_g = q_ir.reshape(B_b, n_kv, n_groups * L_p, d_h)
+        if dev.type == "cuda":
+            raw_sc = torch.matmul(q_g.half(), rad_eff.half().transpose(-2, -1)).float() * float(scaling)
+        else:
+            raw_sc = torch.matmul(q_g, rad_eff.transpose(-2, -1)) * float(scaling)
+
+        if m_sub > 1:
+            sc_blk = raw_sc.reshape(B_b, n_kv, n_groups, L_p, n_tot, m_sub).amax(dim=5)
+        else:
+            sc_blk = raw_sc.reshape(B_b, n_kv, n_groups, L_p, n_tot)
+        return sc_blk.reshape(B_b, n_q, L_p, n_tot), n_b, n_win
+
+    @torch.no_grad()
+    def score_probe_keys(
+        self,
+        k_pre: torch.Tensor,
+        *,
+        include_window: bool = True,
+        center_bath: str = "unit_centered",
+    ) -> tuple[torch.Tensor, int, int]:
+        """Read-only symmetric Pre-RoPE IR entity-key resonance across archived (+ optional window) blocks.
+
+        Projects both the probe keys ``k_pre [B, n_kv, L_p, d_h]`` and archived IR (sub-)block centroids
+        onto the same bath-centered Pre-RoPE IR hypersphere, capturing exact entity-identity matches
+        across declarative multi-hop clauses without mutating any cache state.
+        Returns ``(scores [B, n_kv, L_p, n_tot] fp32, n_archived_blocks, n_window_blocks)``.
+        """
+        if self.is_dense_override or not self.is_global:
+            B_b, n_kv, L_p, _ = k_pre.shape
+            return torch.empty((B_b, n_kv, L_p, 0), device=k_pre.device, dtype=torch.float32), 0, 0
+
+        B_b, n_kv, L_p, d_h = k_pre.shape
+        dev = k_pre.device
+        n_b = self.num_archived_blocks
+        m_sub_cfg = int(self.config.radar_subblocks)
+
+        arch_rad: torch.Tensor | None = None
+        m_sub = 1
+        if n_b > 0:
+            if m_sub_cfg > 1 and len(self.radar_sub_pre) == n_b * m_sub_cfg:
+                arch_rad = self.radar_sub_pre.as_tensor(dev, dtype=torch.float32)
+                m_sub = m_sub_cfg
+            elif len(self.radar_centroids_pre) == n_b:
+                arch_rad = self.radar_centroids_pre.as_tensor(dev, dtype=torch.float32)
+                m_sub = 1
+            elif m_sub_cfg > 1 and len(self.radar_sub_lab) == n_b * m_sub_cfg:
+                arch_rad = self.radar_sub_lab.as_tensor(dev, dtype=torch.float32)
+                m_sub = m_sub_cfg
+            elif len(self.radar_centroids_lab) == n_b:
+                arch_rad = self.radar_centroids_lab.as_tensor(dev, dtype=torch.float32)
+                m_sub = 1
+        else:
+            m_sub = m_sub_cfg
+
+        win_rad: torch.Tensor | None = None
+        n_win = 0
+        if include_window:
+            win_rad, n_win = self._window_block_pre_ir_centroids(device=dev, m_sub=m_sub)
+
+        if arch_rad is None and win_rad is None:
+            return torch.empty((B_b, n_kv, L_p, 0), device=dev, dtype=torch.float32), 0, 0
+        if arch_rad is not None and win_rad is not None:
+            rad = torch.cat([arch_rad, win_rad], dim=2)
+        else:
+            rad = arch_rad if arch_rad is not None else win_rad
+            assert rad is not None
+
+        n_tot = n_b + n_win
+        ir_m = self.ir_mask.to(device=dev).view(1, 1, 1, d_h)
+        rad_ir = torch.where(ir_m, rad, torch.zeros_like(rad))
+        k_ir = torch.where(ir_m, k_pre.float(), torch.zeros_like(k_pre, dtype=torch.float32))
+        if center_bath == "unit_centered" and rad_ir.shape[2] > 1:
+            mu = rad_ir.mean(dim=2, keepdim=True)
+            rad_eff = F.normalize(rad_ir - mu, dim=-1, eps=1e-6)
+            k_eff = F.normalize(k_ir - mu, dim=-1, eps=1e-6)
+        elif center_bath == "schur_proj" and rad_ir.shape[2] > 1:
+            mu_hat = F.normalize(rad_ir.mean(dim=2, keepdim=True), dim=-1, eps=1e-6)
+            rad_eff = F.normalize(rad_ir - (rad_ir * mu_hat).sum(dim=-1, keepdim=True) * mu_hat, dim=-1, eps=1e-6)
+            k_eff = F.normalize(k_ir - (k_ir * mu_hat).sum(dim=-1, keepdim=True) * mu_hat, dim=-1, eps=1e-6)
+        else:
+            rad_eff = F.normalize(rad_ir, dim=-1, eps=1e-6)
+            k_eff = F.normalize(k_ir, dim=-1, eps=1e-6)
+
+        if dev.type == "cuda":
+            raw_sc = torch.matmul(k_eff.half(), rad_eff.half().transpose(-2, -1)).float()
+        else:
+            raw_sc = torch.matmul(k_eff, rad_eff.transpose(-2, -1))
+
+        if m_sub > 1:
+            sc_blk = raw_sc.reshape(B_b, n_kv, L_p, n_tot, m_sub).amax(dim=4)
+        else:
+            sc_blk = raw_sc.reshape(B_b, n_kv, L_p, n_tot)
+        return sc_blk, n_b, n_win
+
+    @torch.no_grad()
+    def unpack_span_pre_ir(
+        self,
+        block_indices: Sequence[int],
+        *,
+        device: torch.device | None = None,
+    ) -> torch.Tensor | None:
+        """Read-only unpack of pre-RoPE IR keys ``[T_span, d_ir]`` for a small list of block IDs.
+
+        Supports both archived cold blocks (`0 .. n_b - 1`) and trailing window blocks (`>= n_b`),
+        used by Phase B3 causal coherence-boundary snapping without mutating cache state.
+        """
+        if self.is_dense_override or not self.is_global or not block_indices:
+            return None
+        n_b = self.num_archived_blocks
+        B_blk = int(self.config.block_size)
+        dev = device if device is not None else self.ir_mask.device
+        ir_m = self.ir_mask.to(device=dev)
+        has_pre_arena = len(self.cold_blocks_pre) > 0
+        arena = self.cold_blocks_pre if has_pre_arena else self.cold_blocks
+        parts: list[torch.Tensor] = []
+        w_len = 0 if self.k_window_pre is None else int(self.k_window_pre.shape[2])
+        S_cfg = int(self.config.sink_tokens)
+        for bi in block_indices:
+            bi_i = int(bi)
+            if 0 <= bi_i < n_b and len(arena) > bi_i:
+                idx_t = torch.tensor([bi_i], dtype=torch.long, device=dev)
+                k_u, _ = arena.unpack_unique(idx_t, device=dev, dtype=torch.float32)
+                k_blk = k_u[0, :, 0, :, :]  # [n_kv, B_blk, d_h]
+                if (not has_pre_arena) and self.inv_freq is not None:
+                    pos_b = torch.arange(
+                        S_cfg + bi_i * B_blk, S_cfg + (bi_i + 1) * B_blk, device=dev, dtype=torch.float32
+                    )
+                    cs_b, sn_b = rope_cos_sin(self.inv_freq.to(device=dev), pos_b)
+                    rot_d = int(cs_b.shape[-1])
+                    k_blk = invert_rope(
+                        k_blk.unsqueeze(0),
+                        cs_b.view(1, 1, B_blk, rot_d),
+                        sn_b.view(1, 1, B_blk, rot_d),
+                    )[0]
+                k_seg = k_blk[:, :, ir_m].transpose(0, 1).reshape(B_blk, -1)
+                parts.append(k_seg)
+            elif bi_i >= n_b and self.k_window_pre is not None and w_len > 0:
+                wi = bi_i - n_b
+                t0 = wi * B_blk
+                t1 = min(w_len, t0 + B_blk)
+                if t0 < t1:
+                    kw = self.k_window_pre[0, :, t0:t1, :].detach().to(device=dev, dtype=torch.float32)
+                    k_seg = kw[:, :, ir_m].transpose(0, 1).reshape(t1 - t0, -1)
+                    parts.append(k_seg)
+        if not parts:
+            return None
+        return torch.cat(parts, dim=0)
+
     def unfold_blocks(
         self,
         top_blk: torch.Tensor,
@@ -1677,7 +1935,38 @@ class FoldKVCache(Cache):
         ]
         self.band_discovery_report: Any = None
         self._bulk_prefill_active: bool = False
+        self._bypass_active: bool = False
+        self._read_only_probe_active: bool = False
         super().__init__(layers=layers)
+
+    @contextmanager
+    def bypass(self) -> Iterator["FoldKVCache"]:
+        """Temporarily bypass attached FoldKV attention hooks without mutating cache state.
+
+        Allows standalone read-only probes, silent mirror-symmetric deliberation, and compact
+        clean-desk generation to run on the same attached model while leaving the archived
+        long-context ``FoldKVCache`` bit-exact and untouched.
+        """
+        prev = self._bypass_active
+        self._bypass_active = True
+        try:
+            yield self
+        finally:
+            self._bypass_active = prev
+
+    @contextmanager
+    def read_only_probe(self) -> Iterator["FoldKVCache"]:
+        """Allow forward passes to attend read-only against this ``FoldKVCache`` with ZERO state mutation.
+
+        Query/probe tokens attend causally to sinks, unfolded cold blocks, sliding window, and themselves,
+        while skipping ``append_tokens``, block eviction, dense slab expansion, and decode-lock updates.
+        """
+        prev = self._read_only_probe_active
+        self._read_only_probe_active = True
+        try:
+            yield self
+        finally:
+            self._read_only_probe_active = prev
 
     @contextmanager
     def bulk_prefill(self) -> Iterator["FoldKVCache"]:

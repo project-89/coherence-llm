@@ -1,0 +1,479 @@
+"""Comprehensive unit & invariant tests for Goal B (`FoldReasoningEngine`: B1 + B2 + B3)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+from transformers import Qwen3Config, Qwen3ForCausalLM
+
+from coherence_llm.living import (
+    FoldReasoningConfig,
+    FoldReasoningEngine,
+    compute_coherence_boundaries,
+    compute_energy_uncertainty,
+    discover_fold_radar_layers,
+    fold_probe_layer_energies,
+    snap_block_to_coherence_boundaries,
+)
+from coherence_llm.memory import FoldKVCache, FoldKVConfig, attach_fold_memory
+from coherence_llm.runtime import pack_model_clr_tq
+
+
+class _DummyTokenizer:
+    eos_token_id = 2
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+        if text == "\n":
+            return [13]
+        return [10 + (ord(c) % 80) for c in text[:24]]
+
+    def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+        return " ".join(str(x) for x in ids)
+
+
+def _tiny_qwen3(seed: int = 17, num_layers: int = 4) -> Qwen3ForCausalLM:
+    torch.manual_seed(seed)
+    cfg = Qwen3Config(
+        vocab_size=256,
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=num_layers,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=32,
+        max_position_embeddings=512,
+    )
+    model = Qwen3ForCausalLM(cfg).eval()
+    return model
+
+
+def test_fold_probe_layer_energies_scale_invariance_sink_immunity_and_seam_pad():
+    rng = np.random.default_rng(42)
+    H, Lp, nb = 8, 16, 128
+    base = rng.normal(0.0, 0.5, size=(H, Lp, nb)).astype(np.float32)
+
+    # Inject a persistent generic magnet hub at block 5 across ALL probe tokens
+    base[:, :, 5] += 8.0
+    # Inject a sharp transient entity spike at probe token 7 straddling blocks 60 & 61
+    base[:2, 7, 60] += 10.0
+    base[:2, 7, 61] += 9.8
+
+    u1, b1 = fold_probe_layer_energies(base, head_agg="top2", pad=1, z_thresh=1.5)
+    # Exact scale + shift invariance
+    u2, b2 = fold_probe_layer_energies(base * 50.0 + 123.4, head_agg="top2", pad=1, z_thresh=1.5)
+    assert np.allclose(u1, u2, atol=1e-5, rtol=1e-4)
+    assert np.allclose(b1, b2, atol=1e-5, rtol=1e-4)
+
+    # Magnet sink (block 5) is canceled; seam-straddling target (blocks 60/61) wins cleanly!
+    assert int(np.argmax(u1)) in (60, 61)
+    assert u1[60] > 10.0 * u1[5]
+    assert u1[61] > 10.0 * u1[5]
+
+    # Excluded block isolation: excluding block 60 & 61 zeroes them and leaves no NaN
+    u_ex, b_ex = fold_probe_layer_energies(base, excluded={60, 61}, head_agg="top2", pad=1, z_thresh=1.5)
+    assert u_ex[60] == 0.0 and u_ex[61] == 0.0
+    assert b_ex[60] == 0.0 and b_ex[61] == 0.0
+    assert np.all(np.isfinite(u_ex)) and np.all(np.isfinite(b_ex))
+
+
+def test_fold_probe_multi_basin_conflict_and_uncertainty_telemetry():
+    rng = np.random.default_rng(7)
+    H, Lp, nb = 8, 12, 128
+    scores = rng.normal(0.0, 0.4, size=(H, Lp, nb)).astype(np.float32)
+
+    # 8 competing candidate blocks all match an entity at tokens 4 & 5 (e.g. 8 records of "Unit Zortak")
+    competing = [10, 24, 39, 52, 67, 81, 95, 112]
+    for blk in competing:
+        scores[:3, 4:6, blk] += 6.5
+
+    u_e, b_e = fold_probe_layer_energies(scores, head_agg="top2", pad=1, z_thresh=1.5)
+    top8 = set(np.argsort(-b_e)[:8].tolist())
+    assert top8 == set(competing)
+
+    pr, margin, peak = compute_energy_uncertainty(b_e, top_m=32, pad=1)
+    assert peak > 1.0
+    assert pr >= 6.0  # High PR signals multi-basin competition!
+    assert margin < 0.25  # Low margin signals unsettled conflict!
+
+
+def test_compute_coherence_boundaries_strict_causality_and_phase_shifts():
+    rng = np.random.default_rng(99)
+    d = 32
+    # Piecewise-constant semantic segments with sharp orthogonal phase shifts at 24, 54, 78
+    seg_lens = [24, 30, 24, 32]
+    dirs = rng.normal(size=(len(seg_lens), d))
+    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+    chunks = [
+        dirs[i][None, :] + 0.08 * rng.normal(size=(L, d))
+        for i, L in enumerate(seg_lens)
+    ]
+    k_full = np.concatenate(chunks, axis=0).astype(np.float32)
+
+    spans_full = compute_coherence_boundaries(k_full, b_min=16, b_max=48, win=4, z_thresh=0.8)
+    assert spans_full[0][0] == 0
+    assert spans_full[-1][1] == len(k_full)
+    # Every internal cut must cover contiguously with no gaps/overlaps
+    for i in range(len(spans_full) - 1):
+        assert spans_full[i][1] == spans_full[i + 1][0]
+
+    # Strict causality: appending arbitrary adversarial future tokens after prefix_cut
+    # MUST produce bit-identical cuts for every span completely inside [0, prefix_cut)
+    prefix_cut = 70
+    k_pert = k_full.copy()
+    k_pert[prefix_cut:] = rng.normal(size=(len(k_full) - prefix_cut, d)).astype(np.float32) * 10.0
+    spans_pert = compute_coherence_boundaries(k_pert, b_min=16, b_max=48, win=4, z_thresh=0.8)
+    inner_full = [s for s in spans_full if s[1] < prefix_cut]
+    inner_pert = [s for s in spans_pert if s[1] < prefix_cut]
+    assert inner_full == inner_pert and len(inner_full) >= 2
+
+    # True phase-shift boundaries (24, 54, 78) should be tracked closely (within causal window w=4)
+    cuts = [e for _, e in spans_full[:-1]]
+    for true_b in (24, 54, 78):
+        assert min(abs(c - true_b) for c in cuts) <= 6
+
+
+@pytest.mark.parametrize("rebase_positions", [True, False])
+def test_fold_reasoning_zero_cache_mutation_and_boundary_snapping(rebase_positions: bool):
+    model = _tiny_qwen3(seed=101, num_layers=4)
+    tok = _DummyTokenizer()
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        keep_inactive_radars=False,
+        rebase_positions=rebase_positions,
+        offload_cold_to_cpu=False,
+    )
+    cache = FoldKVCache.from_model(model, config=cfg)
+
+    torch.manual_seed(7)
+    doc_ids = torch.randint(10, 200, (148,)).tolist()
+    q_ids = torch.randint(10, 200, (12,)).tolist()
+
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+
+        # Snapshot exact cache state before reasoning
+        seq_before = cache.get_seq_length()
+        stats_before = cache.memory_stats()
+        l2 = cache.get_layer(2)
+        kw_before = l2.k_window_pre.clone()
+        rad_before = l2.radar_sub_pre.as_tensor(torch.device("cpu")).clone() if len(l2.radar_sub_pre) else None
+
+        # Verify cold-archive boundary snapping works on BOTH rebased & lab-frame caches without mutation
+        s_sn, e_sn = snap_block_to_coherence_boundaries(cache, 2, len(doc_ids), probe_layers=(1, 2, 3), max_snap=8)
+        assert 4 <= s_sn < e_sn <= len(doc_ids)
+
+        # Force both deliberation + multi-hop wavefront + clean-desk generation inside active attach_fold_memory!
+        rcfg = FoldReasoningConfig(
+            max_hops=3,
+            enable_deliberation=True,
+            delib_pr_thresh=0.0,  # guarantee deliberation path runs
+            delib_margin_thresh=1.0,
+            delib_max_candidates=6,
+            min_hop_energy=0.0,
+            min_hop_raw_peak=0.0,
+            hop_stop_ratio=0.0,
+            use_coherence_snap=True,
+            max_snap=6,
+            seam_halo=4,
+        )
+        engine = FoldReasoningEngine(
+            model, tok, fold_q2_layers=(1, 2, 3), q3_layers=(2, 3), config=rcfg, auto_discover=False
+        )
+        res = engine.answer(cache, doc_ids, q_ids, max_new_tokens=6)
+
+        assert len(res.generated_ids) > 0
+        assert res.deliberation_triggered is True
+        assert res.deliberation_passes >= 2
+        assert res.hops_executed >= 2
+        assert res.desk_tokens > len(q_ids)
+
+        # STRICT ZERO-MUTATION ASSERTION: cache is bit-exact untouched!
+        assert cache.get_seq_length() == seq_before
+        stats_after = cache.memory_stats()
+        assert stats_after["archived_blocks_per_layer"] == stats_before["archived_blocks_per_layer"]
+        assert stats_after["cold_occupied_mib"] == stats_before["cold_occupied_mib"]
+        assert torch.equal(l2.k_window_pre, kw_before)
+        if rad_before is not None:
+            assert torch.equal(l2.radar_sub_pre.as_tensor(torch.device("cpu")), rad_before)
+
+
+def test_fold_reasoning_packed_tq_and_discovery_and_batch_guard():
+    model = _tiny_qwen3(seed=202, num_layers=4)
+    tok = _DummyTokenizer()
+    # Pack linear weights with v1.1 PackedTQLinear to verify seamless Goal A + Goal B unification!
+    pack_model_clr_tq(
+        model,
+        bits_attn=4,
+        bits_attn_o=4,
+        bits_ffn_read=4,
+        bits_ffn_down=4,
+        bits_boundary=4,
+        bits_low_kick=None,
+        block_size=64,
+    )
+
+    rep = discover_fold_radar_layers(model, tok, k_fold_q2=2, k_q3=2, skip_layers=(0,))
+    assert len(rep.fold_q2_layers) >= 1
+    assert 0 not in rep.fold_q2_layers
+    assert len(rep.q3_layers) >= 1
+
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    cache = FoldKVCache.from_model(model, config=cfg)
+    doc_ids = torch.randint(10, 200, (120,)).tolist()
+    q_ids = torch.randint(10, 200, (10,)).tolist()
+
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+        engine = FoldReasoningEngine(model, tok, band_report=rep, config=FoldReasoningConfig(max_hops=2))
+        res = engine.answer(cache, doc_ids, q_ids, max_new_tokens=4)
+        assert len(res.generated_ids) > 0
+        assert cache.get_seq_length() == len(doc_ids)
+
+    # Verify fail-closed batch_size > 1 guard
+    cache_b2 = FoldKVCache.from_model(model, config=cfg)
+    with attach_fold_memory(model, cache_b2):
+        with cache_b2.bulk_prefill():
+            model(
+                input_ids=torch.tensor([doc_ids, doc_ids], dtype=torch.long),
+                past_key_values=cache_b2,
+                use_cache=True,
+            )
+        engine = FoldReasoningEngine(model, tok, band_report=rep)
+        with pytest.raises(ValueError, match="batch_size == 1"):
+            engine.answer(cache_b2, doc_ids, q_ids, max_new_tokens=4)
+
+
+def test_fold_reasoning_sharp_lock_skips_deliberation_and_delib_rejects_distractors(monkeypatch):
+    model = _tiny_qwen3(seed=303, num_layers=4)
+    tok = _DummyTokenizer()
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    cache = FoldKVCache.from_model(model, config=cfg)
+    doc_ids = torch.randint(10, 200, (148,)).tolist()
+    q_ids = torch.randint(10, 200, (10,)).tolist()
+
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+
+        # Case A: Sharp single-basin lock on block 3, followed by leaf silence on Wave 2 -> 0 deliberation passes & halts at 1 hop!
+        engine_a = FoldReasoningEngine(
+            model,
+            tok,
+            fold_q2_layers=(1, 2, 3),
+            q3_layers=(2, 3),
+            config=FoldReasoningConfig(
+                max_hops=4,
+                enable_deliberation=True,
+                use_stage2_q2_lock=False,
+                min_hop_energy=0.5,
+            ),
+            auto_discover=False,
+        )
+        call_n = {"n": 0}
+
+        def _fake_probe_sharp(_cache, _sink, _probe, *, probe_layers, excluded=None):
+            call_n["n"] += 1
+            n_tot = 9
+            u = np.zeros(n_tot, dtype=np.float64)
+            b = np.zeros(n_tot, dtype=np.float64)
+            if call_n["n"] == 1:
+                u[3] = 5.0
+                b[3] = 5.0
+            else:
+                # Leaf noise below min_hop_energy
+                u[1] = 0.05
+                b[1] = 0.05
+            return u, b, n_tot
+
+        monkeypatch.setattr(engine_a, "probe_archive", _fake_probe_sharp)
+        res_a = engine_a.answer(cache, doc_ids, q_ids, max_new_tokens=4)
+        assert res_a.deliberation_triggered is False
+        assert res_a.deliberation_passes == 0
+        assert res_a.selected_blocks == [3]
+        assert res_a.hops_executed == 1
+        assert res_a.wave_telemetry[-1].halted_leaf is True
+
+        # Case B: Multi-basin conflict triggers Mirror Deliberation -> rejected distractors stay permanently excluded on Wave 2!
+        engine_b = FoldReasoningEngine(
+            model,
+            tok,
+            fold_q2_layers=(1, 2, 3),
+            q3_layers=(2, 3),
+            config=FoldReasoningConfig(
+                max_hops=2,
+                enable_deliberation=True,
+                use_stage2_q2_lock=False,
+                delib_max_candidates=4,
+                delib_winner_margin=0.0,  # force clean-winner distractor rejection
+                min_hop_energy=0.2,
+                hop_stop_ratio=0.1,
+                probe_seam=0,
+                seam_halo=0,
+                use_coherence_snap=False,
+            ),
+            auto_discover=False,
+        )
+        seen_excluded: list[set[int]] = []
+
+        def _fake_probe_conflict(_cache, _sink, _probe, *, probe_layers, excluded=None):
+            n_tot = 9
+            u = np.zeros(n_tot, dtype=np.float64)
+            b = np.zeros(n_tot, dtype=np.float64)
+            if excluded is None:
+                # 4 equally bright competing candidates {1, 3, 5, 7} -> PR=4, margin=0 -> triggers deliberation!
+                for idx in (1, 3, 5, 7):
+                    b[idx] = 4.0
+                    u[idx] = 0.2
+            else:
+                seen_excluded.append(set(excluded))
+                # Even if Wave 2 tries to fire on unexcluded blocks, verify rejected candidates ARE in `excluded`!
+                for idx in range(n_tot):
+                    if idx not in excluded:
+                        u[idx] = 0.05
+                if 6 not in excluded:
+                    u[6] = 3.0
+                    b[6] = 3.0
+            return u, b, n_tot
+
+        monkeypatch.setattr(engine_b, "probe_archive", _fake_probe_conflict)
+        res_b = engine_b.answer(cache, doc_ids, q_ids, max_new_tokens=4)
+        assert res_b.deliberation_triggered is True
+        assert res_b.deliberation_passes >= 2
+        assert len(seen_excluded) == 1
+        # All 4 delib candidates (1 winner + 3 rejected distractors) MUST be excluded on Wave 2!
+        assert {1, 3, 5, 7}.issubset(seen_excluded[0])
+        # Only 1 winner from {1,3,5,7} + hop-2 target 6 may appear in selected_blocks (zero rejected distractors!)
+        assert len(set(res_b.selected_blocks) & {1, 3, 5, 7}) == 1
+        assert 6 in res_b.selected_blocks
+
+
+@pytest.mark.parametrize("rebase", [False, True])
+@pytest.mark.parametrize("dense_first", [0, 1])
+def test_read_only_probe_and_score_probe_keys_zero_mutation(rebase: bool, dense_first: int):
+    model = _tiny_qwen3(seed=404 + int(rebase) * 10 + dense_first, num_layers=4)
+    tok = _DummyTokenizer()
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=dense_first,
+        rebase_positions=rebase,
+        decode_lock_chart=True,
+        offload_cold_to_cpu=False,
+    )
+    cache = FoldKVCache.from_model(model, config=cfg)
+    doc_ids = torch.randint(10, 200, (148,)).tolist()
+    q_ids = torch.randint(10, 200, (12,)).tolist()
+
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+
+        # Snapshot exact cache state before read-only probing
+        seq_before = cache.get_seq_length()
+        snap = []
+        for li in range(4):
+            ly = cache.get_layer(li)
+            snap.append(
+                (
+                    ly.total_tokens,
+                    ly.archived_tokens,
+                    ly.num_archived_blocks,
+                    None if ly.k_window is None else ly.k_window.detach().clone(),
+                    None if ly.v_window is None else ly.v_window.detach().clone(),
+                    None if ly.k_window_pre is None else ly.k_window_pre.detach().clone(),
+                    ly.last_adaptive_k_max,
+                )
+            )
+
+        # Run read-only FoldKV probe directly
+        with cache.read_only_probe():
+            out_ro = model(input_ids=torch.tensor([q_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+            assert torch.isfinite(out_ro.logits).all()
+
+        # Verify score_probe_keys on a folded layer
+        folded_li = max(1, dense_first)
+        ly_f = cache.get_layer(folded_li)
+        k_dummy = torch.randn((1, 2, 6, 32), dtype=torch.float32)
+        sc_k, n_b, n_w = ly_f.score_probe_keys(k_dummy, include_window=True, center_bath="unit_centered")
+        assert sc_k.shape == (1, 2, 6, n_b + n_w)
+        assert n_b > 0 and n_w > 0
+        assert torch.isfinite(sc_k).all()
+
+        # Verify bit-exact zero mutation across all layers
+        assert cache.get_seq_length() == seq_before
+        for li, (tt, at, nb, kw, vw, kwp, akm) in enumerate(snap):
+            ly = cache.get_layer(li)
+            assert ly.total_tokens == tt
+            assert ly.archived_tokens == at
+            assert ly.num_archived_blocks == nb
+            assert ly.last_adaptive_k_max == akm
+            if kw is not None:
+                assert torch.equal(ly.k_window, kw)
+            if vw is not None:
+                assert torch.equal(ly.v_window, vw)
+            if kwp is not None:
+                assert torch.equal(ly.k_window_pre, kwp)
+
+    # Also verify FoldReasoningEngine works cleanly OUTSIDE attach_fold_memory with zero mutation!
+    engine = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=tuple(range(dense_first, 4)),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, enable_deliberation=True, use_coherence_snap=True),
+        auto_discover=False,
+    )
+    res_outside = engine.answer(cache, doc_ids, q_ids, max_new_tokens=4)
+    assert len(res_outside.generated_ids) > 0
+    assert cache.get_seq_length() == seq_before
+    for li, (tt, at, nb, kw, vw, kwp, akm) in enumerate(snap):
+        ly = cache.get_layer(li)
+        assert ly.total_tokens == tt and ly.archived_tokens == at and ly.num_archived_blocks == nb
+        if kw is not None:
+            assert torch.equal(ly.k_window, kw)

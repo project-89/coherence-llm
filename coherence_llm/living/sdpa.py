@@ -28,7 +28,9 @@ class LivingSDPAState:
     bias_tensor: torch.Tensor | None = None     # [B, 1, 1, kv_pre_len] additive log-confinement bias
     prefill_4d_mask: torch.Tensor | None = None # [B, 1, pre_cut, pre_cut] additive isolation mask
     mask_radar_with_bias: bool = False          # Apply bias_tensor before softmax inside radar (for Wavefront exclusion)
+    capture_tok_peak: bool = False              # Optional per-token max radar probability [B, kv_pre_len] for focused bridge probing
     radar_obs: dict[int, torch.Tensor] = field(default_factory=dict)  # layer -> [B, H_q, L_q, nb] float32
+    tok_radar_obs: dict[int, torch.Tensor] = field(default_factory=dict)  # layer -> [B, kv_pre_len] float32
 
     def reset(self) -> None:
         self.active = False
@@ -40,7 +42,9 @@ class LivingSDPAState:
         self.bias_tensor = None
         self.prefill_4d_mask = None
         self.mask_radar_with_bias = False
+        self.capture_tok_peak = False
         self.radar_obs = {}
+        self.tok_radar_obs = {}
 
 
 LIVING_SDPA_STATE = LivingSDPAState()
@@ -161,6 +165,10 @@ def coherence_living_sdpa(
             obs_full.scatter_reduce_(3, idx, aw_pre, reduce="amax", include_self=True)
             probs = torch.exp(obs_full[:, :, :, 1:] - lse)
             st.radar_obs[lidx] = torch.nan_to_num(probs, nan=0.0, posinf=0.0, neginf=0.0).detach()
+            if st.capture_tok_peak:
+                # Per-token max softmax probability across heads & probe tokens [B, kv_pre_len] (zero extra matmul!)
+                tok_p = torch.exp(aw_pre - lse).amax(dim=(1, 2))
+                st.tok_radar_obs[lidx] = torch.nan_to_num(tok_p, nan=0.0, posinf=0.0, neginf=0.0).detach()
 
     # 2. Additive mask composition (4D prefill isolation OR living confinement bias OR stock SDPA)
     em = attention_mask[:, :, :, :T_k] if attention_mask is not None else None

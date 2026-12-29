@@ -157,20 +157,23 @@ def _make_fold_attention_forward(
         pkv = cache if cache is not None else (past_key_values if past_key_values is not None else past_key_value)
         if pkv is None:
             pkv = bound_cache
-        if not isinstance(pkv, FoldKVCache):
+        if not isinstance(pkv, FoldKVCache) or getattr(pkv, "_bypass_active", False):
             fwd_kwargs = dict(
                 position_embeddings=position_embeddings,
                 attention_mask=attention_mask,
                 cache_position=cache_position,
                 **kwargs,
             )
-            if cache is not None:
+            if cache is not None and not isinstance(cache, FoldKVCache):
                 fwd_kwargs["cache"] = cache
-            if past_key_values is not None:
+            if past_key_values is not None and not isinstance(past_key_values, FoldKVCache):
                 fwd_kwargs["past_key_values"] = past_key_values
+            if past_key_value is not None and not isinstance(past_key_value, FoldKVCache):
+                fwd_kwargs["past_key_value"] = past_key_value
             return orig_forward(hidden_states, **fwd_kwargs)
 
         layer_cache: FoldKVLayer = pkv.get_layer(layer_idx)
+        ro_flag = bool(getattr(pkv, "_read_only_probe_active", False))
         if not layer_cache.is_global:
             fwd_kwargs = dict(
                 position_embeddings=position_embeddings,
@@ -182,7 +185,11 @@ def _make_fold_attention_forward(
                 fwd_kwargs["cache"] = cache
             if past_key_values is not None:
                 fwd_kwargs["past_key_values"] = past_key_values
-            return orig_forward(hidden_states, **fwd_kwargs)
+            prev_toks = layer_cache.total_tokens if ro_flag else -1
+            res_ng = orig_forward(hidden_states, **fwd_kwargs)
+            if ro_flag and layer_cache.total_tokens != prev_toks:
+                layer_cache.crop(prev_toks)
+            return res_ng
 
         _validate_attention_mask(attention_mask)
 
@@ -249,47 +256,61 @@ def _make_fold_attention_forward(
             else:
                 q_dense, k_dense = q_lab, k_lab
 
-            layer_cache.append_tokens(k_dense, v_raw)
-            assert layer_cache.k_window is not None and layer_cache.v_window is not None
-            L_kv = int(layer_cache.k_window.shape[2])
+            if ro_flag:
+                k_d_use = (
+                    torch.cat([layer_cache.k_window, k_dense], dim=2)
+                    if layer_cache.k_window is not None
+                    else k_dense
+                )
+                v_d_use = (
+                    torch.cat([layer_cache.v_window, v_raw], dim=2)
+                    if layer_cache.v_window is not None
+                    else v_raw
+                )
+            else:
+                layer_cache.append_tokens(k_dense, v_raw)
+                assert layer_cache.k_window is not None and layer_cache.v_window is not None
+                k_d_use = layer_cache.k_window
+                v_d_use = layer_cache.v_window
+            L_kv = int(k_d_use.shape[2])
             sdpa_kw: dict[str, Any] = {"scale": scaling}
             if L_q == 1:
                 if _SDPA_HAS_ENABLE_GQA and n_groups > 1:
                     attn_out = F.scaled_dot_product_attention(
-                        q_dense, layer_cache.k_window, layer_cache.v_window, is_causal=False, enable_gqa=True, **sdpa_kw
+                        q_dense, k_d_use, v_d_use, is_causal=False, enable_gqa=True, **sdpa_kw
                     )
                 elif n_groups > 1:
                     attn_out = torch.empty_like(q_dense)
                     for g in range(n_groups):
                         attn_out[:, g::n_groups] = F.scaled_dot_product_attention(
                             q_dense[:, g::n_groups].contiguous(),
-                            layer_cache.k_window,
-                            layer_cache.v_window,
+                            k_d_use,
+                            v_d_use,
                             is_causal=False,
                             **sdpa_kw,
                         )
                 else:
                     attn_out = F.scaled_dot_product_attention(
-                        q_dense, layer_cache.k_window, layer_cache.v_window, is_causal=False, **sdpa_kw
+                        q_dense, k_d_use, v_d_use, is_causal=False, **sdpa_kw
                     )
             elif L_kv == L_q:
                 if _SDPA_HAS_ENABLE_GQA and n_groups > 1:
                     attn_out = F.scaled_dot_product_attention(
-                        q_dense, layer_cache.k_window, layer_cache.v_window, is_causal=True, enable_gqa=True, **sdpa_kw
+                        q_dense, k_d_use, v_d_use, is_causal=True, enable_gqa=True, **sdpa_kw
                     )
                 elif n_groups > 1:
                     attn_out = torch.empty_like(q_dense)
                     for g in range(n_groups):
                         attn_out[:, g::n_groups] = F.scaled_dot_product_attention(
                             q_dense[:, g::n_groups].contiguous(),
-                            layer_cache.k_window,
-                            layer_cache.v_window,
+                            k_d_use,
+                            v_d_use,
                             is_causal=True,
                             **sdpa_kw,
                         )
                 else:
                     attn_out = F.scaled_dot_product_attention(
-                        q_dense, layer_cache.k_window, layer_cache.v_window, is_causal=True, **sdpa_kw
+                        q_dense, k_d_use, v_d_use, is_causal=True, **sdpa_kw
                     )
             else:
                 # Causal chunked prefill against prior dense history + causal current chunk.
@@ -304,15 +325,59 @@ def _make_fold_attention_forward(
                     for g in range(n_groups):
                         attn_out[:, g::n_groups] = F.scaled_dot_product_attention(
                             q_dense[:, g::n_groups].contiguous(),
-                            layer_cache.k_window,
-                            layer_cache.v_window,
+                            k_d_use,
+                            v_d_use,
                             attn_mask=mask,
                             **sdpa_kw,
                         )
                 else:
                     attn_out = F.scaled_dot_product_attention(
-                        q_dense, layer_cache.k_window, layer_cache.v_window, attn_mask=mask, **sdpa_kw
+                        q_dense, k_d_use, v_d_use, attn_mask=mask, **sdpa_kw
                     )
+            attn_out = attn_out.transpose(1, 2).reshape(B_batch, L_q, -1).contiguous()
+            return self.o_proj(attn_out), None
+
+        if ro_flag:
+            start_pos = layer_cache.total_tokens
+            pos_full = (
+                cache_position.detach().to(device="cpu", dtype=torch.float32).reshape(-1)
+                if (cache_position is not None and cache_position.numel() == L_q)
+                else torch.arange(start_pos, start_pos + L_q, device="cpu", dtype=torch.float32)
+            )
+            saved_telemetry = (
+                layer_cache._last_ivf_scanned_val,
+                layer_cache._last_unique_unfolded_val,
+                layer_cache._last_radar_pr_val,
+                layer_cache._last_adaptive_k_val,
+                layer_cache.last_adaptive_k_max,
+            )
+            try:
+                attn_out = _step_chunk_attention(
+                    layer_cache=layer_cache,
+                    q_lab_c=q_lab,
+                    q_pre_c=q_pre,
+                    k_lab_c=k_lab,
+                    k_pre_c=k_pre,
+                    v_c=v_raw,
+                    pos_c=pos_full,
+                    n_q=n_q,
+                    n_kv=n_kv,
+                    n_groups=n_groups,
+                    d_h=d_h,
+                    scaling=scaling,
+                    allow_adaptive=False,
+                    k_unfold_override=None,
+                    is_decode_step=False,
+                    read_only=True,
+                )
+            finally:
+                (
+                    layer_cache._last_ivf_scanned_val,
+                    layer_cache._last_unique_unfolded_val,
+                    layer_cache._last_radar_pr_val,
+                    layer_cache._last_adaptive_k_val,
+                    layer_cache.last_adaptive_k_max,
+                ) = saved_telemetry
             attn_out = attn_out.transpose(1, 2).reshape(B_batch, L_q, -1).contiguous()
             return self.o_proj(attn_out), None
 
@@ -520,6 +585,7 @@ def _step_chunk_attention(
     allow_adaptive: bool | None = None,
     k_unfold_override: int | None = None,
     is_decode_step: bool = False,
+    read_only: bool = False,
 ) -> torch.Tensor:
     """Execute one causal chunk/decode step against FoldKVLayer (standard or Gate 17D re-based)."""
     B_batch, _, L_c, _ = q_lab_c.shape
@@ -535,7 +601,8 @@ def _step_chunk_attention(
         max_blocks_per_q: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         can_lock = (
-            is_decode_step
+            (not read_only)
+            and is_decode_step
             and L_c == 1
             and k_unfold_override is None
             and max_blocks_per_q is None
@@ -589,7 +656,7 @@ def _step_chunk_attention(
         W_prev_s = 0 if layer_cache.k_window is None else int(layer_cache.k_window.shape[2])
         W_cfg_s = layer_cache.config.window_size
         B_cfg_s = layer_cache.config.block_size
-        is_unchopped_std = (W_prev_s + L_c) > (W_cfg_s + B_cfg_s)
+        is_unchopped_std = (not read_only) and ((W_prev_s + L_c) > (W_cfg_s + B_cfg_s))
         max_blk_std: torch.Tensor | None = None
         if is_unchopped_std:
             q_i = torch.arange(L_c, device=dev)
@@ -669,7 +736,7 @@ def _step_chunk_attention(
                     sc_sw, v_sw_e, out_unf, lse_unf, work_dt=work_dt, out_dt=dt
                 )
 
-        if not already_appended:
+        if (not already_appended) and (not read_only):
             layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
         return out
 
@@ -680,7 +747,7 @@ def _step_chunk_attention(
     W_prev = 0 if layer_cache.k_window_pre is None else int(layer_cache.k_window_pre.shape[2])
     W_cfg_r = layer_cache.config.window_size
     B_cfg_r = layer_cache.config.block_size
-    is_unchopped_r = (W_prev + L_c) > (W_cfg_r + B_cfg_r)
+    is_unchopped_r = (not read_only) and ((W_prev + L_c) > (W_cfg_r + B_cfg_r))
 
     k_loc_parts: list[torch.Tensor] = []
     v_loc_parts: list[torch.Tensor] = []
@@ -872,7 +939,7 @@ def _step_chunk_attention(
                 sc_loc, v_loc_e, out_unf, lse_unf, work_dt=work_dt, out_dt=dt
             )
 
-    if not already_appended:
+    if (not already_appended) and (not read_only):
         layer_cache.append_tokens(k_lab_c, v_c, k_pre=k_pre_c, positions=pos_c)
     return out
 
