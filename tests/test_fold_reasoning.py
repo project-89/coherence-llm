@@ -635,6 +635,58 @@ def test_zero_copy_dense_ro_attention_exact_parity(n_q: int, n_kv: int, L_q: int
     assert torch.allclose(out_zc, out_ref, atol=1e-5, rtol=1e-5)
 
 
+def test_zero_copy_dense_ro_attention_fp16_large_qk_no_overflow():
+    """Regression test for R1 P0-1: FP16 inputs with unscaled |q·k| > 65,504 & large |v| must stay finite & accurate."""
+    from coherence_llm.memory.hooks import _zero_copy_dense_ro_attention
+
+    torch.manual_seed(909)
+    B, n_q, n_kv, L_past, L_q, d_h = 1, 8, 2, 1024, 16, 128
+    n_groups = n_q // n_kv
+    scaling = 1.0 / float(d_h**0.5)
+
+    # Construct FP16 Q/K whose unscaled dot product exceeds 260,000 (> 4x FP16 max 65,504) and large V (~25)
+    q = (torch.randn((B, n_q, L_q, d_h), dtype=torch.float32) * 35.0).to(torch.float16)
+    k_past = (torch.randn((B, n_kv, L_past, d_h), dtype=torch.float32) * 35.0).to(torch.float16)
+    k_past[:, :, 17, :] = q[:, 0::n_groups, 0, :] * 1.6  # guaranteed unscaled dot > 250,000!
+    v_past = (torch.randn((B, n_kv, L_past, d_h), dtype=torch.float32) * 25.0).to(torch.float16)
+    k_cur = (torch.randn((B, n_kv, L_q, d_h), dtype=torch.float32) * 35.0).to(torch.float16)
+    v_cur = (torch.randn((B, n_kv, L_q, d_h), dtype=torch.float32) * 25.0).to(torch.float16)
+
+    # Confirm the stress setup really exceeds FP16 max before scaling
+    max_unscaled = float((q.double() @ k_past.repeat_interleave(n_groups, dim=1).double().transpose(-2, -1)).abs().max())
+    assert max_unscaled > 200_000.0
+
+    # Reference in FP64
+    k_all_64 = torch.cat([k_past, k_cur], dim=2).repeat_interleave(n_groups, dim=1).double()
+    v_all_64 = torch.cat([v_past, v_cur], dim=2).repeat_interleave(n_groups, dim=1).double()
+    sc_64 = (q.double() @ k_all_64.transpose(-2, -1)) * scaling
+    q_pos = torch.arange(L_q).unsqueeze(1) + L_past
+    k_pos = torch.arange(L_past + L_q).unsqueeze(0)
+    sc_64 = sc_64.masked_fill(~(k_pos <= q_pos).view(1, 1, L_q, L_past + L_q), float("-inf"))
+    out_64 = (torch.softmax(sc_64, dim=-1) @ v_all_64).float()
+
+    devices = [torch.device("cpu")]
+    if torch.backends.mps.is_available():
+        devices.append(torch.device("mps"))
+    if torch.cuda.is_available():
+        devices.append(torch.device("cuda"))
+    for dev in devices:
+        out_zc = _zero_copy_dense_ro_attention(
+            q.to(dev),
+            k_past.to(dev),
+            v_past.to(dev),
+            k_cur.to(dev),
+            v_cur.to(dev),
+            n_groups=n_groups,
+            scaling=scaling,
+            k_tile=256,
+        )
+        assert out_zc.dtype == torch.float16
+        assert torch.isfinite(out_zc).all(), f"Non-finite output on {dev}!"
+        rel_err = float((out_zc.float().cpu() - out_64).norm() / out_64.norm().clamp_min(1e-12))
+        assert rel_err < 1e-3, f"Relative error too high on {dev}: {rel_err}"
+
+
 @pytest.mark.parametrize("rebase", [False, True])
 @pytest.mark.parametrize("cold_codec", ["kivi", "hadamard_lm"])
 def test_unpack_keys_unique_and_score_cold_blocks_tokens_zero_mutation(rebase: bool, cold_codec: str):

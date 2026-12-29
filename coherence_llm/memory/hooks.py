@@ -111,9 +111,10 @@ def _zero_copy_dense_ro_attention(
     d_v = int(v_cur.shape[-1])
     L_past = int(k_past.shape[2])
     dev, dt = q_dense.device, q_dense.dtype
-    work_dt = dt if dev.type == "cuda" else torch.float32
 
-    q_g = q_dense.to(dtype=work_dt).reshape(B_batch, n_kv, n_groups * L_q, d_h)
+    # Always accumulate scores and online-softmax value tiles in FP32 to prevent FP16 overflow
+    # on large-magnitude early-layer projections (e.g., Qwen2.5 layer 0 where unscaled |q·k| > 65,504).
+    q_g = q_dense.float().reshape(B_batch, n_kv, n_groups * L_q, d_h)
     m = torch.full((B_batch, n_kv, n_groups * L_q, 1), float("-inf"), dtype=torch.float32, device=dev)
     l = torch.zeros((B_batch, n_kv, n_groups * L_q, 1), dtype=torch.float32, device=dev)
     acc = torch.zeros((B_batch, n_kv, n_groups * L_q, d_v), dtype=torch.float32, device=dev)
@@ -123,17 +124,17 @@ def _zero_copy_dense_ro_attention(
         t1 = min(L_past, t0 + k_tile)
         kt = k_past[:, :, t0:t1, :]
         vt = v_past[:, :, t0:t1, :]
-        sc = torch.matmul(q_g, kt.to(device=dev, dtype=work_dt).transpose(-2, -1)).float() * scaling
+        sc = torch.matmul(q_g, kt.to(device=dev, dtype=torch.float32).transpose(-2, -1)) * scaling
         m_t = sc.amax(dim=-1, keepdim=True)
         m_new = torch.maximum(m, m_t)
         alpha = torch.exp(m - m_new)
         p_t = torch.exp(sc - m_new)
         l = l * alpha + p_t.sum(dim=-1, keepdim=True)
-        acc = acc * alpha + torch.matmul(p_t.to(dtype=work_dt), vt.to(device=dev, dtype=work_dt)).float()
+        acc = acc * alpha + torch.matmul(p_t, vt.to(device=dev, dtype=torch.float32))
         m = m_new
 
     # Final causal tile over the probe chunk [k_cur, v_cur]
-    sc_c = torch.matmul(q_g, k_cur.to(dtype=work_dt).transpose(-2, -1)).float() * scaling
+    sc_c = torch.matmul(q_g, k_cur.to(device=dev, dtype=torch.float32).transpose(-2, -1)) * scaling
     if L_q > 1:
         causal_triu = torch.triu(
             torch.full((L_q, L_q), float("-inf"), device=dev, dtype=torch.float32), diagonal=1
@@ -146,7 +147,7 @@ def _zero_copy_dense_ro_attention(
     alpha = torch.exp(m - m_new)
     p_c = torch.exp(sc_c - m_new)
     l = l * alpha + p_c.sum(dim=-1, keepdim=True)
-    acc = acc * alpha + torch.matmul(p_c.to(dtype=work_dt), v_cur.to(dtype=work_dt)).float()
+    acc = acc * alpha + torch.matmul(p_c, v_cur.to(device=dev, dtype=torch.float32))
 
     return (acc / l.clamp_min(1e-30)).reshape(B_batch, n_q, L_q, d_v).to(dtype=dt)
 

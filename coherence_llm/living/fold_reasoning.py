@@ -386,9 +386,9 @@ def _fold_probe_layer_energies_torch(
     """Vectorized device-native (CUDA/MPS/CPU) Boltzmann sink-free ``(unicity_e, basin_e)`` kernel.
 
     Zero Python per-token loops and zero GPU->CPU copies of ``[H, L_p, N_tot]``; matches the FP64
-    exact median/MAD + linear-interpolated ``q75`` definition within float32 roundoff (``<= 1e-5``).
-    Supports arbitrary sparse candidate subsets via ``block_ids`` so ``pad`` uses true document
-    block-ID distance even during Stage-1.5 exact-token refinement.
+    exact median/MAD + linear-interpolated ``q75`` definition within float32 roundoff (typical
+    ``< 1e-5``, stress relative ``<= 5e-4``). Supports arbitrary sparse candidate subsets via
+    ``block_ids`` so ``pad`` uses true document block-ID distance during Stage-1.5 refinement.
     """
     if isinstance(scores_l, torch.Tensor):
         t = scores_l.detach().to(dtype=torch.float32)
@@ -1106,6 +1106,10 @@ class FoldReasoningEngine:
                 continue
             q_pre_l, sc_l = q_map[li]
             k_pre_l = k_map[li]
+            if not (bool(torch.isfinite(q_pre_l).all().item()) and bool(torch.isfinite(k_pre_l).all().item())):
+                raise RuntimeError(
+                    f"Non-finite probe activations captured at layer {li} during FoldReasoningEngine.probe_archive."
+                )
             if int(q_pre_l.shape[0]) != 1:
                 raise ValueError(f"FoldReasoningEngine requires batch_size == 1, got {int(q_pre_l.shape[0])}")
             layer = cache.get_layer(li)
