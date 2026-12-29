@@ -189,6 +189,13 @@ class PackedTQLinear(nn.Module):
         self.register_buffer("_centroids_cache", None, persistent=False)
         self._last_backend: str = "none"
 
+    def _apply(self, fn, recurse: bool = True):
+        super()._apply(fn, recurse=recurse)
+        # Preserve packed FP16 block scales across ordinary model.float()/bfloat16()/to(...) casts
+        if self.scales is not None and self.scales.dtype != torch.float16:
+            self.scales = self.scales.to(dtype=torch.float16)
+        return self
+
     @classmethod
     @torch.no_grad()
     def from_weight(

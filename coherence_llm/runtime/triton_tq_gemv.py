@@ -269,7 +269,7 @@ def triton_tq_linear(
 
     x_c = x_rot_2d.contiguous()
     w_c = q_packed.contiguous()
-    s_c = scales.contiguous()
+    s_c = scales if (scales.dtype == torch.float16 and scales.is_contiguous()) else scales.to(dtype=torch.float16).contiguous()
     q_zero = float((1 << (n_bits - 1)) - 1)
 
     if M <= 4:

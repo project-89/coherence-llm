@@ -587,7 +587,7 @@ def metal_tq_linear(
     w_c = q_packed if q_packed.is_contiguous() else q_packed.contiguous()
     if w_c.dtype == torch.int8:
         w_c = w_c.view(torch.uint8)
-    s_c = scales if scales.is_contiguous() else scales.contiguous()
+    s_c = scales if (scales.dtype == torch.float16 and scales.is_contiguous()) else scales.to(dtype=torch.float16).contiguous()
     sg_c = (signs_i8 if signs_i8.is_contiguous() else signs_i8.contiguous()) if (do_rht and signs_i8 is not None) else _dummy_buf(dev, torch.int8)
     has_bias = 1 if bias is not None else 0
     if bias is not None:

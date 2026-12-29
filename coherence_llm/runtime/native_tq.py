@@ -256,7 +256,7 @@ def native_tq_cuda_linear(
 
     x_c = x_2d if x_2d.is_contiguous() else x_2d.contiguous()
     w_c = q_packed if q_packed.is_contiguous() else q_packed.contiguous()
-    s_c = scales if scales.is_contiguous() else scales.contiguous()
+    s_c = scales if (scales.dtype == torch.float16 and scales.is_contiguous()) else scales.to(dtype=torch.float16).contiguous()
     sg_c = (signs_i8 if signs_i8.is_contiguous() else signs_i8.contiguous()) if (do_rht and signs_i8 is not None) else None
     sg_ptr = int(sg_c.data_ptr()) if sg_c is not None else 0
     has_bias = 1 if bias is not None else 0
@@ -380,7 +380,7 @@ def native_tq_cpu_linear(
 
     x_f32 = x_2d if (x_2d.dtype == torch.float32 and x_2d.is_contiguous()) else x_2d.float().contiguous()
     w_c = q_packed if q_packed.is_contiguous() else q_packed.contiguous()
-    s_c = scales if scales.is_contiguous() else scales.contiguous()
+    s_c = scales if (scales.dtype == torch.float16 and scales.is_contiguous()) else scales.to(dtype=torch.float16).contiguous()
     sg_c = (signs_i8 if signs_i8.is_contiguous() else signs_i8.contiguous()) if (do_rht and signs_i8 is not None) else None
     sg_ptr = int(sg_c.data_ptr()) if sg_c is not None else 0
     b_f32 = (bias if (bias.dtype == torch.float32 and bias.is_contiguous()) else bias.float().contiguous()) if bias is not None else None

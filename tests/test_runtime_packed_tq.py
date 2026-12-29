@@ -302,70 +302,6 @@ def test_streaming_checkpoint_packer_and_http_server() -> None:
             srv.shutdown()
             srv.server_close()
 
-
-def test_native_metal_and_cpu_fused_kernels_exact_parity() -> None:
-    """Verify native compiled C++17 CPU and Apple Silicon Metal MSL fused kernels across W3/W4/W6/W8."""
-    import os
-    from coherence_llm.runtime import has_metal_tq, load_native_tq_cpu_lib
-
-    torch.manual_seed(111)
-    cases = [
-        # (in_f, out_f, n_bits, block_size, mode, has_bias)
-        (128, 67, 4, 64, "rht_lm", True),
-        (256, 73, 4, 128, "rht_lm", False),
-        (512, 65, 4, 256, "rht_lm", True),
-        (128, 64, 4, 32, "rht_lm", False),
-        (128, 69, 3, 64, "rht_lm", True),
-        (256, 65, 3, 128, "rht_uniform", False),
-        (128, 71, 6, 64, "rht_uniform", True),
-        (256, 64, 6, 128, "uniform", False),
-        (128, 64, 8, 64, "uniform", True),
-        (256, 67, 8, 128, "uniform", False),
-        # Unaligned in_features (RHT zero-pads on the fly inside fused kernel!)
-        (96, 73, 4, 64, "rht_lm", True),
-        (100, 69, 6, 64, "rht_uniform", True),
-        (96, 65, 3, 64, "rht_lm", False),
-    ]
-
-    # 1. Native C++17 CPU vs PyTorch fallback (exact FP32 parity)
-    if load_native_tq_cpu_lib() is not None:
-        for in_f, out_f, nb, blk, mode, has_bias in cases:
-            lin = nn.Linear(in_f, out_f, bias=has_bias).eval()
-            pk = PackedTQLinear.from_linear(lin, n_bits=nb, block_size=blk, mode=mode, seed=42)
-            for M in (1, 3, 9):
-                x = torch.randn(M, in_f)
-                y_nat = pk(x)
-                assert pk._last_backend == "cpu_native_gemv"
-                os.environ["COHERENCE_DISABLE_NATIVE_TQ_CPU"] = "1"
-                try:
-                    y_fb = pk(x)
-                    assert pk._last_backend == "pytorch_fallback"
-                finally:
-                    os.environ.pop("COHERENCE_DISABLE_NATIVE_TQ_CPU", None)
-                diff = float((y_nat - y_fb).abs().max().item())
-                assert diff < 1e-4, f"CPU native mismatch {(in_f, out_f, nb, blk, mode, M)}: {diff}"
-
-    # 2. Native Apple Silicon Metal MSL (M <= 4 fused GEMV + M > 4 fused RHT & tile unpack) across FP32/FP16/BF16!
-    if has_metal_tq():
-        dev = torch.device("mps")
-        for dt, tol in ((torch.float32, 1e-4), (torch.float16, 1e-3), (torch.bfloat16, 2e-2)):
-            for in_f, out_f, nb, blk, mode, has_bias in cases:
-                lin = nn.Linear(in_f, out_f, bias=has_bias).to(device=dev, dtype=dt).eval()
-                pk = PackedTQLinear.from_linear(lin, n_bits=nb, block_size=blk, mode=mode, seed=42)
-                w_ref = pk.dequantize_full_weight(dtype=torch.float32)
-                b_ref = pk.bias.float() if pk.bias is not None else None
-                for M, exp_backend in ((1, "metal_gemv"), (3, "metal_gemv"), (12, "metal_tile")):
-                    x = torch.randn(M, in_f, device=dev, dtype=dt)
-                    with torch.inference_mode():
-                        y_m = pk(x)
-                        assert pk._last_backend == exp_backend
-                        y_ref = F.linear(x.float(), w_ref, b_ref)
-                    if dt == torch.float32:
-                        err = float((y_m.float() - y_ref).abs().max().item())
-                    else:
-                        err = float((y_m.float() - y_ref).norm().item() / y_ref.norm().clamp_min(1e-6).item())
-                    assert err < tol, f"Metal mismatch {(dt, in_f, out_f, nb, blk, mode, M)}: {err}"
-
         # Also verify Qwen2 (q/k/v bias=True + untied lm_head) streaming pack + reload exact 0.0 drift!
         cfg2 = Qwen2Config(
             vocab_size=128, hidden_size=128, intermediate_size=256, num_hidden_layers=4,
@@ -741,3 +677,27 @@ def test_native_metal_and_cpu_fused_kernels_exact_parity() -> None:
                     else:
                         err = float((y_m.float() - y_ref).norm().item() / y_ref.norm().clamp_min(1e-6).item())
                     assert err < tol, f"Metal mismatch {(dt, in_f, out_f, nb, blk, mode, M)}: {err}"
+
+    # 3. Ordinary model/module dtype casts (.float(), .bfloat16(), .half()) MUST preserve FP16 scales & exact parity!
+    lin_cast = nn.Linear(128, 67, bias=True).eval()
+    pk_cast = PackedTQLinear.from_linear(lin_cast, n_bits=4, block_size=64, mode="rht_lm", seed=42)
+    w_ref_cast = pk_cast.dequantize_full_weight(dtype=torch.float32)
+    b_ref_cast = pk_cast.bias.float().clone()
+    x_cast = torch.randn(2, 128)
+    y_ref_cast = F.linear(x_cast, w_ref_cast, b_ref_cast)
+    for cast_fn, cast_dt, tol in (
+        (lambda m: m.float(), torch.float32, 1e-4),
+        (lambda m: m.bfloat16(), torch.bfloat16, 2e-2),
+        (lambda m: m.half(), torch.float16, 2e-3),
+    ):
+        cast_fn(pk_cast)
+        assert pk_cast.scales.dtype == torch.float16
+        y_c = pk_cast(x_cast.to(dtype=cast_dt))
+        err_c = float((y_c.float() - y_ref_cast).norm().item() / y_ref_cast.norm().clamp_min(1e-6).item())
+        assert err_c < tol, f"Cast parity failed for {cast_dt}: {err_c}"
+    if has_metal_tq():
+        pk_m = pk_cast.to(device="mps", dtype=torch.bfloat16)
+        assert pk_m.scales.dtype == torch.float16 and pk_m.scales.device.type == "mps"
+        y_mb = pk_m(x_cast.to(device="mps", dtype=torch.bfloat16))
+        err_mb = float((y_mb.float().cpu() - y_ref_cast).norm().item() / y_ref_cast.norm().clamp_min(1e-6).item())
+        assert err_mb < 2e-2, f"Metal bfloat16 cast parity failed: {err_mb}"
