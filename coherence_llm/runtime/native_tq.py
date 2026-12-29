@@ -18,6 +18,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import warnings
 from pathlib import Path
 
 import torch
@@ -86,9 +87,18 @@ def load_native_tq_cuda_lib() -> ctypes.CDLL | None:
             str(tmp_out),
         ]
         try:
-            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
             os.replace(tmp_out, lib_path)
-        except Exception:
+        except subprocess.CalledProcessError as exc:
+            err_txt = (exc.stderr or b"").decode("utf-8", errors="replace")[-1200:]
+            warnings.warn(f"Native CUDA TQ compile failed (falling back to Triton): {err_txt}", RuntimeWarning)
+            try:
+                tmp_out.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return None
+        except Exception as exc:
+            warnings.warn(f"Native CUDA TQ compile failed (falling back to Triton): {exc}", RuntimeWarning)
             try:
                 tmp_out.unlink(missing_ok=True)
             except Exception:
@@ -266,86 +276,87 @@ def native_tq_cuda_linear(
         else None
     )
     b_ptr = int(b_c.data_ptr()) if b_c is not None else 0
-    stream_ptr = int(torch.cuda.current_stream(dev).cuda_stream)
+    with torch.cuda.device(dev):
+        stream_ptr = int(torch.cuda.current_stream(dev).cuda_stream)
 
-    if M <= 4:
-        out = torch.empty((M, N), device=dev, dtype=dt)
-        rc = lib.launch_packed_tq_gemv(
-            int(x_c.data_ptr()),
-            int(w_c.data_ptr()),
-            int(s_c.data_ptr()),
-            sg_ptr,
-            b_ptr,
-            int(out.data_ptr()),
-            M,
-            N,
-            in_f,
-            N_blk,
-            block_size,
-            n_bits,
-            1 if use_lut else 0,
-            1 if do_rht else 0,
-            has_bias,
-            dt_code,
-            stream_ptr,
-        )
-        if rc != 0:
-            return None
-        return out, "cuda_native_gemv"
+        if M <= 4:
+            out = torch.empty((M, N), device=dev, dtype=dt)
+            rc = lib.launch_packed_tq_gemv(
+                int(x_c.data_ptr()),
+                int(w_c.data_ptr()),
+                int(s_c.data_ptr()),
+                sg_ptr,
+                b_ptr,
+                int(out.data_ptr()),
+                M,
+                N,
+                in_f,
+                N_blk,
+                block_size,
+                n_bits,
+                1 if use_lut else 0,
+                1 if do_rht else 0,
+                has_bias,
+                dt_code,
+                stream_ptr,
+            )
+            if rc != 0:
+                return None
+            return out, "cuda_native_gemv"
 
-    # Prefill path (M > 4): fused CUDA warp-shuffle RHT + vectorized tile unpack + cuBLAS TensorCore GEMM
-    if do_rht:
-        x_rot = torch.empty((M, K_pad), device=dev, dtype=dt)
-        rc = lib.launch_packed_tq_rht(
-            int(x_c.data_ptr()),
-            sg_ptr,
-            int(x_rot.data_ptr()),
-            M,
-            in_f,
-            N_blk,
-            block_size,
-            dt_code,
-            stream_ptr,
-        )
-        if rc != 0:
-            return None
-    elif K_pad > in_f:
-        x_rot = torch.cat([x_c, torch.zeros((M, K_pad - in_f), device=dev, dtype=dt)], dim=1)
-    else:
-        x_rot = x_c
-
-    out = torch.empty((M, N), device=dev, dtype=dt)
-    step = max(64, int(tile_n))
-    w_tile = torch.empty((min(step, N), K_pad), device=dev, dtype=dt)
-    row_w_bytes = int(w_c.stride(0) * w_c.element_size())
-    row_s_bytes = int(s_c.stride(0) * s_c.element_size())
-    w_base_ptr = int(w_c.data_ptr())
-    s_base_ptr = int(s_c.data_ptr())
-    for n0 in range(0, N, step):
-        n1 = min(N, n0 + step)
-        nt = n1 - n0
-        wt = w_tile[:nt]
-        rc = lib.launch_packed_tq_unpack_tile(
-            w_base_ptr + n0 * row_w_bytes,
-            s_base_ptr + n0 * row_s_bytes,
-            int(wt.data_ptr()),
-            nt,
-            N_blk,
-            block_size,
-            n_bits,
-            1 if use_lut else 0,
-            dt_code,
-            stream_ptr,
-        )
-        if rc != 0:
-            return None
-        if n0 == 0 and n1 == N:
-            torch.matmul(x_rot, wt.t(), out=out)
+        # Prefill path (M > 4): fused CUDA warp-shuffle RHT + vectorized tile unpack + cuBLAS TensorCore GEMM
+        if do_rht:
+            x_rot = torch.empty((M, K_pad), device=dev, dtype=dt)
+            rc = lib.launch_packed_tq_rht(
+                int(x_c.data_ptr()),
+                sg_ptr,
+                int(x_rot.data_ptr()),
+                M,
+                in_f,
+                N_blk,
+                block_size,
+                dt_code,
+                stream_ptr,
+            )
+            if rc != 0:
+                return None
+        elif K_pad > in_f:
+            x_rot = torch.cat([x_c, torch.zeros((M, K_pad - in_f), device=dev, dtype=dt)], dim=1)
         else:
-            out[:, n0:n1].copy_(torch.matmul(x_rot, wt.t()))
-    if b_c is not None:
-        out.add_(b_c)
-    return out, "cuda_native_tile"
+            x_rot = x_c
+
+        out = torch.empty((M, N), device=dev, dtype=dt)
+        step = max(64, int(tile_n))
+        w_tile = torch.empty((min(step, N), K_pad), device=dev, dtype=dt)
+        row_w_bytes = int(w_c.stride(0) * w_c.element_size())
+        row_s_bytes = int(s_c.stride(0) * s_c.element_size())
+        w_base_ptr = int(w_c.data_ptr())
+        s_base_ptr = int(s_c.data_ptr())
+        for n0 in range(0, N, step):
+            n1 = min(N, n0 + step)
+            nt = n1 - n0
+            wt = w_tile[:nt]
+            rc = lib.launch_packed_tq_unpack_tile(
+                w_base_ptr + n0 * row_w_bytes,
+                s_base_ptr + n0 * row_s_bytes,
+                int(wt.data_ptr()),
+                nt,
+                N_blk,
+                block_size,
+                n_bits,
+                1 if use_lut else 0,
+                dt_code,
+                stream_ptr,
+            )
+            if rc != 0:
+                return None
+            if n0 == 0 and n1 == N:
+                torch.matmul(x_rot, wt.t(), out=out)
+            else:
+                out[:, n0:n1].copy_(torch.matmul(x_rot, wt.t()))
+        if b_c is not None:
+            out.add_(b_c)
+        return out, "cuda_native_tile"
 
 
 def native_tq_cpu_linear(

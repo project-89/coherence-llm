@@ -173,7 +173,7 @@ __device__ __forceinline__ void warp_wht_block(
 }
 
 template <int N_BITS, int BLOCK_K>
-constexpr int packed_blk_bytes_fn() {
+__host__ __device__ constexpr int packed_blk_bytes_fn() {
     if constexpr (N_BITS == 8) return BLOCK_K;
     if constexpr (N_BITS == 6) return (BLOCK_K / 4) * 3;
     if constexpr (N_BITS == 4) return BLOCK_K / 2;

@@ -190,10 +190,15 @@ class PackedTQLinear(nn.Module):
         self._last_backend: str = "none"
 
     def _apply(self, fn, recurse: bool = True):
+        # Preserve bit-exact FP16 block scales across ordinary model.float()/bfloat16()/to(...) casts
+        orig_scales = self.scales
         super()._apply(fn, recurse=recurse)
-        # Preserve packed FP16 block scales across ordinary model.float()/bfloat16()/to(...) casts
-        if self.scales is not None and self.scales.dtype != torch.float16:
-            self.scales = self.scales.to(dtype=torch.float16)
+        if orig_scales is not None and self.scales is not None and self.scales.dtype != torch.float16:
+            target_dev = self.scales.device
+            if orig_scales.device.type == "meta" or target_dev.type == "meta":
+                self.scales = self.scales.to(dtype=torch.float16)
+            else:
+                self.scales = orig_scales.to(device=target_dev, dtype=torch.float16)
         return self
 
     @classmethod

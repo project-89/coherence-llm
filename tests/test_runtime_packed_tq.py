@@ -678,9 +678,10 @@ def test_native_metal_and_cpu_fused_kernels_exact_parity() -> None:
                         err = float((y_m.float() - y_ref).norm().item() / y_ref.norm().clamp_min(1e-6).item())
                     assert err < tol, f"Metal mismatch {(dt, in_f, out_f, nb, blk, mode, M)}: {err}"
 
-    # 3. Ordinary model/module dtype casts (.float(), .bfloat16(), .half()) MUST preserve FP16 scales & exact parity!
+    # 3. Ordinary model/module dtype casts (.float(), .bfloat16(), .half()) MUST preserve bit-exact FP16 scales!
     lin_cast = nn.Linear(128, 67, bias=True).eval()
     pk_cast = PackedTQLinear.from_linear(lin_cast, n_bits=4, block_size=64, mode="rht_lm", seed=42)
+    orig_scales_snap = pk_cast.scales.clone()
     w_ref_cast = pk_cast.dequantize_full_weight(dtype=torch.float32)
     b_ref_cast = pk_cast.bias.float().clone()
     x_cast = torch.randn(2, 128)
@@ -692,12 +693,14 @@ def test_native_metal_and_cpu_fused_kernels_exact_parity() -> None:
     ):
         cast_fn(pk_cast)
         assert pk_cast.scales.dtype == torch.float16
+        assert torch.equal(pk_cast.scales, orig_scales_snap), f"FP16 scales damaged by cast to {cast_dt}!"
         y_c = pk_cast(x_cast.to(dtype=cast_dt))
         err_c = float((y_c.float() - y_ref_cast).norm().item() / y_ref_cast.norm().clamp_min(1e-6).item())
         assert err_c < tol, f"Cast parity failed for {cast_dt}: {err_c}"
     if has_metal_tq():
         pk_m = pk_cast.to(device="mps", dtype=torch.bfloat16)
         assert pk_m.scales.dtype == torch.float16 and pk_m.scales.device.type == "mps"
+        assert torch.equal(pk_m.scales.cpu(), orig_scales_snap), "FP16 scales damaged by MPS bfloat16 cast!"
         y_mb = pk_m(x_cast.to(device="mps", dtype=torch.bfloat16))
         err_mb = float((y_mb.float().cpu() - y_ref_cast).norm().item() / y_ref_cast.norm().clamp_min(1e-6).item())
         assert err_mb < 2e-2, f"Metal bfloat16 cast parity failed: {err_mb}"
