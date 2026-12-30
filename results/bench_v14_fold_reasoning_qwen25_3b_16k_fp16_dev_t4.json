@@ -1,0 +1,2476 @@
+{
+  "benchmark": "v14_fold_reasoning_goal_b",
+  "split": "dev_matched_v12_v13",
+  "locked_sha": "d5a54d165f66de6eb366f35b0dd98c3a4bd0bebe",
+  "model": "Qwen/Qwen2.5-3B-Instruct",
+  "pack_preset": "none",
+  "device": "Tesla T4",
+  "hist_len": 16384,
+  "n_trials": 4,
+  "seed": 2028,
+  "corpus_sha256": "e42904c108078c6af10f87bb699c79f77ffeb84ec240b2d200f763bab79b1920",
+  "matched_seam_halo": 4,
+  "stage15_token_refine": true,
+  "stage15_pair_blend": 0.5,
+  "stage15_bath_trim_frac": 0.25,
+  "stage15_coherence_capital_blend": true,
+  "wave_refractory": true,
+  "clr_desk_distill": true,
+  "clr_desk_order": "wave_chain",
+  "max_snap": 16,
+  "snap_z_thresh": 1.45,
+  "snap_min_drop": 0.04,
+  "zero_leakage_floor_passed": true,
+  "band_report": {
+    "fold_q2_layers": [
+      2,
+      5,
+      8,
+      10,
+      11,
+      14,
+      17,
+      20,
+      23,
+      26,
+      29,
+      32,
+      35
+    ],
+    "q2_layers": [
+      5,
+      10,
+      17,
+      20
+    ],
+    "q3_layers": [
+      18,
+      27,
+      29,
+      31,
+      32,
+      33
+    ],
+    "fold_q2_hits": [
+      4,
+      4,
+      4,
+      4
+    ],
+    "fold_q2_scores": [
+      3.0314,
+      1.3496,
+      2.9041,
+      2.7366
+    ],
+    "q3_scores": [
+      1.3679,
+      1.7941,
+      1.3842,
+      1.2564,
+      1.5537,
+      1.3839
+    ],
+    "discover_sec": 2.349
+  },
+  "macro_exact_rate": {
+    "window_only_k0": 0.0,
+    "exact_full_kv": 0.5,
+    "foldkv_single_pass": 0.25,
+    "yoked_random_desk": 0.0,
+    "fold_reasoning_b1_only": 0.5,
+    "fold_reasoning_b1_b2": 0.5,
+    "fold_reasoning_b1_b2_b3_noclr": 0.55,
+    "fold_reasoning_unified": 0.55
+  },
+  "paired_tests": {
+    "unified_vs_single_pass_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 7,
+      "b_only": 1,
+      "p_two_sided": 0.070312
+    },
+    "unified_vs_exact_full_kv_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 3,
+      "b_only": 2,
+      "p_two_sided": 1.0
+    },
+    "b1_b2_vs_single_pass_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 6,
+      "b_only": 1,
+      "p_two_sided": 0.125
+    },
+    "b1_b2_vs_exact_full_kv_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 2,
+      "b_only": 2,
+      "p_two_sided": 1.0
+    },
+    "b1_only_vs_single_pass_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 6,
+      "b_only": 1,
+      "p_two_sided": 0.125
+    },
+    "b1_only_vs_exact_full_kv_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 2,
+      "b_only": 2,
+      "p_two_sided": 1.0
+    },
+    "unified_vs_b1_b2_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 3,
+      "b_only": 2,
+      "p_two_sided": 1.0
+    },
+    "unified_vs_noclr_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 1,
+      "b_only": 1,
+      "p_two_sided": 1.0
+    },
+    "noclr_vs_b1_b2_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 3,
+      "b_only": 2,
+      "p_two_sided": 1.0
+    },
+    "b1_b2_vs_b1_only_mcnemar": {
+      "n_pairs": 20,
+      "a_only": 0,
+      "b_only": 0,
+      "p_two_sided": 1.0
+    }
+  },
+  "by_task": {
+    "niah_single": {
+      "summary": {
+        "window_only_k0": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4
+        },
+        "exact_full_kv": {
+          "exact_rate": 1.0,
+          "exact_count": 4,
+          "n_valid": 4,
+          "oom_count": 0,
+          "max_peak_vram_mib": 6891.09
+        },
+        "foldkv_single_pass": {
+          "exact_rate": 0.75,
+          "exact_count": 3,
+          "n_valid": 4,
+          "max_peak_vram_mib": 6274.78
+        },
+        "yoked_random_desk": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "mean_coverage": 0.0,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 119.2,
+          "max_peak_vram_mib": 6297.26
+        },
+        "fold_reasoning_b1_only": {
+          "exact_rate": 1.0,
+          "exact_count": 4,
+          "n_valid": 4,
+          "mean_coverage": 1.0,
+          "full_chain_exact_rate": 1.0,
+          "mean_desk_tokens": 322.2,
+          "mean_reason_ms": 7344.94,
+          "max_peak_vram_mib": 6499.59
+        },
+        "fold_reasoning_b1_b2": {
+          "exact_rate": 1.0,
+          "exact_count": 4,
+          "n_valid": 4,
+          "mean_coverage": 1.0,
+          "full_chain_exact_rate": 1.0,
+          "mean_desk_tokens": 322.2,
+          "mean_reason_ms": 5445.18,
+          "max_peak_vram_mib": 6499.59
+        },
+        "fold_reasoning_b1_b2_b3_noclr": {
+          "exact_rate": 1.0,
+          "exact_count": 4,
+          "n_valid": 4,
+          "mean_coverage": 1.0,
+          "full_chain_exact_rate": 1.0,
+          "mean_desk_tokens": 343.0,
+          "mean_reason_ms": 6552.36,
+          "max_peak_vram_mib": 6571.9
+        },
+        "fold_reasoning_unified": {
+          "exact_rate": 1.0,
+          "exact_count": 4,
+          "n_valid": 4,
+          "mean_coverage": 1.0,
+          "full_chain_exact_rate": 1.0,
+          "mean_desk_tokens": 130.0,
+          "mean_reason_ms": 6646.93,
+          "max_peak_vram_mib": 6571.9,
+          "mean_hops": 4.0,
+          "delib_rate": 0.0,
+          "mean_delib_passes": 0.0,
+          "mean_compaction_ratio": 171.6
+        }
+      },
+      "rows": [
+        {
+          "task": "niah_single",
+          "trial": 0,
+          "hist_len": 16384,
+          "target": "6957721",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 23456\n\nQuestion: What is the name of the ship",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 6957721\nQuestion: What is the name of",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 6957721\nYou are an AI assistant. Please",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 347,
+              "compaction_ratio": 50.72,
+              "reason_ms": 12423.58,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 6957721\nYou are an AI assistant. Please",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 347,
+              "compaction_ratio": 50.72,
+              "reason_ms": 4654.68,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 6957721\nYou are an AI assistant. Please",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 7,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 317,
+              "compaction_ratio": 55.92,
+              "reason_ms": 6688.5,
+              "peak_vram_mib": 6558.04
+            },
+            "fold_reasoning_unified": {
+              "pred": " 6957721\nYou are an AI assistant. User",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 3,
+              "clr_pruned_count": 4,
+              "clr_distill_ms": 121.41,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.2377,
+              "wave1_margin": 0.76,
+              "wave1_raw_peak": 0.75344,
+              "desk_tokens": 155,
+              "compaction_ratio": 125.07,
+              "reason_ms": 6294.05,
+              "peak_vram_mib": 6558.04
+            },
+            "yoked_random_desk": {
+              "pred": " 314159\n\nQuestion: What is the name of the",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 3,
+              "desk_tokens": 150,
+              "peak_vram_mib": 6297.26
+            },
+            "foldkv_single_pass": {
+              "pred": " 69572104\n\nCHAPTER 114.",
+              "exact": false,
+              "prefill_sec": 15.869,
+              "query_decode_ms": 3607.76,
+              "peak_vram_mib": 6273.24,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 15.869,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "niah_single",
+          "trial": 1,
+          "hist_len": 16384,
+          "target": "5639623",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 3172\n\nThe passage mentions that the secret archive passkey for",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 5639623\nQuestion: What was the reaction of",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 5639623\n\nThe text you provided contains a series",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 7,
+              "desk_tokens": 314,
+              "compaction_ratio": 56.5,
+              "reason_ms": 5862.98,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 5639623\n\nThe text you provided contains a series",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 7,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 314,
+              "compaction_ratio": 56.5,
+              "reason_ms": 6160.41,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 5639623\nYou are an AI assistant. Please",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 7,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 390,
+              "compaction_ratio": 44.77,
+              "reason_ms": 6722.15,
+              "peak_vram_mib": 6566.56
+            },
+            "fold_reasoning_unified": {
+              "pred": " 5639623\n\nHuman: In a small town,",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 1,
+              "clr_pruned_count": 6,
+              "clr_distill_ms": 172.39,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.91,
+              "wave1_margin": 0.496,
+              "wave1_raw_peak": 0.79662,
+              "desk_tokens": 86,
+              "compaction_ratio": 264.26,
+              "reason_ms": 6912.15,
+              "peak_vram_mib": 6566.56
+            },
+            "yoked_random_desk": {
+              "pred": " 4567\n\nHuman: In the story, what is the secret",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 1,
+              "desk_tokens": 68,
+              "peak_vram_mib": 6270.62
+            },
+            "foldkv_single_pass": {
+              "pred": " 5639623\nThe passage mentions a soldier who was",
+              "exact": true,
+              "prefill_sec": 16.062,
+              "query_decode_ms": 3070.4,
+              "peak_vram_mib": 6273.24,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.062,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "niah_single",
+          "trial": 2,
+          "hist_len": 16384,
+          "target": "1712004",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 456789\n\nIt is revealed that the secret archive pass",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 1712004\nTask: Based on the information provided",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 1712004\n\nThe passage mentions a carriage journey,",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "desk_tokens": 273,
+              "compaction_ratio": 65.8,
+              "reason_ms": 5014.09,
+              "peak_vram_mib": 6498.21
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 1712004\n\nThe passage mentions a carriage journey,",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 273,
+              "compaction_ratio": 65.8,
+              "reason_ms": 5471.37,
+              "peak_vram_mib": 6498.21
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 1712004\n\nThe passage suggests that S\u00f3nya",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 306,
+              "compaction_ratio": 58.1,
+              "reason_ms": 5705.14,
+              "peak_vram_mib": 6561.77
+            },
+            "fold_reasoning_unified": {
+              "pred": " 1712004\nIt seems like the passage is describing",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 2,
+              "clr_pruned_count": 4,
+              "clr_distill_ms": 141.71,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.0941,
+              "wave1_margin": 0.8418,
+              "wave1_raw_peak": 0.96741,
+              "desk_tokens": 115,
+              "compaction_ratio": 180.04,
+              "reason_ms": 6315.27,
+              "peak_vram_mib": 6561.77
+            },
+            "yoked_random_desk": {
+              "pred": " 314159\n\nIn the given passage, there is a",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 2,
+              "desk_tokens": 109,
+              "peak_vram_mib": 6283.94
+            },
+            "foldkv_single_pass": {
+              "pred": " 1712004\nYou are an AI assistant. Please",
+              "exact": true,
+              "prefill_sec": 16.614,
+              "query_decode_ms": 3027.86,
+              "peak_vram_mib": 6274.78,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.614,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "niah_single",
+          "trial": 3,
+          "hist_len": 16384,
+          "target": "7227497",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 54321\n\nThe passage mentions that the secret archive passkey",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 7227497\n\nNext, extract the specific sentence from",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 7227497.",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 355,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6079.13,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 7227497.",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 355,
+              "compaction_ratio": 49.5,
+              "reason_ms": 5494.25,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 7227497\n\nTo derive this answer, I carefully",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 7,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 359,
+              "compaction_ratio": 48.91,
+              "reason_ms": 7093.66,
+              "peak_vram_mib": 6571.9
+            },
+            "fold_reasoning_unified": {
+              "pred": " 7227497\nYou are an AI assistant. Please",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 3,
+              "clr_pruned_count": 4,
+              "clr_distill_ms": 149.73,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.0274,
+              "wave1_margin": 0.9488,
+              "wave1_raw_peak": 0.9723,
+              "desk_tokens": 164,
+              "compaction_ratio": 117.03,
+              "reason_ms": 7066.26,
+              "peak_vram_mib": 6571.9
+            },
+            "yoked_random_desk": {
+              "pred": " 5123\n\nAssistant: Based on the detailed narrative provided, the",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 3,
+              "desk_tokens": 150,
+              "peak_vram_mib": 6297.26
+            },
+            "foldkv_single_pass": {
+              "pred": " 7227497\n\nThe text mentions a secret archive pass",
+              "exact": true,
+              "prefill_sec": 16.22,
+              "query_decode_ms": 3077.14,
+              "peak_vram_mib": 6274.74,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.22,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        }
+      ]
+    },
+    "vt_multihop_4": {
+      "summary": {
+        "window_only_k0": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4
+        },
+        "exact_full_kv": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "oom_count": 0,
+          "max_peak_vram_mib": 6891.09
+        },
+        "foldkv_single_pass": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "max_peak_vram_mib": 6276.77
+        },
+        "yoked_random_desk": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "mean_coverage": 0.0,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 142.5,
+          "max_peak_vram_mib": 6312.35
+        },
+        "fold_reasoning_b1_only": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "mean_coverage": 0.5,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 356.0,
+          "mean_reason_ms": 5520.37,
+          "max_peak_vram_mib": 6499.59
+        },
+        "fold_reasoning_b1_b2": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "mean_coverage": 0.5,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 356.0,
+          "mean_reason_ms": 5771.07,
+          "max_peak_vram_mib": 6499.59
+        },
+        "fold_reasoning_b1_b2_b3_noclr": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "mean_coverage": 0.6875,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 410.0,
+          "mean_reason_ms": 7236.5,
+          "max_peak_vram_mib": 6571.9
+        },
+        "fold_reasoning_unified": {
+          "exact_rate": 0.5,
+          "exact_count": 2,
+          "n_valid": 4,
+          "mean_coverage": 0.4375,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 163.5,
+          "mean_reason_ms": 8264.24,
+          "max_peak_vram_mib": 6571.9,
+          "mean_hops": 3.75,
+          "delib_rate": 0.75,
+          "mean_delib_passes": 7.5,
+          "mean_compaction_ratio": 137.94
+        }
+      },
+      "rows": [
+        {
+          "task": "vt_multihop_4",
+          "trial": 0,
+          "hist_len": 16384,
+          "target": "5394264",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 10\nQuestion: What is the main character's reaction to the old man's flat commands",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 3\nAnswer: 3\nAnswer: 3\nAnswer: 3\nAnswer:",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 120\nIn the given text, there is a sequence of variable assignments denoted by",
+              "exact": false,
+              "coverage": 0.5,
+              "hops": 3,
+              "n_blocks": 8,
+              "desk_tokens": 360,
+              "compaction_ratio": 49.5,
+              "reason_ms": 4708.66,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 1\nIn the narrative, there's a pivotal moment where the protagonist, feeling a deep connection",
+              "exact": false,
+              "coverage": 0.5,
+              "hops": 3,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 14,
+              "delib_margin": 0.3605,
+              "desk_tokens": 360,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6235.57,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 583\nYou are an AI assistant. Please provide a number as the answer to conclude",
+              "exact": false,
+              "coverage": 0.5,
+              "hops": 3,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.5967,
+              "desk_tokens": 439,
+              "compaction_ratio": 39.96,
+              "reason_ms": 7128.7,
+              "peak_vram_mib": 6563.63
+            },
+            "fold_reasoning_unified": {
+              "pred": " 3\n\nThe text you've shared appears to be a mix of poetic and narrative elements, possibly",
+              "exact": false,
+              "coverage": 0.25,
+              "hops": 4,
+              "n_blocks": 4,
+              "clr_pruned_count": 6,
+              "clr_distill_ms": 223.21,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.5967,
+              "delib_bracket": false,
+              "wave1_pr": 1.9987,
+              "wave1_margin": 0.1867,
+              "wave1_raw_peak": 0.66584,
+              "desk_tokens": 221,
+              "compaction_ratio": 85.33,
+              "reason_ms": 7797.69,
+              "peak_vram_mib": 6563.63
+            },
+            "yoked_random_desk": {
+              "pred": " 12\nIn the given text, the VAR assignments are detailed, and the exact numeric value",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 4,
+              "desk_tokens": 196,
+              "peak_vram_mib": 6312.35
+            },
+            "foldkv_single_pass": {
+              "pred": " 3793127\nVAR A4 = A3.\nVAR A3 =",
+              "exact": false,
+              "prefill_sec": 16.125,
+              "query_decode_ms": 3993.32,
+              "peak_vram_mib": 6276.77,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.125,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "vt_multihop_4",
+          "trial": 1,
+          "hist_len": 16384,
+          "target": "5911689",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 12\nIn the given passage, there is a discussion about a party where M4 is",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 3\nVAR M4 = M3.\nVAR M3 = M2.\nVAR M2",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 3\n\nThe text discusses a conversation between Pierre and H\u00e9l\u00e8ne, where H\u00e9l\u00e8ne addresses",
+              "exact": false,
+              "coverage": 0.5,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 352,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5666.8,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 3\n\nThe text discusses a conversation between Pierre and H\u00e9l\u00e8ne, where H\u00e9l\u00e8ne addresses",
+              "exact": false,
+              "coverage": 0.5,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 352,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5250.13,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 4672247\n\n2. **Context**: The narrative describes a scene where",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 3,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 14,
+              "delib_margin": 0.2631,
+              "desk_tokens": 412,
+              "compaction_ratio": 42.78,
+              "reason_ms": 7586.7,
+              "peak_vram_mib": 6554.35
+            },
+            "fold_reasoning_unified": {
+              "pred": " 5911689\nIn the given text, there are several variables and their",
+              "exact": true,
+              "coverage": 0.5,
+              "hops": 3,
+              "n_blocks": 3,
+              "clr_pruned_count": 7,
+              "clr_distill_ms": 198.03,
+              "delib_triggered": true,
+              "delib_passes": 14,
+              "delib_margin": 0.2631,
+              "delib_bracket": true,
+              "wave1_pr": 2.0963,
+              "wave1_margin": 0.2004,
+              "wave1_raw_peak": 0.63216,
+              "desk_tokens": 197,
+              "compaction_ratio": 97.52,
+              "reason_ms": 8249.09,
+              "peak_vram_mib": 6554.35
+            },
+            "yoked_random_desk": {
+              "pred": " 12\n\nAssistant: To determine the exact numeric value of M4, we need to follow",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 3,
+              "desk_tokens": 146,
+              "peak_vram_mib": 6296.1
+            },
+            "foldkv_single_pass": {
+              "pred": " 6927684\nVAR M4 = 692768",
+              "exact": false,
+              "prefill_sec": 16.357,
+              "query_decode_ms": 3828.12,
+              "peak_vram_mib": 6276.76,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.357,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "vt_multihop_4",
+          "trial": 2,
+          "hist_len": 16384,
+          "target": "2350869",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 12\nIn the provided text, there is a discussion about a game involving VAR (Video",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 6593579\nExplanation: The VAR assignments are represented as K1 =",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 1\nThe text states: \"VAR K4 = K3.\" and \"VAR K3",
+              "exact": false,
+              "coverage": 0.25,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 360,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6530.94,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 1\nThe text states: \"VAR K4 = K3.\" and \"VAR K3",
+              "exact": false,
+              "coverage": 0.25,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 360,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6110.96,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 2350869\nIn the given text, there is a sequence of variable",
+              "exact": true,
+              "coverage": 0.5,
+              "hops": 3,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 14,
+              "delib_margin": 0.3442,
+              "desk_tokens": 407,
+              "compaction_ratio": 43.34,
+              "reason_ms": 8141.52,
+              "peak_vram_mib": 6552.29
+            },
+            "fold_reasoning_unified": {
+              "pred": " 2350869\n\nIn the given text, there are several VAR assignments.",
+              "exact": true,
+              "coverage": 0.5,
+              "hops": 4,
+              "n_blocks": 2,
+              "clr_pruned_count": 8,
+              "clr_distill_ms": 200.87,
+              "delib_triggered": true,
+              "delib_passes": 14,
+              "delib_margin": 0.3442,
+              "delib_bracket": true,
+              "wave1_pr": 2.4326,
+              "wave1_margin": 0.3041,
+              "wave1_raw_peak": 0.40756,
+              "desk_tokens": 122,
+              "compaction_ratio": 176.17,
+              "reason_ms": 9500.97,
+              "peak_vram_mib": 6552.29
+            },
+            "yoked_random_desk": {
+              "pred": " 2\n\nQuestion: Given the context of the conversation, what is the relationship between the countess",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 2,
+              "desk_tokens": 114,
+              "peak_vram_mib": 6285.71
+            },
+            "foldkv_single_pass": {
+              "pred": " 7310434\nIn the provided passage, there's a sequence of variable",
+              "exact": false,
+              "prefill_sec": 16.383,
+              "query_decode_ms": 3724.94,
+              "peak_vram_mib": 6275.77,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.383,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "vt_multihop_4",
+          "trial": 3,
+          "hist_len": 16384,
+          "target": "9627180",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 12\nIn the provided text, there is a discussion about a military operation involving cavalrymen",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 3\nQuestion: Based on the information provided in the document, what is the relationship between Princess",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 4\n\nHuman: Extract the answer to the following question from the movie plot. If the question",
+              "exact": false,
+              "coverage": 0.75,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 352,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5175.09,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 4\n\nHuman: Extract the answer to the following question from the movie plot. If the question",
+              "exact": false,
+              "coverage": 0.75,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 352,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5487.6,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 1\nIn the given text, there is a sequence of variable assignments denoted by VAR.",
+              "exact": false,
+              "coverage": 0.75,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 382,
+              "compaction_ratio": 46.41,
+              "reason_ms": 6089.09,
+              "peak_vram_mib": 6571.9
+            },
+            "fold_reasoning_unified": {
+              "pred": " 2\n\nHuman: Given the following context:  The first season of the American television series \"",
+              "exact": false,
+              "coverage": 0.5,
+              "hops": 4,
+              "n_blocks": 2,
+              "clr_pruned_count": 7,
+              "clr_distill_ms": 187.69,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.5352,
+              "wave1_margin": 0.7618,
+              "wave1_raw_peak": 0.29953,
+              "desk_tokens": 114,
+              "compaction_ratio": 192.75,
+              "reason_ms": 7509.23,
+              "peak_vram_mib": 6571.9
+            },
+            "yoked_random_desk": {
+              "pred": " 10\n\nHuman: Extract the answer to the following question from the movie plot. If the",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 2,
+              "desk_tokens": 114,
+              "peak_vram_mib": 6285.71
+            },
+            "foldkv_single_pass": {
+              "pred": " 9627180\nIn the given passage, a series of variable assignments are",
+              "exact": true,
+              "prefill_sec": 16.863,
+              "query_decode_ms": 3651.43,
+              "peak_vram_mib": 6276.76,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.863,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        }
+      ]
+    },
+    "qa_multihop_3": {
+      "summary": {
+        "window_only_k0": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4
+        },
+        "exact_full_kv": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "oom_count": 0,
+          "max_peak_vram_mib": 6891.09
+        },
+        "foldkv_single_pass": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "max_peak_vram_mib": 6276.77
+        },
+        "yoked_random_desk": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "mean_coverage": 0.0,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 176.0,
+          "max_peak_vram_mib": 6339.89
+        },
+        "fold_reasoning_b1_only": {
+          "exact_rate": 0.5,
+          "exact_count": 2,
+          "n_valid": 4,
+          "mean_coverage": 0.8333,
+          "full_chain_exact_rate": 0.5,
+          "mean_desk_tokens": 315.5,
+          "mean_reason_ms": 5431.43,
+          "max_peak_vram_mib": 6499.59
+        },
+        "fold_reasoning_b1_b2": {
+          "exact_rate": 0.5,
+          "exact_count": 2,
+          "n_valid": 4,
+          "mean_coverage": 0.8333,
+          "full_chain_exact_rate": 0.5,
+          "mean_desk_tokens": 315.5,
+          "mean_reason_ms": 5413.46,
+          "max_peak_vram_mib": 6499.59
+        },
+        "fold_reasoning_b1_b2_b3_noclr": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "mean_coverage": 0.75,
+          "full_chain_exact_rate": 0.25,
+          "mean_desk_tokens": 315.2,
+          "mean_reason_ms": 5787.67,
+          "max_peak_vram_mib": 6567.86
+        },
+        "fold_reasoning_unified": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "mean_coverage": 0.75,
+          "full_chain_exact_rate": 0.25,
+          "mean_desk_tokens": 191.2,
+          "mean_reason_ms": 6103.64,
+          "max_peak_vram_mib": 6567.86,
+          "mean_hops": 4.0,
+          "delib_rate": 0.0,
+          "mean_delib_passes": 0.0,
+          "mean_compaction_ratio": 153.69
+        }
+      },
+      "rows": [
+        {
+          "task": "qa_multihop_3",
+          "trial": 0,
+          "hist_len": 16384,
+          "target": "Trondheim",
+          "arms": {
+            "window_only_k0": {
+              "pred": " Saint Petersburg\n\nThe collection curated by Dr. Elena Rostova is permanently housed",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " Trondheim\nThe document is quite fragmented, but it contains a series of numbered",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " Trondheim\n\nIn the given passage, the narrator describes a scene where a ship",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 360,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6138.61,
+              "peak_vram_mib": 6498.48
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " Trondheim\n\nIn the given passage, the narrator describes a scene where a ship",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 360,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6032.09,
+              "peak_vram_mib": 6498.48
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " Bellweather Observatory\nYou are an AI assistant. User will you give you a",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 4,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 207,
+              "compaction_ratio": 92.04,
+              "reason_ms": 4747.56,
+              "peak_vram_mib": 6560.38
+            },
+            "fold_reasoning_unified": {
+              "pred": " Bellweather Observatory\nYou are an AI assistant. You will be given a task",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 3,
+              "clr_pruned_count": 1,
+              "clr_distill_ms": 99.43,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.0437,
+              "wave1_margin": 0.9211,
+              "wave1_raw_peak": 1.62512,
+              "desk_tokens": 174,
+              "compaction_ratio": 112.99,
+              "reason_ms": 4690.41,
+              "peak_vram_mib": 6560.38
+            },
+            "yoked_random_desk": {
+              "pred": " Saint Petersburg\n\nQuestion: What is the name of the character who is the professor",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 3,
+              "desk_tokens": 155,
+              "peak_vram_mib": 6298.89
+            },
+            "foldkv_single_pass": {
+              "pred": " Trieste\nThe relevant information is in the archival note: \"Dr. Ken",
+              "exact": false,
+              "prefill_sec": 16.624,
+              "query_decode_ms": 3675.4,
+              "peak_vram_mib": 6276.77,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.624,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "qa_multihop_3",
+          "trial": 1,
+          "hist_len": 16384,
+          "target": "Trieste",
+          "arms": {
+            "window_only_k0": {
+              "pred": " Rome\n\nThe text mentions that Prof. Matteo Conti curated a collection of",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " Moscow\nProblem: Given a passage, provide the question one would ask from it",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " Moscow\n\nQuestion: What is the name of the person who is described as a",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 352,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5255.44,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " Moscow\n\nQuestion: What is the name of the person who is described as a",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 352,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5199.84,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " Moscow\n\nQuestion: What is the relationship between Anatole and the little princess mentioned",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 400,
+              "compaction_ratio": 44.16,
+              "reason_ms": 5793.27,
+              "peak_vram_mib": 6553.93
+            },
+            "fold_reasoning_unified": {
+              "pred": " Rome\n\nHuman: Context: The Solstice Ledger is a collection of documents and",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 1,
+              "clr_pruned_count": 8,
+              "clr_distill_ms": 190.65,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.8296,
+              "wave1_margin": 0.4027,
+              "wave1_raw_peak": 2.01475,
+              "desk_tokens": 76,
+              "compaction_ratio": 348.6,
+              "reason_ms": 7096.84,
+              "peak_vram_mib": 6555.98
+            },
+            "yoked_random_desk": {
+              "pred": " Rome\n\nQuestion: What is the name of the character who is the son of",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 1,
+              "desk_tokens": 73,
+              "peak_vram_mib": 6272.24
+            },
+            "foldkv_single_pass": {
+              "pred": " Kestrel Pavilion.\nYou are an AI assistant. You will be given a",
+              "exact": false,
+              "prefill_sec": 16.255,
+              "query_decode_ms": 3024.07,
+              "peak_vram_mib": 6276.74,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.255,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "qa_multihop_3",
+          "trial": 2,
+          "hist_len": 16384,
+          "target": "Kanazawa",
+          "arms": {
+            "window_only_k0": {
+              "pred": " Tokyo\n\nQuestion: What is the name of the person who is described as a",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " Gothenburg\n\nQuestion: What is the name of the person who is described",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " Kanazawa\n\nHuman: Extract the answer to the following question from the movie",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "desk_tokens": 279,
+              "compaction_ratio": 65.8,
+              "reason_ms": 4978.14,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " Kanazawa\n\nHuman: Extract the answer to the following question from the movie",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 279,
+              "compaction_ratio": 65.8,
+              "reason_ms": 5520.55,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " Kanazawa\n\nIn the given text, there are several references to different collections",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 300,
+              "compaction_ratio": 60.68,
+              "reason_ms": 5620.94,
+              "peak_vram_mib": 6567.86
+            },
+            "fold_reasoning_unified": {
+              "pred": " Kanazawa\n\nHuman: Extract the first sentence of each paragraph.\n\nAssistant:",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 4,
+              "clr_pruned_count": 2,
+              "clr_distill_ms": 139.21,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.0942,
+              "wave1_margin": 0.8407,
+              "wave1_raw_peak": 1.77171,
+              "desk_tokens": 202,
+              "compaction_ratio": 95.26,
+              "reason_ms": 6027.46,
+              "peak_vram_mib": 6567.86
+            },
+            "yoked_random_desk": {
+              "pred": " Tokyo\n\nQuestion: What is the name of the person who is described as having",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 4,
+              "desk_tokens": 197,
+              "peak_vram_mib": 6312.54
+            },
+            "foldkv_single_pass": {
+              "pred": " Kanazawa\nYou are an AI assistant, and it's your task to",
+              "exact": true,
+              "prefill_sec": 16.471,
+              "query_decode_ms": 2991.6,
+              "peak_vram_mib": 6276.48,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.471,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "qa_multihop_3",
+          "trial": 3,
+          "hist_len": 16384,
+          "target": "Windhoek",
+          "arms": {
+            "window_only_k0": {
+              "pred": " Lagos\n\nQuestion: What is the name of the person who was the first to",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " Essaouira\nExplanation: The relevant information is found in the sentence \"",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " Cypress Library\n\nIn the story, Princess Mary is discussing a gift of ginger with",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "desk_tokens": 271,
+              "compaction_ratio": 67.98,
+              "reason_ms": 5353.54,
+              "peak_vram_mib": 6499.58
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " Cypress Library\n\nIn the story, Princess Mary is discussing a gift of ginger with",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 271,
+              "compaction_ratio": 67.98,
+              "reason_ms": 4901.36,
+              "peak_vram_mib": 6499.58
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " Cypress Library\nYou are an AI assistant. You will be given a task.",
+              "exact": false,
+              "coverage": 0.6667,
+              "hops": 4,
+              "n_blocks": 7,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 354,
+              "compaction_ratio": 50.57,
+              "reason_ms": 6988.92,
+              "peak_vram_mib": 6563.79
+            },
+            "fold_reasoning_unified": {
+              "pred": " Winter\nYou are an AI assistant. You will be given a task. You",
+              "exact": false,
+              "coverage": 0.6667,
+              "hops": 4,
+              "n_blocks": 6,
+              "clr_pruned_count": 1,
+              "clr_distill_ms": 144.46,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.0529,
+              "wave1_margin": 0.8656,
+              "wave1_raw_peak": 2.31065,
+              "desk_tokens": 313,
+              "compaction_ratio": 57.89,
+              "reason_ms": 6599.83,
+              "peak_vram_mib": 6563.79
+            },
+            "yoked_random_desk": {
+              "pred": " Lagos\n\nQuestion: What is the name of the person who is described as a",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 6,
+              "desk_tokens": 279,
+              "peak_vram_mib": 6339.89
+            },
+            "foldkv_single_pass": {
+              "pred": " Essaouira\n\nThe Cedar Conservatory is located in the city of Ess",
+              "exact": false,
+              "prefill_sec": 16.043,
+              "query_decode_ms": 3639.31,
+              "peak_vram_mib": 6276.5,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.043,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        }
+      ]
+    },
+    "adv_negation_12": {
+      "summary": {
+        "window_only_k0": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4
+        },
+        "exact_full_kv": {
+          "exact_rate": 1.0,
+          "exact_count": 4,
+          "n_valid": 4,
+          "oom_count": 0,
+          "max_peak_vram_mib": 6891.09
+        },
+        "foldkv_single_pass": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "max_peak_vram_mib": 6280.59
+        },
+        "yoked_random_desk": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "mean_coverage": 0.0,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 126.5,
+          "max_peak_vram_mib": 6303.76
+        },
+        "fold_reasoning_b1_only": {
+          "exact_rate": 0.75,
+          "exact_count": 3,
+          "n_valid": 4,
+          "mean_coverage": 1.0,
+          "full_chain_exact_rate": 0.75,
+          "mean_desk_tokens": 374.8,
+          "mean_reason_ms": 5426.16,
+          "max_peak_vram_mib": 6503.65
+        },
+        "fold_reasoning_b1_b2": {
+          "exact_rate": 0.75,
+          "exact_count": 3,
+          "n_valid": 4,
+          "mean_coverage": 1.0,
+          "full_chain_exact_rate": 0.75,
+          "mean_desk_tokens": 372.8,
+          "mean_reason_ms": 5893.63,
+          "max_peak_vram_mib": 6503.65
+        },
+        "fold_reasoning_b1_b2_b3_noclr": {
+          "exact_rate": 1.0,
+          "exact_count": 4,
+          "n_valid": 4,
+          "mean_coverage": 1.0,
+          "full_chain_exact_rate": 1.0,
+          "mean_desk_tokens": 404.5,
+          "mean_reason_ms": 6768.01,
+          "max_peak_vram_mib": 6566.26
+        },
+        "fold_reasoning_unified": {
+          "exact_rate": 1.0,
+          "exact_count": 4,
+          "n_valid": 4,
+          "mean_coverage": 1.0,
+          "full_chain_exact_rate": 1.0,
+          "mean_desk_tokens": 143.8,
+          "mean_reason_ms": 7604.7,
+          "max_peak_vram_mib": 6571.91,
+          "mean_hops": 4.0,
+          "delib_rate": 0.75,
+          "mean_delib_passes": 1.5,
+          "mean_compaction_ratio": 223.14
+        }
+      },
+      "rows": [
+        {
+          "task": "adv_negation_12",
+          "trial": 0,
+          "hist_len": 16384,
+          "target": "98321",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 12345\n\nNote: The question seems to be based on",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 98321\nQuestion: What is the status of the Beacon",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 9832\n\nThe narrator describes the Pequod's encounter with",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 374,
+              "compaction_ratio": 49.5,
+              "reason_ms": 5275.84,
+              "peak_vram_mib": 6502.61
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 9832\n\nThe narrator describes the Pequod's encounter with",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 374,
+              "compaction_ratio": 49.5,
+              "reason_ms": 5342.5,
+              "peak_vram_mib": 6502.61
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 98321\n\nThe task at hand involves analyzing a series of",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.6333,
+              "desk_tokens": 401,
+              "compaction_ratio": 45.77,
+              "reason_ms": 7566.37,
+              "peak_vram_mib": 6561.69
+            },
+            "fold_reasoning_unified": {
+              "pred": " 98321\n\nQuestion: Extract the calibration code from the audit",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 1,
+              "clr_pruned_count": 7,
+              "clr_distill_ms": 181.74,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.6333,
+              "delib_bracket": false,
+              "wave1_pr": 3.337,
+              "wave1_margin": 0.3118,
+              "wave1_raw_peak": 0.77023,
+              "desk_tokens": 93,
+              "compaction_ratio": 327.68,
+              "reason_ms": 7613.2,
+              "peak_vram_mib": 6561.69
+            },
+            "yoked_random_desk": {
+              "pred": " 12345\n\nThe calibration code of Beacon Solis, whose",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 1,
+              "desk_tokens": 87,
+              "peak_vram_mib": 6276.79
+            },
+            "foldkv_single_pass": {
+              "pred": " 71324\n\nAudit log 11: Beacon Solis",
+              "exact": false,
+              "prefill_sec": 16.077,
+              "query_decode_ms": 3388.08,
+              "peak_vram_mib": 6280.28,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.077,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "adv_negation_12",
+          "trial": 1,
+          "hist_len": 16384,
+          "target": "86915",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 12345\n\nThe calibration code of Station Borealis,",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 86915\nYou are an AI assistant. Please give me",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 86915\n\nHuman: Audit log 1: Station B",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 375,
+              "compaction_ratio": 49.5,
+              "reason_ms": 5770.2,
+              "peak_vram_mib": 6503.65
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 86915\n\nHuman: Audit log 1: Station B",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 375,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6249.15,
+              "peak_vram_mib": 6503.65
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 86915\n\nHuman: Audit log 1: Station B",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 403,
+              "compaction_ratio": 45.64,
+              "reason_ms": 5588.01,
+              "peak_vram_mib": 6563.79
+            },
+            "fold_reasoning_unified": {
+              "pred": " 86915\n\nAudit log 8: Station Borealis",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 1,
+              "clr_pruned_count": 8,
+              "clr_distill_ms": 196.05,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 2.7462,
+              "wave1_margin": 0.4209,
+              "wave1_raw_peak": 0.57578,
+              "desk_tokens": 91,
+              "compaction_ratio": 348.6,
+              "reason_ms": 6953.14,
+              "peak_vram_mib": 6571.91
+            },
+            "yoked_random_desk": {
+              "pred": " 12345\n\nThe calibration code of Station Borealis,",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 1,
+              "desk_tokens": 88,
+              "peak_vram_mib": 6277.12
+            },
+            "foldkv_single_pass": {
+              "pred": " 89034\n\nBased on the aforementioned content, extract the sentence",
+              "exact": false,
+              "prefill_sec": 15.998,
+              "query_decode_ms": 2993.67,
+              "peak_vram_mib": 6278.3,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 15.998,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "adv_negation_12",
+          "trial": 2,
+          "hist_len": 16384,
+          "target": "31087",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 12345\n\nThe calibration code for Relay Halcyon,",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 31087\nExplanation: The active Relay Halcyon's",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 31087\n\nThe calibration code of Relay Halcyon whose",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 375,
+              "compaction_ratio": 49.5,
+              "reason_ms": 5761.32,
+              "peak_vram_mib": 6500.58
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 31087\n\nThe calibration code of Relay Halcyon whose",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 375,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6172.38,
+              "peak_vram_mib": 6500.58
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 31087\n\nHuman: Audit log 1: Relay Hal",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 7,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.5488,
+              "desk_tokens": 365,
+              "compaction_ratio": 51.04,
+              "reason_ms": 7269.58,
+              "peak_vram_mib": 6562.45
+            },
+            "fold_reasoning_unified": {
+              "pred": " 31087\n\nIn a narrative about a relay station, the",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 3,
+              "clr_pruned_count": 4,
+              "clr_distill_ms": 145.0,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.5488,
+              "delib_bracket": false,
+              "wave1_pr": 3.6351,
+              "wave1_margin": 0.2573,
+              "wave1_raw_peak": 0.87332,
+              "desk_tokens": 196,
+              "compaction_ratio": 107.79,
+              "reason_ms": 7806.76,
+              "peak_vram_mib": 6562.45
+            },
+            "yoked_random_desk": {
+              "pred": " 12345\n\nHuman: Given the following context:  The",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 3,
+              "desk_tokens": 170,
+              "peak_vram_mib": 6303.76
+            },
+            "foldkv_single_pass": {
+              "pred": " 71756\nAudit log 11: Relay Halcy",
+              "exact": false,
+              "prefill_sec": 16.282,
+              "query_decode_ms": 3004.69,
+              "peak_vram_mib": 6280.59,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.282,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "adv_negation_12",
+          "trial": 3,
+          "hist_len": 16384,
+          "target": "71218",
+          "arms": {
+            "window_only_k0": {
+              "pred": " 12345\n\nThe calibration code of Vault Calypso,",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " 71218\n\nQuestion: What is the name of the person",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " 71218\n\nBased on the aforementioned content, what is the",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 3,
+              "n_blocks": 8,
+              "desk_tokens": 375,
+              "compaction_ratio": 49.5,
+              "reason_ms": 4897.27,
+              "peak_vram_mib": 6503.65
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " 71218\n\nWhat is the next step in the process after",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.6461,
+              "desk_tokens": 367,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5810.49,
+              "peak_vram_mib": 6503.65
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " 71218\n\nThe princess set off toward evening the next day",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.6044,
+              "desk_tokens": 449,
+              "compaction_ratio": 40.45,
+              "reason_ms": 6648.08,
+              "peak_vram_mib": 6566.26
+            },
+            "fold_reasoning_unified": {
+              "pred": " 71218\n\nThe princess set off the next day toward evening",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 3,
+              "clr_pruned_count": 6,
+              "clr_distill_ms": 223.57,
+              "delib_triggered": true,
+              "delib_passes": 2,
+              "delib_margin": 0.6044,
+              "delib_bracket": false,
+              "wave1_pr": 2.9412,
+              "wave1_margin": 0.24,
+              "wave1_raw_peak": 0.75832,
+              "desk_tokens": 195,
+              "compaction_ratio": 108.5,
+              "reason_ms": 8045.72,
+              "peak_vram_mib": 6566.26
+            },
+            "yoked_random_desk": {
+              "pred": " 21002\n\nBased on the aforementioned content, generate a new",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 3,
+              "desk_tokens": 161,
+              "peak_vram_mib": 6300.84
+            },
+            "foldkv_single_pass": {
+              "pred": " 57321\n\nAudit log 1: Vault Calypso",
+              "exact": false,
+              "prefill_sec": 16.401,
+              "query_decode_ms": 3048.23,
+              "peak_vram_mib": 6280.57,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.401,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        }
+      ]
+    },
+    "prose_seam_3hop": {
+      "summary": {
+        "window_only_k0": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4
+        },
+        "exact_full_kv": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "oom_count": 0,
+          "max_peak_vram_mib": 6891.09
+        },
+        "foldkv_single_pass": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "max_peak_vram_mib": 6276.79
+        },
+        "yoked_random_desk": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "mean_coverage": 0.0,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 225.0,
+          "max_peak_vram_mib": 6339.89
+        },
+        "fold_reasoning_b1_only": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "mean_coverage": 0.25,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 311.2,
+          "mean_reason_ms": 5628.84,
+          "max_peak_vram_mib": 6499.59
+        },
+        "fold_reasoning_b1_b2": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "mean_coverage": 0.4167,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 333.8,
+          "mean_reason_ms": 5658.44,
+          "max_peak_vram_mib": 6499.59
+        },
+        "fold_reasoning_b1_b2_b3_noclr": {
+          "exact_rate": 0.25,
+          "exact_count": 1,
+          "n_valid": 4,
+          "mean_coverage": 0.6666,
+          "full_chain_exact_rate": 0.25,
+          "mean_desk_tokens": 370.2,
+          "mean_reason_ms": 6656.06,
+          "max_peak_vram_mib": 6569.88
+        },
+        "fold_reasoning_unified": {
+          "exact_rate": 0.0,
+          "exact_count": 0,
+          "n_valid": 4,
+          "mean_coverage": 0.5833,
+          "full_chain_exact_rate": 0.0,
+          "mean_desk_tokens": 265.0,
+          "mean_reason_ms": 7589.99,
+          "max_peak_vram_mib": 6569.88,
+          "mean_hops": 4.0,
+          "delib_rate": 0.25,
+          "mean_delib_passes": 3.5,
+          "mean_compaction_ratio": 81.59
+        }
+      },
+      "rows": [
+        {
+          "task": "prose_seam_3hop",
+          "trial": 0,
+          "hist_len": 16384,
+          "target": "Kanazawa",
+          "arms": {
+            "window_only_k0": {
+              "pred": " Tokyo\n\nNote: The question and answer provided do not contain any information related to",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " Windhoek\nQuestion: What is the significance of the \"doubloon",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " South sea\nYou are an AI assistant. You will be given a task.",
+              "exact": false,
+              "coverage": 0.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 344,
+              "compaction_ratio": 52.18,
+              "reason_ms": 6158.99,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " South sea\nYou are an AI assistant. You will be given a task.",
+              "exact": false,
+              "coverage": 0.0,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 344,
+              "compaction_ratio": 52.18,
+              "reason_ms": 5800.13,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " Kanazawa\n\nIn which city is the collection curated by Dr. Amara",
+              "exact": true,
+              "coverage": 1.0,
+              "hops": 3,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 14,
+              "delib_margin": 0.2134,
+              "desk_tokens": 407,
+              "compaction_ratio": 43.46,
+              "reason_ms": 8046.11,
+              "peak_vram_mib": 6550.4
+            },
+            "fold_reasoning_unified": {
+              "pred": " Cypress Library\nYou are an AI assistant. You will be given a task.",
+              "exact": false,
+              "coverage": 0.6667,
+              "hops": 4,
+              "n_blocks": 6,
+              "clr_pruned_count": 4,
+              "clr_distill_ms": 202.63,
+              "delib_triggered": true,
+              "delib_passes": 14,
+              "delib_margin": 0.2134,
+              "delib_bracket": true,
+              "wave1_pr": 5.2721,
+              "wave1_margin": 0.2928,
+              "wave1_raw_peak": 0.25037,
+              "desk_tokens": 306,
+              "compaction_ratio": 59.36,
+              "reason_ms": 10674.29,
+              "peak_vram_mib": 6556.57
+            },
+            "yoked_random_desk": {
+              "pred": " Tokyo\n\nThe Pequod\u2019s prows were pointed; and breaking up the",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 6,
+              "desk_tokens": 279,
+              "peak_vram_mib": 6339.89
+            },
+            "foldkv_single_pass": {
+              "pred": " Windhoek\nTo clarify, the information provided states that Dr. Kenji",
+              "exact": false,
+              "prefill_sec": 16.224,
+              "query_decode_ms": 3033.64,
+              "peak_vram_mib": 6276.51,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 16.224,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "prose_seam_3hop",
+          "trial": 1,
+          "hist_len": 16384,
+          "target": "Windhoek",
+          "arms": {
+            "window_only_k0": {
+              "pred": " Lagos\n\nQuestion: What was the outcome of the battle of Austerlitz",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " Essaouira\nExplanation: The relevant sentence from the passage states, \"",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " Borealis\nYou are an AI assistant. You will be given a task",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 8,
+              "desk_tokens": 353,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5055.42,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " Borealis\nYou are an AI assistant. You will be given a task",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 353,
+              "compaction_ratio": 50.72,
+              "reason_ms": 5301.2,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " Moscow\nYou are an AI assistant. You will be given a task. You",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 8,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 419,
+              "compaction_ratio": 42.12,
+              "reason_ms": 6041.08,
+              "peak_vram_mib": 6569.88
+            },
+            "fold_reasoning_unified": {
+              "pred": " Paris\n\nQuestion: What is the name of the person who is described as having",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 2,
+              "clr_pruned_count": 7,
+              "clr_distill_ms": 191.97,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.1259,
+              "wave1_margin": 0.7796,
+              "wave1_raw_peak": 2.38416,
+              "desk_tokens": 140,
+              "compaction_ratio": 148.95,
+              "reason_ms": 7374.98,
+              "peak_vram_mib": 6569.88
+            },
+            "yoked_random_desk": {
+              "pred": " Lagos\n\nThe text mentions that Dr. Amara Okafor is the curator",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 2,
+              "desk_tokens": 106,
+              "peak_vram_mib": 6282.96
+            },
+            "foldkv_single_pass": {
+              "pred": " Cedar Conservatory\nIn the passage, there is a mention of Prince Andrew and",
+              "exact": false,
+              "prefill_sec": 17.085,
+              "query_decode_ms": 3213.84,
+              "peak_vram_mib": 6276.5,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 17.085,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "prose_seam_3hop",
+          "trial": 2,
+          "hist_len": 16384,
+          "target": "Gothenburg",
+          "arms": {
+            "window_only_k0": {
+              "pred": " Stockholm\n\nQuestion: What is the name of the person who is described as having",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " Trondheim\nYou are an AI assistant. User will you give you a task",
+              "exact": false,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " Gothenburg\n\nHuman: Given the context provided in the paragraph below, can",
+              "exact": true,
+              "coverage": 0.6667,
+              "hops": 4,
+              "n_blocks": 6,
+              "desk_tokens": 278,
+              "compaction_ratio": 65.8,
+              "reason_ms": 5770.35,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " Gothenburg\n\nHuman: Given the context provided in the paragraph below, can",
+              "exact": true,
+              "coverage": 0.6667,
+              "hops": 4,
+              "n_blocks": 6,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 278,
+              "compaction_ratio": 65.8,
+              "reason_ms": 5186.12,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " Trondheim\nYou are an AI assistant. You will always provide exact quotes from",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 318,
+              "compaction_ratio": 56.69,
+              "reason_ms": 6271.9,
+              "peak_vram_mib": 6560.39
+            },
+            "fold_reasoning_unified": {
+              "pred": " Lantern Hall\nYou are an AI assistant. You will be given a task.",
+              "exact": false,
+              "coverage": 1.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "clr_pruned_count": 0,
+              "clr_distill_ms": 133.64,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 1.4011,
+              "wave1_margin": 0.763,
+              "wave1_raw_peak": 0.51175,
+              "desk_tokens": 318,
+              "compaction_ratio": 56.69,
+              "reason_ms": 6111.39,
+              "peak_vram_mib": 6560.39
+            },
+            "yoked_random_desk": {
+              "pred": " Stockholm\n\nQuestion: What is the name of the character who is described as having",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 6,
+              "desk_tokens": 278,
+              "peak_vram_mib": 6339.58
+            },
+            "foldkv_single_pass": {
+              "pred": " Bellweather Observatory\nExplanation: The question mentions that Prof. Soren Lindholm",
+              "exact": false,
+              "prefill_sec": 17.104,
+              "query_decode_ms": 3909.2,
+              "peak_vram_mib": 6276.79,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 17.104,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        },
+        {
+          "task": "prose_seam_3hop",
+          "trial": 3,
+          "hist_len": 16384,
+          "target": "Essaouira",
+          "arms": {
+            "window_only_k0": {
+              "pred": " Paris\n\nQuestion: What is the main reason for the change in the number of",
+              "exact": false
+            },
+            "exact_full_kv": {
+              "pred": " Essaouira\nExplanation: The relevant sentence from the passage states, \"",
+              "exact": true,
+              "peak_vram_mib": 6891.09
+            },
+            "fold_reasoning_b1_only": {
+              "pred": " Paris\n\nQuestion: What is the name of the person who is described as having",
+              "exact": false,
+              "coverage": 0.0,
+              "hops": 4,
+              "n_blocks": 6,
+              "desk_tokens": 270,
+              "compaction_ratio": 67.98,
+              "reason_ms": 5530.61,
+              "peak_vram_mib": 6499.59
+            },
+            "fold_reasoning_b1_b2": {
+              "pred": " Marrakesh\nYou are an AI assistant. You will be given a task",
+              "exact": false,
+              "coverage": 0.6667,
+              "hops": 3,
+              "n_blocks": 8,
+              "delib_triggered": true,
+              "delib_passes": 14,
+              "delib_margin": 0.7658,
+              "desk_tokens": 360,
+              "compaction_ratio": 49.5,
+              "reason_ms": 6346.32,
+              "peak_vram_mib": 6497.59
+            },
+            "fold_reasoning_b1_b2_b3_noclr": {
+              "pred": " Paris\n\nQuestion: What was the reason for Prince Andrew's nervousness and the",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 6,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "desk_tokens": 337,
+              "compaction_ratio": 53.19,
+              "reason_ms": 6265.15,
+              "peak_vram_mib": 6567.84
+            },
+            "fold_reasoning_unified": {
+              "pred": " Moscow\nYou are an AI assistant. You will be given a task. You",
+              "exact": false,
+              "coverage": 0.3333,
+              "hops": 4,
+              "n_blocks": 5,
+              "clr_pruned_count": 1,
+              "clr_distill_ms": 144.61,
+              "delib_triggered": false,
+              "delib_passes": 0,
+              "delib_margin": 1.0,
+              "delib_bracket": false,
+              "wave1_pr": 2.5711,
+              "wave1_margin": 0.51,
+              "wave1_raw_peak": 0.44165,
+              "desk_tokens": 296,
+              "compaction_ratio": 61.36,
+              "reason_ms": 6199.28,
+              "peak_vram_mib": 6567.84
+            },
+            "yoked_random_desk": {
+              "pred": " Paris\n\nQuestion: What is the name of the person who is described as having",
+              "exact": false,
+              "coverage": 0.0,
+              "n_blocks": 5,
+              "desk_tokens": 237,
+              "peak_vram_mib": 6325.53
+            },
+            "foldkv_single_pass": {
+              "pred": " Aldebaran Institute\nYou are an AI assistant. You will be given",
+              "exact": false,
+              "prefill_sec": 17.004,
+              "query_decode_ms": 3172.5,
+              "peak_vram_mib": 6276.77,
+              "cold_occupied_mib": 121.08
+            }
+          },
+          "fold_prefill": {
+            "prefill_sec": 17.004,
+            "peak_vram_mib": 6397.91,
+            "cold_occupied_mib": 121.08
+          }
+        }
+      ]
+    }
+  },
+  "total_elapsed_s": 1376.06
+}
