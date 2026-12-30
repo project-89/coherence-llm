@@ -92,6 +92,37 @@ _ADV_ENTITIES: tuple[str, ...] = (
 
 _NEG_STATUSES: tuple[str, ...] = ("former", "revoked", "superseded", "decommissioned")
 
+# Strictly disjoint held-out confirmatory entity/variable/beacon tables (--split confirmatory).
+# Zero overlap with dev tables above OR with anatomy_bands._SYN_ENTITY_A / _SYN_ENTITY_B / "Zortak".
+_QA_CHAINS_CONF: tuple[tuple[str, str, str, str], ...] = (
+    ("Dr. Clara Lindqvist", "the Vesper Codex", "the Tamarack Athenaeum", "Bergen"),
+    ("Prof. Tariq Haddad", "the Equinoctial Register", "the Sycamore Pavilion", "Valletta"),
+    ("Dr. Mei-Ling Zhou", "the Pelagic Compendium", "the Juniper Rotunda", "Sapporo"),
+    ("Dr. Henrik Vestergaard", "the Astrolabe Folio", "the Alder Depository", "Aarhus"),
+    ("Prof. Sofia Morales", "the Solstice Cartulary", "the Bramble Conservatory", "Bilbao"),
+    ("Dr. Kwame Mensah", "the Monsoon Chronicle", "the Rowan Gallery", "Dakar"),
+)
+
+_VT_VAR_SETS_CONF: tuple[tuple[str, str, str, str], ...] = (
+    ("B1", "B2", "B3", "B4"),
+    ("D1", "D2", "D3", "D4"),
+    ("G1", "G2", "G3", "G4"),
+    ("H1", "H2", "H3", "H4"),
+    ("N1", "N2", "N3", "N4"),
+    ("W1", "W2", "W3", "W4"),
+)
+
+_ADV_ENTITIES_CONF: tuple[str, ...] = (
+    "Sentinel Vesper",
+    "Platform Equator",
+    "Node Tamarack",
+    "Bunker Sycamore",
+    "Spire Pelagic",
+    "Harbor Astrolabe",
+)
+
+_NEG_STATUSES_CONF: tuple[str, ...] = ("expired", "retired", "cancelled", "archived")
+
 
 def _git_sha() -> str:
     try:
@@ -192,10 +223,25 @@ def build_v12_reasoning_tasks(
     block_size: int = 32,
     n_trials: int = 4,
     seed: int = 2028,
+    split: str = "dev",
     tasks: tuple[str, ...] = ("niah_single", "vt_multihop_4", "qa_multihop_3", "adv_negation_12", "prose_seam_3hop"),
 ) -> dict[str, list[dict[str, Any]]]:
-    """Construct all 5 strictly disjoint long-context pure-geometry reasoning tasks."""
-    rng = random.Random(seed)
+    """Construct all 5 strictly disjoint long-context pure-geometry reasoning tasks.
+
+    ``split="dev"`` reproduces the matched v1.2/v1.3 benchmark prompts; ``split="confirmatory"``
+    uses completely disjoint entity/variable/city/beacon tables, fresh target slots, and shifted
+    corpus offsets for zero-overfit held-out confirmation.
+    """
+    if split not in ("dev", "confirmatory"):
+        raise ValueError(f"Unsupported split={split!r}; expected 'dev' or 'confirmatory'")
+    is_conf = split == "confirmatory"
+    qa_tbl = _QA_CHAINS_CONF if is_conf else _QA_CHAINS
+    vt_tbl = _VT_VAR_SETS_CONF if is_conf else _VT_VAR_SETS
+    adv_tbl = _ADV_ENTITIES_CONF if is_conf else _ADV_ENTITIES
+    neg_tbl = _NEG_STATUSES_CONF if is_conf else _NEG_STATUSES
+    off_salt = 1009 if is_conf else 0
+
+    rng = random.Random(seed + (7919 if is_conf else 0))
     pool = _ensure_filler_pool(tok, corpus_text, max(hist_len * 3, 65536))
     suite: dict[str, list[dict[str, Any]]] = {t: [] for t in tasks}
 
@@ -212,15 +258,16 @@ def build_v12_reasoning_tasks(
                 decoy1 = str(rng.randint(1000000, 9999999))
             while decoy2 in (code, decoy1):
                 decoy2 = str(rng.randint(1000000, 9999999))
-            clue = f"\nThe secret archive passkey for inspection log {trial + 1} is {code}.\n"
-            d_clue1 = f"\nThe vault entry number for harbor sector {trial + 11} is {decoy1}.\n"
-            d_clue2 = f"\nThe beacon transit token for depot station {trial + 21} is {decoy2}.\n"
+            log_id = (trial + 51) if is_conf else (trial + 1)
+            clue = f"\nThe secret archive passkey for inspection log {log_id} is {code}.\n"
+            d_clue1 = f"\nThe vault entry number for harbor sector {log_id + 10} is {decoy1}.\n"
+            d_clue2 = f"\nThe beacon transit token for depot station {log_id + 20} is {decoy2}.\n"
             depths_n = [0.20, 0.50, 0.80]
             rng.shuffle(depths_n)
-            q_txt = f"\nQuestion: What is the secret archive passkey for inspection log {trial + 1}? Answer with the number only.\nAnswer:"
+            q_txt = f"\nQuestion: What is the secret archive passkey for inspection log {log_id}? Answer with the number only.\nAnswer:"
             doc_ids, clue_spans = _build_haystack_with_injections(
                 pool,
-                offset_seed=seed + trial * 17 + 1,
+                offset_seed=seed + off_salt + trial * 17 + 1,
                 hist_len=hist_len,
                 sink_tokens=sink_tokens,
                 window_size=window_size,
@@ -255,7 +302,7 @@ def build_v12_reasoning_tasks(
             all_clauses: list[str] = []
             v4_target = ""
             for ci in range(3):
-                v1, v2, v3, v4 = _VT_VAR_SETS[(trial + ci) % len(_VT_VAR_SETS)]
+                v1, v2, v3, v4 = vt_tbl[(trial + ci) % len(vt_tbl)]
                 if ci == 0:
                     v4_target = v4
                 all_clauses.extend(
@@ -272,7 +319,7 @@ def build_v12_reasoning_tasks(
             q_txt = f"\nQuestion: Following the VAR assignments in the text, what is the exact numeric value of {v4_target}? Answer with the number only.\nAnswer:"
             doc_ids, clue_spans = _build_haystack_with_injections(
                 pool,
-                offset_seed=seed + trial * 17 + 2,
+                offset_seed=seed + off_salt + trial * 17 + 2,
                 hist_len=hist_len,
                 sink_tokens=sink_tokens,
                 window_size=window_size,
@@ -298,7 +345,7 @@ def build_v12_reasoning_tasks(
             person_t = ""
             city_t = ""
             for ci in range(3):
-                person, collection, facility, city = _QA_CHAINS[(trial + ci) % len(_QA_CHAINS)]
+                person, collection, facility, city = qa_tbl[(trial + ci) % len(qa_tbl)]
                 if ci == 0:
                     person_t = person
                     city_t = city
@@ -315,7 +362,7 @@ def build_v12_reasoning_tasks(
             q_txt = f"\nQuestion: In which city is the collection curated by {person_t} permanently housed? Answer with the city name only.\nAnswer:"
             doc_ids, clue_spans = _build_haystack_with_injections(
                 pool,
-                offset_seed=seed + trial * 17 + 3,
+                offset_seed=seed + off_salt + trial * 17 + 3,
                 hist_len=hist_len,
                 sink_tokens=sink_tokens,
                 window_size=window_size,
@@ -337,9 +384,9 @@ def build_v12_reasoning_tasks(
 
         # 4. adv_negation_12 (12-record adversarial negation/contradiction -> tests B2 Mirror Delib!)
         if "adv_negation_12" in suite:
-            ent = _ADV_ENTITIES[trial % len(_ADV_ENTITIES)]
+            ent = adv_tbl[trial % len(adv_tbl)]
             n_rec = 12
-            target_slot = [2, 6, 9, 4][trial % 4]  # never slot 0 or slot -1 (defeats primacy/recency!)
+            target_slot = ([3, 7, 8, 5] if is_conf else [2, 6, 9, 4])[trial % 4]
             used_codes: set[str] = set()
             codes: list[str] = []
             while len(codes) < n_rec:
@@ -354,17 +401,18 @@ def build_v12_reasoning_tasks(
                 if ri == target_slot:
                     rec = f"\nAudit log {ri + 1}: {ent} (status: active) uses calibration code {codes[ri]}.\n"
                 else:
-                    st_bad = _NEG_STATUSES[ri % len(_NEG_STATUSES)]
+                    st_bad = neg_tbl[ri % len(neg_tbl)]
                     rec = f"\nAudit log {ri + 1}: {ent} (status: {st_bad}) used calibration code {codes[ri]}.\n"
                 injs.append((depth_r, tok.encode(rec, add_special_tokens=False), False))
+            neg_list_str = ", ".join(neg_tbl[:-1]) + f", or {neg_tbl[-1]}"
             q_txt = (
                 f"\nQuestion: What is the calibration code of {ent} whose status is active "
-                f"(excluding all former, revoked, superseded, or decommissioned records)? "
+                f"(excluding all {neg_list_str} records)? "
                 f"Answer with the 5-digit code only.\nAnswer:"
             )
             doc_ids, clue_spans = _build_haystack_with_injections(
                 pool,
-                offset_seed=seed + trial * 17 + 4,
+                offset_seed=seed + off_salt + trial * 17 + 4,
                 hist_len=hist_len,
                 sink_tokens=sink_tokens,
                 window_size=window_size,
@@ -391,7 +439,7 @@ def build_v12_reasoning_tasks(
             person_p = ""
             city_p = ""
             for ci in range(3):
-                person, collection, facility, city = _QA_CHAINS[(trial + 2 + ci) % len(_QA_CHAINS)]
+                person, collection, facility, city = qa_tbl[(trial + 2 + ci) % len(qa_tbl)]
                 if ci == 0:
                     person_p = person
                     city_p = city
@@ -408,7 +456,7 @@ def build_v12_reasoning_tasks(
             q_txt = f"\nQuestion: In which city is the collection curated by {person_p} permanently housed? Answer with the city name only.\nAnswer:"
             doc_ids, clue_spans = _build_haystack_with_injections(
                 pool,
-                offset_seed=seed + trial * 17 + 5,
+                offset_seed=seed + off_salt + trial * 17 + 5,
                 hist_len=hist_len,
                 sink_tokens=sink_tokens,
                 window_size=window_size,
@@ -666,6 +714,7 @@ def main() -> int:
     p.add_argument("--dense-first-layers", type=int, default=2)
     p.add_argument("--n-trials", type=int, default=4)
     p.add_argument("--seed", type=int, default=2028)
+    p.add_argument("--split", choices=["dev", "confirmatory"], default="dev")
     p.add_argument("--max-full-kv-len", type=int, default=32768)
     p.add_argument("--offload-cold", action="store_true")
     p.add_argument("--tasks", default="niah_single,vt_multihop_4,qa_multihop_3,adv_negation_12,prose_seam_3hop")
@@ -771,6 +820,7 @@ def main() -> int:
         block_size=block_size,
         n_trials=n_trials,
         seed=args.seed,
+        split=args.split,
         tasks=task_names,
     )
 
@@ -801,8 +851,11 @@ def main() -> int:
         offload_cold_to_cpu=bool(args.offload_cold),
     )
 
-    # Unconfounded ablation ladder: IDENTICAL seam_halo=4, probe_seam=0, and Stage-1.5 setting across
-    # B1, B1+B2, Unified, and Yoked! Only B2 (enable_deliberation) and B3 (use_coherence_snap) vary.
+    # Unconfounded 4-step ablation ladder (IDENTICAL seam_halo=4, probe_seam=0, Stage-1.5 & refractory across all 4):
+    #   b1_only         : Pure B1 wavefront (zero Q3 calls: enable_deliberation=False, use_clr_desk_distill=False)
+    #   b1_b2           : + B2 Mirror Delib (enable_deliberation=True, use_coherence_snap=False, use_clr_desk_distill=False)
+    #   b1_b2_b3_noclr  : + B3 Coherence Snap WITHOUT CLR Desk Distillation (chronological order, direct CLR control!)
+    #   unified         : Full v1.4 (+ Living CLR Desk Distillation + Wave-Chain Order)
     matched_halo = 4
     use_s15 = not bool(args.disable_stage15)
     eng_b1 = FoldReasoningEngine(
@@ -814,6 +867,8 @@ def main() -> int:
             use_stage15_token_refine=use_s15,
             enable_deliberation=False,
             use_coherence_snap=False,
+            use_clr_desk_distill=False,
+            clr_desk_order="chronological",
             probe_seam=0,
             seam_halo=matched_halo,
         ),
@@ -827,6 +882,23 @@ def main() -> int:
             use_stage15_token_refine=use_s15,
             enable_deliberation=True,
             use_coherence_snap=False,
+            use_clr_desk_distill=False,
+            clr_desk_order="chronological",
+            probe_seam=0,
+            seam_halo=matched_halo,
+        ),
+    )
+    eng_noclr = FoldReasoningEngine(
+        model,
+        tok,
+        band_report=band_report,
+        config=FoldReasoningConfig(
+            max_hops=4,
+            use_stage15_token_refine=use_s15,
+            enable_deliberation=True,
+            use_coherence_snap=True,
+            use_clr_desk_distill=False,
+            clr_desk_order="chronological",
             probe_seam=0,
             seam_halo=matched_halo,
         ),
@@ -840,6 +912,8 @@ def main() -> int:
             use_stage15_token_refine=use_s15,
             enable_deliberation=True,
             use_coherence_snap=True,
+            use_clr_desk_distill=True,
+            clr_desk_order="wave_chain",
             probe_seam=0,
             seam_halo=matched_halo,
         ),
@@ -852,6 +926,7 @@ def main() -> int:
         "yoked_random_desk",
         "fold_reasoning_b1_only",
         "fold_reasoning_b1_b2",
+        "fold_reasoning_b1_b2_b3_noclr",
         "fold_reasoning_unified",
     ]
     results_by_task: dict[str, dict[str, Any]] = {}
@@ -955,7 +1030,28 @@ def main() -> int:
                     "peak_vram_mib": b12_vram,
                 }
 
-                # Arm 7: fold_reasoning_unified (B1 + B2 + B3 coherence-boundary snapping, read-only on cache!)
+                # Arm 6b: fold_reasoning_b1_b2_b3_noclr (B1 + B2 + B3 coherence snap WITHOUT CLR desk distill, direct CLR control!)
+                _reset_vram(device)
+                res_nc = eng_noclr.answer(cache, doc_ids, q_ids, max_new_tokens=max_new)
+                _sync_dev(device)
+                nc_vram = _peak_vram_mib(device)
+                assert cache.get_seq_length() == seq_pre, "FoldReasoningEngine mutated FoldKVCache!"
+                row["arms"]["fold_reasoning_b1_b2_b3_noclr"] = {
+                    "pred": res_nc.text,
+                    "exact": _exact_match(res_nc.text, target),
+                    "coverage": round(_span_coverage(res_nc.selected_spans, clue_spans, tgt_idx), 4),
+                    "hops": res_nc.hops_executed,
+                    "n_blocks": len(res_nc.selected_blocks),
+                    "delib_triggered": res_nc.deliberation_triggered,
+                    "delib_passes": res_nc.deliberation_passes,
+                    "delib_margin": res_nc.deliberation_margin,
+                    "desk_tokens": res_nc.desk_tokens,
+                    "compaction_ratio": res_nc.compaction_ratio,
+                    "reason_ms": res_nc.timings_ms.get("total_ms", 0.0),
+                    "peak_vram_mib": nc_vram,
+                }
+
+                # Arm 7: fold_reasoning_unified (B1 + B2 + B3 + Living CLR Desk Distill + Wave-Chain Order, read-only on cache!)
                 _reset_vram(device)
                 res_u = eng_unified.answer(cache, doc_ids, q_ids, max_new_tokens=max_new)
                 _sync_dev(device)
@@ -1044,6 +1140,7 @@ def main() -> int:
                 f"rand={row['arms']['yoked_random_desk']['exact']} "
                 f"b1={row['arms']['fold_reasoning_b1_only']['exact']} (cov={row['arms']['fold_reasoning_b1_only']['coverage']:.2f}) "
                 f"b12={row['arms']['fold_reasoning_b1_b2']['exact']} (cov={row['arms']['fold_reasoning_b1_b2']['coverage']:.2f}) "
+                f"noclr={row['arms']['fold_reasoning_b1_b2_b3_noclr']['exact']} (cov={row['arms']['fold_reasoning_b1_b2_b3_noclr']['coverage']:.2f}) "
                 f"uni={row['arms']['fold_reasoning_unified']['exact']} (cov={row['arms']['fold_reasoning_unified']['coverage']:.2f}, "
                 f"hops={row['arms']['fold_reasoning_unified']['hops']}, delib={row['arms']['fold_reasoning_unified']['delib_triggered']})",
                 flush=True,
@@ -1060,7 +1157,13 @@ def main() -> int:
             }
             if arm == "exact_full_kv":
                 summary[arm]["oom_count"] = sum(1 for r in rows if r["arms"][arm].get("oom"))
-            if arm in ("fold_reasoning_b1_only", "fold_reasoning_b1_b2", "fold_reasoning_unified", "yoked_random_desk"):
+            if arm in (
+                "fold_reasoning_b1_only",
+                "fold_reasoning_b1_b2",
+                "fold_reasoning_b1_b2_b3_noclr",
+                "fold_reasoning_unified",
+                "yoked_random_desk",
+            ):
                 covs = [r["arms"][arm]["coverage"] for r in rows]
                 summary[arm]["mean_coverage"] = round(sum(covs) / float(len(covs)), 4)
                 full_chain_hits = sum(
@@ -1115,11 +1218,14 @@ def main() -> int:
     paired_b1_vs_sp = _pair_arm("fold_reasoning_b1_only", "foldkv_single_pass")
     paired_b1_vs_full = _pair_arm("fold_reasoning_b1_only", "exact_full_kv")
     paired_uni_vs_b12 = _pair_arm("fold_reasoning_unified", "fold_reasoning_b1_b2")
+    paired_uni_vs_noclr = _pair_arm("fold_reasoning_unified", "fold_reasoning_b1_b2_b3_noclr")
+    paired_noclr_vs_b12 = _pair_arm("fold_reasoning_b1_b2_b3_noclr", "fold_reasoning_b1_b2")
     paired_b12_vs_b1 = _pair_arm("fold_reasoning_b1_b2", "fold_reasoning_b1_only")
     zero_leak_ok = all(r["arms"]["window_only_k0"]["exact"] is False for r in all_rows)
 
     payload = {
         "benchmark": "v14_fold_reasoning_goal_b",
+        "split": "dev_matched_v12_v13" if args.split == "dev" else "confirmatory_held_out",
         "locked_sha": _git_sha(),
         "model": model_label,
         "pack_preset": args.pack_preset,
@@ -1158,6 +1264,8 @@ def main() -> int:
             "b1_only_vs_single_pass_mcnemar": _exact_mcnemar_pvalue(paired_b1_vs_sp),
             "b1_only_vs_exact_full_kv_mcnemar": _exact_mcnemar_pvalue(paired_b1_vs_full) if paired_b1_vs_full else None,
             "unified_vs_b1_b2_mcnemar": _exact_mcnemar_pvalue(paired_uni_vs_b12),
+            "unified_vs_noclr_mcnemar": _exact_mcnemar_pvalue(paired_uni_vs_noclr),
+            "noclr_vs_b1_b2_mcnemar": _exact_mcnemar_pvalue(paired_noclr_vs_b12),
             "b1_b2_vs_b1_only_mcnemar": _exact_mcnemar_pvalue(paired_b12_vs_b1),
         },
         "by_task": results_by_task,

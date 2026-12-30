@@ -900,7 +900,7 @@ class FoldReasoningConfig:
     always_keep_window_tail: int = 0
     # Phase B4-Desk: Living CLR Coupled-Oscillator Clean-Desk Distillation (dK/dt != 0, CLR.lean)
     use_clr_desk_distill: bool = True
-    clr_desk_steps: int = 12
+    clr_desk_steps: int = 40
     clr_desk_eta: float = 0.65
     clr_keep_thresh: float = 0.50
     clr_desk_order: str = "wave_chain"  # "wave_chain" or "chronological"
@@ -1467,22 +1467,23 @@ class FoldReasoningEngine:
         cand_blocks: list[int],
         block_intervals: dict[int, tuple[int, int]],
         wave_edges: list[tuple[int, int, float]],
-    ) -> tuple[list[int], list[int], dict[int, float]]:
+    ) -> tuple[list[int], list[int], dict[int, float], set[int]]:
         """Living Coupled-Oscillator ``CLR`` Clean-Desk Distillation (``dK/dt != 0``, ``CLR.lean``).
 
-        Runs ONE silent ``Q2 + Q3`` forward pass over the collected candidate blocks (``<= 8`` blocks,
-        ``~280`` tokens) to measure structural entry alignment (``Q2``) and semantic answer alignment
-        (``Q3``). Couples the discovered wavefront DAG as a bidirectional source-to-sink resonant cavity
-        and evolves each block's coupling ``K_b(t)`` via literal ``Foundation/Rung0_Substrate/CLR.lean``
-        dynamics (``clr_step``, critical bifurcation ``c* = 4/r = 0.578``).
+        Runs ONE silent ``Q2 + Q3`` forward pass over the collected candidate pool (up to
+        ``max_selected_blocks + 2`` blocks, ``~350`` tokens) to measure structural entry alignment (``Q2``)
+        and semantic answer alignment (``Q3``). Couples the discovered wavefront DAG as a bidirectional
+        source-to-sink resonant cavity and evolves each block's coupling ``K_b(t)`` to fixed-point
+        convergence via literal ``Foundation/Rung0_Substrate/CLR.lean`` dynamics (``clr_step``, critical
+        bifurcation ``c* = 4/r = 0.578``).
 
         Blocks on the coherent question-to-answer resonant chain lock onto the positive ``CLR`` attractor
         (``K_b* > 0``); dead-end prose noise and off-chain distractors melt to ``K_b* -> 0`` and are
-        pruned before Clean-Desk generation. Returns ``(kept_blocks, pruned_blocks, k_final_map)``.
+        pruned before Clean-Desk generation. Returns ``(kept_blocks, pruned_blocks, k_final_map, protected_blocks)``.
         """
         m = len(cand_blocks)
         if m <= 2 or (not self.q2_layers and not self.q3_layers):
-            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks)
 
         sub_ids: list[int] = list(sink_ids)
         sub_spans: list[tuple[int, int]] = []
@@ -1500,7 +1501,7 @@ class FoldReasoningEngine:
 
         nb = len(valid_blks)
         if nb <= 2:
-            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks)
 
         pre_cut = len(sub_ids)
         sub_ids.extend(q_list)
@@ -1551,7 +1552,7 @@ class FoldReasoningEngine:
         if n_q3_obs > 0:
             q3_raw = q3_raw / float(n_q3_obs)
         if float(q3_raw.max()) <= 1e-9 and float(q2_raw.max()) <= 1e-9:
-            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks)
 
         q3_rel = np.maximum(0.0, q3_raw - float(q3_raw.min()))
         q3_norm = _norm_pos(q3_rel)
@@ -1620,7 +1621,8 @@ class FoldReasoningEngine:
         c_cav = np.sqrt(np.maximum(0.0, fwd * bwd))
         c0 = np.maximum(q3_norm, c_cav)
 
-        # Evolve living couplings K_b(t) via literal Foundation/Rung0_Substrate/CLR.lean dynamics!
+        # Evolve living couplings K_b(t) to fixed-point convergence via literal Foundation/Rung0_Substrate/CLR.lean!
+        # Converging until max|dK| < 1e-3 (up to clr_desk_steps=40) enforces the exact c* = 4/r = 0.578 bifurcation.
         K = [1.0] * nb
         steps = max(1, int(self.config.clr_desk_steps))
         eta = float(self.config.clr_desk_eta)
@@ -1632,13 +1634,16 @@ class FoldReasoningEngine:
                     nbr_k = max(we * (K[j] / CLR_K_MAX) for j, we in undir[i])
                 ci_val = min(1.0, max(0.0, 0.70 * float(c0[i]) + 0.30 * nbr_k))
                 c_eff.append(ci_val)
-            K = clr_step(K, c_eff, eta=eta, r=CLR_R, k_max=CLR_K_MAX)
+            K_next = clr_step(K, c_eff, eta=eta, r=CLR_R, k_max=CLR_K_MAX)
+            max_dk = max(abs(a - b) for a, b in zip(K_next, K))
+            K = K_next
+            if max_dk < 1e-3:
+                break
 
         thresh = float(self.config.clr_keep_thresh)
         q3_top = int(np.argmax(q3_norm))
-        # Always protect Wave-1 primary root and Q3 top-1 anchor (plus all CLR-locked blocks K_i >= thresh)
+        # Always protect every Wave-1 root, the Q3 top-1 anchor, and the ancestor path back to Wave-1 roots
         must_keep = set(roots) | {q3_top}
-        # Also protect ancestor path of q3_top back to Wave-1 root
         stack = [q3_top]
         while stack:
             cur = stack.pop()
@@ -1648,10 +1653,11 @@ class FoldReasoningEngine:
                     stack.append(p_idx)
 
         kept = [valid_blks[i] for i in range(nb) if (K[i] >= thresh or i in must_keep)]
+        protected_blocks = {valid_blks[i] for i in must_keep}
         kept_set = set(kept)
         pruned = [b for b in valid_blks if b not in kept_set]
         k_map = {valid_blks[i]: round(float(K[i]), 4) for i in range(nb)}
-        return kept, pruned, k_map
+        return kept, pruned, k_map, protected_blocks
 
     @torch.no_grad()
     def _greedy_generate_clean_desk(
@@ -2140,7 +2146,7 @@ class FoldReasoningEngine:
         clr_k_map: dict[int, float] = {}
         final_blocks = list(sel_sorted)
         if self.config.use_clr_desk_distill and len(sel_sorted) >= 3:
-            final_blocks, clr_pruned, clr_k_map = self._clr_distill_clean_desk(
+            final_blocks, clr_pruned, clr_k_map, protected_blocks = self._clr_distill_clean_desk(
                 cache,
                 doc_list,
                 sink_ids,
@@ -2150,10 +2156,13 @@ class FoldReasoningEngine:
                 block_intervals,
                 wave_edges,
             )
-            # Enforce max_selected_blocks budget by keeping highest-K CLR-locked blocks
+            # Enforce max_selected_blocks budget while strictly preserving protected Wave-1 roots & Q3 ancestor path!
             max_sel = int(self.config.max_selected_blocks)
             if len(final_blocks) > max_sel:
-                ranked_k = sorted(final_blocks, key=lambda b: (-clr_k_map.get(b, 0.0), wave_depth_of.get(b, 99), b))
+                ranked_k = sorted(
+                    final_blocks,
+                    key=lambda b: (0 if b in protected_blocks else 1, -clr_k_map.get(b, 0.0), wave_depth_of.get(b, 99), b),
+                )
                 kept_cap = set(ranked_k[:max_sel])
                 clr_pruned = sorted(set(clr_pruned) | (set(final_blocks) - kept_cap))
                 final_blocks = sorted(kept_cap)

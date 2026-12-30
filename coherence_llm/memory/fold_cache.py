@@ -1574,25 +1574,74 @@ class FoldKVLayer(CacheLayerMixin):
             sc_k1 = raw_k.amax(dim=-1)
 
         if w_pair > 0.0 and B_blk >= 2:
-            # Exact linearity: <q, normalize(k_t + k_{t+1})> = (s_t + s_{t+1}) / ||k_t + k_{t+1}|| (zero extra matmul!)
+            # Exact bilinearity: pair BOTH probe side (u, u+1) and doc side (t, t+1) with ZERO extra matmuls!
+            # <normalize(a_u + a_{u+1}), normalize(b_t + b_{t+1})> = (s_{u,t}+s_{u,t+1}+s_{u+1,t}+s_{u+1,t+1}) / (||a_pair||*||b_pair||)
+            # True 2-token bigram matches score ~1.0 while isolated single-token collisions drop to ~0.5!
             cos_adj_k = (k_cand_k[..., :-1, :] * k_cand_k[..., 1:, :]).sum(dim=-1)  # [B, n_kv, m_c, B_blk-1]
-            pair_norm_k = torch.sqrt((2.0 * (1.0 + cos_adj_k)).clamp_min(1e-6))
-            pair_k = (raw_k[..., :-1] + raw_k[..., 1:]) / pair_norm_k.unsqueeze(2)
-            if center_bath == "unit_centered" and mu is not None:
-                pair_q = (raw_q[..., :-1] + raw_q[..., 1:]) / pair_norm_k.unsqueeze(2).unsqueeze(3)
+            doc_norm_k = torch.sqrt((2.0 * (1.0 + cos_adj_k)).clamp_min(1e-6))
+
+            # Doc-side paired scores (used directly when L_p < 2, or combined with probe-side pairing when L_p >= 2)
+            doc_pair_k = raw_k[..., :-1] + raw_k[..., 1:]  # [B, n_kv, L_p, m_c, B_blk-1]
+            doc_pair_q = raw_q[..., :-1] + raw_q[..., 1:]  # [B, n_kv, n_groups, L_p, m_c, B_blk-1]
+
+            if L_p >= 2:
+                # Probe-side adjacent pair norms for K·K (unit-normalized k_pr_eff)
+                cos_pr_k = (k_pr_eff[..., :-1, :] * k_pr_eff[..., 1:, :]).sum(dim=-1)  # [B, n_kv, L_p-1]
+                pr_norm_k = torch.sqrt((2.0 * (1.0 + cos_pr_k)).clamp_min(1e-6))
+                bi_k = (doc_pair_k[:, :, :-1, :, :] + doc_pair_k[:, :, 1:, :, :]) / (
+                    pr_norm_k.unsqueeze(-1).unsqueeze(-1) * doc_norm_k.unsqueeze(2)
+                )  # [B, n_kv, L_p-1, m_c, B_blk-1]
+
+                # Probe-side adjacent pair scaling for Q·K: preserve query norm magnitude (divide by sqrt(2) avg norm)
+                q_4d = q_ir.reshape(B_b, n_kv, n_groups, L_p, d_h)
+                qn_p = (q_4d[..., :-1, :] + q_4d[..., 1:, :]).norm(dim=-1)  # [B, n_kv, n_groups, L_p-1]
+                qn_avg = 0.5 * (q_4d[..., :-1, :].norm(dim=-1) + q_4d[..., 1:, :].norm(dim=-1))
+                q_scale_ratio = (qn_avg / qn_p.clamp_min(1e-6)).clamp(0.25, 2.0)  # preserves Q scale
+                if center_bath == "unit_centered" and mu is not None:
+                    bi_q = (doc_pair_q[:, :, :, :-1, :, :] + doc_pair_q[:, :, :, 1:, :, :]) * (
+                        q_scale_ratio.unsqueeze(-1).unsqueeze(-1) / doc_norm_k.unsqueeze(2).unsqueeze(3)
+                    )
+                else:
+                    bi_q = 0.25 * (doc_pair_q[:, :, :, :-1, :, :] + doc_pair_q[:, :, :, 1:, :, :])
+
+                if not all_valid:
+                    pair_valid = tok_valid[:, :-1] & tok_valid[:, 1:]
+                    inv_pm = ~pair_valid
+                    has_pair = pair_valid.any(dim=-1)
+                    bi_q_m = bi_q.masked_fill(inv_pm.view(1, 1, 1, 1, m_c, B_blk - 1), float("-inf"))
+                    bi_k_m = bi_k.masked_fill(inv_pm.view(1, 1, 1, m_c, B_blk - 1), float("-inf"))
+                    bq_max = torch.where(has_pair.view(1, 1, 1, 1, m_c), bi_q_m.amax(dim=-1), sc_q1[:, :, :, :-1, :])
+                    bk_max = torch.where(has_pair.view(1, 1, 1, m_c), bi_k_m.amax(dim=-1), sc_k1[:, :, :-1, :])
+                else:
+                    bq_max = bi_q.amax(dim=-1)
+                    bk_max = bi_k.amax(dim=-1)
+
+                # Project each bigram score [L_p-1] back onto its constituent probe tokens [L_p] via max
+                sc_q2 = torch.full_like(sc_q1, float("-inf"))
+                sc_q2[:, :, :, :-1, :] = torch.maximum(sc_q2[:, :, :, :-1, :], bq_max)
+                sc_q2[:, :, :, 1:, :] = torch.maximum(sc_q2[:, :, :, 1:, :], bq_max)
+
+                sc_k2 = torch.full_like(sc_k1, float("-inf"))
+                sc_k2[:, :, :-1, :] = torch.maximum(sc_k2[:, :, :-1, :], bk_max)
+                sc_k2[:, :, 1:, :] = torch.maximum(sc_k2[:, :, 1:, :], bk_max)
             else:
-                pair_q = 0.5 * (raw_q[..., :-1] + raw_q[..., 1:])
-            if not all_valid:
-                pair_valid = tok_valid[:, :-1] & tok_valid[:, 1:]
-                inv_pm = ~pair_valid
-                has_pair = pair_valid.any(dim=-1)
-                pair_q_m = pair_q.masked_fill(inv_pm.view(1, 1, 1, 1, m_c, B_blk - 1), float("-inf"))
-                pair_k_m = pair_k.masked_fill(inv_pm.view(1, 1, 1, m_c, B_blk - 1), float("-inf"))
-                sc_q2 = torch.where(has_pair.view(1, 1, 1, 1, m_c), pair_q_m.amax(dim=-1), sc_q1)
-                sc_k2 = torch.where(has_pair.view(1, 1, 1, m_c), pair_k_m.amax(dim=-1), sc_k1)
-            else:
-                sc_q2 = pair_q.amax(dim=-1)
-                sc_k2 = pair_k.amax(dim=-1)
+                pair_k = doc_pair_k / doc_norm_k.unsqueeze(2)
+                if center_bath == "unit_centered" and mu is not None:
+                    pair_q = doc_pair_q / doc_norm_k.unsqueeze(2).unsqueeze(3)
+                else:
+                    pair_q = 0.5 * doc_pair_q
+                if not all_valid:
+                    pair_valid = tok_valid[:, :-1] & tok_valid[:, 1:]
+                    inv_pm = ~pair_valid
+                    has_pair = pair_valid.any(dim=-1)
+                    pair_q_m = pair_q.masked_fill(inv_pm.view(1, 1, 1, 1, m_c, B_blk - 1), float("-inf"))
+                    pair_k_m = pair_k.masked_fill(inv_pm.view(1, 1, 1, m_c, B_blk - 1), float("-inf"))
+                    sc_q2 = torch.where(has_pair.view(1, 1, 1, 1, m_c), pair_q_m.amax(dim=-1), sc_q1)
+                    sc_k2 = torch.where(has_pair.view(1, 1, 1, m_c), pair_k_m.amax(dim=-1), sc_k1)
+                else:
+                    sc_q2 = pair_q.amax(dim=-1)
+                    sc_k2 = pair_k.amax(dim=-1)
+
             sc_q = (1.0 - w_pair) * sc_q1 + w_pair * sc_q2
             sc_k = (1.0 - w_pair) * sc_k1 + w_pair * sc_k2
         else:
