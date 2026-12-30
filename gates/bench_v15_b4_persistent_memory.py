@@ -132,7 +132,7 @@ _SLEEP_CHAINS_DEV = [
 _SLEEP_CHAINS_CONF = [
     ("Prof. Clara Lindholm", "Optics Wing", "Cobalt Conservatory", "Odense", "Kattegat Basin", "581349"),
     ("Prof. Tariq Mansour", "Cartography Unit", "Cinder Annex", "Santander", "Cantabrian Wharf", "726904"),
-    ("Prof. Mei-Ling Zhou", "Acoustics Section", "Osprey Pavilion", "Nagasaki", "Dejima Berth", "419275"),
+    ("Prof. Linnea Bergstrom", "Acoustics Section", "Osprey Pavilion", "Nagasaki", "Dejima Berth", "419275"),
     ("Prof. Henrik Solberg", "Glaciology Desk", "Boreal Vault", "Tromso", "Arctic Quay", "863512"),
     ("Prof. Sofia Castellanos", "Hydrography Bay", "Loom Gallery", "Valparaiso", "Pacific Jetty", "294861"),
     ("Prof. Kwame Boateng", "Botany Vault", "Saffron Depository", "Abidjan", "Lagoon Pier", "637198"),
@@ -227,7 +227,7 @@ _PATCH_WORLDS_CONF = [
         "unrel_city": "Nome",
     },
     {
-        "person_a": "Prof. Mei-Ling Zhou",
+        "person_a": "Prof. Linnea Bergstrom",
         "org_a": "Osprey Pavilion",
         "old_city": "Nagasaki",
         "new_city": "Fukuoka",

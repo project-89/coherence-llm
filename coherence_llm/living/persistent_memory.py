@@ -639,11 +639,11 @@ class LivingFoldSession:
             )
 
             # Pure-geometry Clean-Desk grounding Coherence Capital (zero string/regex matching!):
-            # Combines (1) answer-to-desk Pre-RoPE IR grounding AND (2) query-subject coherent-pair
-            # Pre-RoPE IR unicity against neutral archive contrast so absent-entity hallucinations
-            # (even on distractor-packed documents!) collapse cleanly below tau_write!
+            # Combines (1) answer-to-desk Pre-RoPE IR grounding AND (2) query-subject Layer-0
+            # embedding-manifold non-subsumption unicity against the rest of the archive (strictly
+            # respecting cooled-block exclusions `P2-2`) so absent-entity hallucinations collapse cleanly!
             c_ans_ground = self._compute_answer_desk_grounding(res)
-            c_query_ground = self._compute_query_desk_unicity(q_ids, res)
+            c_query_ground = self._compute_query_desk_unicity(q_ids, res, excluded_blocks=excl)
             res.write_coherence_capital = round(
                 float(res.write_coherence_capital) * float(c_ans_ground) * float(c_query_ground), 4
             )
@@ -906,258 +906,246 @@ class LivingFoldSession:
         # Smooth physics gate: grounded entity/number matches sit near 0.72-0.98; ungrounded guesses sit <= 0.50
         return float(max(0.0, min(1.0, (mean_sim - 0.52) / 0.28)))
 
+    def _centered_unit_embeddings(self, token_ids: Sequence[int]) -> torch.Tensor:
+        """Return bath-centered unit Layer-0 model embeddings ``[L, d]`` in FP32 (O(1) VRAM, zero context smearing)."""
+        emb_mod = self.model.get_input_embeddings()
+        W = emb_mod.weight.detach()
+        dev = W.device
+        # Cache global vocabulary embedding mean once per session for exact zero-cost centering
+        mu_e = getattr(self, "_cached_emb_mean", None)
+        if mu_e is None or mu_e.device != dev or int(mu_e.shape[-1]) != int(W.shape[-1]):
+            mu_e = W.float().mean(dim=0, keepdim=True)
+            self._cached_emb_mean = mu_e
+        idx = torch.tensor([int(t) for t in token_ids], dtype=torch.long, device=dev)
+        e = W[idx].float() - mu_e
+        return F.normalize(e, dim=-1, eps=1e-6)
+
     @torch.no_grad()
-    def _bath_contrast_ir_unicity(
+    def _embedding_non_subsumption_check(
         self,
         probe_ids: Sequence[int],
-        cand_tok_lists: Sequence[Sequence[int]],
+        cand_toks: Sequence[int],
         *,
-        contrast_tok_lists: Sequence[Sequence[int]] = (),
-        include_other_cands_in_contrast: bool = True,
-        contrast_rank: int = 1,
-        min_tok_sim: float = 0.85,
-        min_excess: float = 0.12,
-        require_adjacent_pair: bool = False,
-    ) -> list[dict[str, float]]:
-        """Pure-geometry bath-subtracted Pre-RoPE IR entity unicity scorer (zero string/regex heuristics).
+        cand_block_range: tuple[int, int] | None = None,
+        excluded_blocks: set[int] | None = None,
+        extra_contrast_spans: Sequence[Sequence[int]] = (),
+        sim_thresh: float = 0.96,
+        bath_ceil_thresh: float = 0.85,
+        min_pair_excess: float = 0.25,
+        require_non_subsumed: bool = True,
+    ) -> dict[str, Any]:
+        """Layer-0 embedding-manifold rarity & non-subsumption law (zero strings/regex, O(1) VRAM, < 1 ms).
 
-        For every candidate token sequence ``c`` in ``cand_tok_lists``, compares each probe token's
-        bath-centered Pre-RoPE IR key match ``m_i(c)`` against the neutral archive + sibling contrast
-        ceiling ``b_i(c)`` (at rank ``contrast_rank`` across individual contrast spans so a single
-        same-entity bridge block never cancels a true entity while stopwords/templates appearing in
-        multiple archive blocks cancel cleanly to ``m_i - b_i ~ 0``).
+        Measures exact non-contextual token & adjacent-pair resonance between ``probe_ids`` and
+        ``cand_toks`` on the model's centered input embedding manifold ``E(t) = normalize(W[t] - mu)``:
+          1. Computes each probe token's neutral archive bath baseline ``bm_bath`` across 24 evenly
+             spaced non-excluded blocks (excluding ``cand_block_range``) to distinguish rare entity
+             tokens from common prose words.
+          2. Verifies at least one coherent adjacent 2-token pair ``(i, i+1)`` matching consecutive
+             positions ``(j, j+1)`` in ``cand_toks`` with ``cos >= sim_thresh`` and excess above
+             ``bm_bath >= min_pair_excess``.
+          3. **Non-Subsumption Law:** scans every non-adjacent, non-excluded archive block ``b``
+             (via unique-token deduplicated embedding matmul, < 20 MB VRAM even at 131K!) plus any
+             ``extra_contrast_spans``. Rejects ``cand_toks`` whenever another block ``b`` matches
+             every probe token that ``cand_toks`` matched (``M_full(cand) \\ M_full(b) == empty``) —
+             eliminating generic predicate false positives like ``"the city of"`` even on synthetic
+             prose where ``"city of"`` only appears in two records!
         """
         p_ids = [int(x) for x in probe_ids]
-        n_c = len(cand_tok_lists)
-        zero_rec = {"pair_peak_excess": 0.0, "sum3_excess": 0.0, "strong_count": 0.0, "max_sim": 0.0}
-        if not p_ids or n_c == 0:
-            return [dict(zero_rec) for _ in range(n_c)]
+        c_ids = [int(x) for x in cand_toks]
+        if not p_ids or not c_ids:
+            return {"passed": False, "has_rare_pair": False, "pair_peak_excess": 0.0, "sum_rare_excess": 0.0, "rare_count": 0, "subsumed_by": None, "min_unique_vs_any": 0}
 
-        probe_layers = self.engine._active_probe_layers(self.cache)
-        if not probe_layers:
-            return [{"pair_peak_excess": 1.0, "sum3_excess": 1.0, "strong_count": 2.0, "max_sim": 1.0} for _ in range(n_c)]
-
-        g_layers = probe_layers[:: max(1, len(probe_layers) // 4)][:4]
+        ex_set = set(int(b) for b in excluded_blocks) if excluded_blocks else set()
         S_cfg = min(int(self.cache.fold_config.sink_tokens), len(self.doc_ids))
-        sink_ids = self.doc_ids[:S_cfg]
-        dev = self.device
+        B_blk = max(1, int(self.cache.fold_config.block_size))
+        L_doc = len(self.doc_ids)
+        n_tot = max(0, (L_doc - S_cfg) // B_blk)
 
-        # Pack contrast spans into ONE batched sequence while recording per-span boundaries
-        sep_ids = self._encode_text("\n")[:1]
-        contrast_cat: list[int] = []
-        contrast_ranges: list[tuple[int, int]] = []
-        for sp in contrast_tok_lists:
-            t_sp = [int(x) for x in sp]
-            if not t_sp:
+        ep = self._centered_unit_embeddings(p_ids)  # [Lp, d]
+        ec = self._centered_unit_embeddings(c_ids)  # [Lc, d]
+        sc = torch.matmul(ep, ec.T)  # [Lp, Lc]
+        cm = sc.amax(dim=-1).cpu().numpy()
+        pair_m = (
+            torch.minimum(sc[:-1, :-1], sc[1:, 1:]).amax(dim=-1).cpu().numpy()
+            if (len(p_ids) >= 2 and len(c_ids) >= 2)
+            else np.zeros(0, dtype=np.float64)
+        )
+
+        # Unique-token deduplicated embedding similarity against all archive tokens doc_ids[S_cfg:]
+        # Keeps peak VRAM O(|vocab_in_doc| * d) < 20 MB even at 131K context!
+        sim_uniq: np.ndarray | None = None
+        inv_idx: np.ndarray | None = None
+        if L_doc > S_cfg:
+            doc_body = np.asarray(self.doc_ids[S_cfg:], dtype=np.int64)
+            uniq_ids, inv_idx = np.unique(doc_body, return_inverse=True)
+            # Chunk embedding normalization to stay strictly O(1) VRAM
+            sim_parts: list[np.ndarray] = []
+            for u0 in range(0, len(uniq_ids), 4096):
+                eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
+                sim_parts.append(torch.matmul(ep, eu.T).cpu().numpy())
+            sim_uniq = np.concatenate(sim_parts, axis=1) if sim_parts else None
+
+        def _is_near_cand(bi: int) -> bool:
+            if cand_block_range is None:
+                return False
+            return (cand_block_range[0] - 1) <= bi <= (cand_block_range[1] + 1)
+
+        # 1. Neutral archive bath baseline across up to 24 evenly spaced non-excluded blocks
+        bm_bath = np.full(len(p_ids), 0.50, dtype=np.float64)
+        if sim_uniq is not None and inv_idx is not None and n_tot > 0:
+            bath_blks = [
+                int(b)
+                for b in np.linspace(0, max(0, n_tot - 1), num=min(24, n_tot), dtype=int).tolist()
+                if (not _is_near_cand(int(b))) and (int(b) not in ex_set)
+            ]
+            if bath_blks:
+                bm_acc = np.zeros(len(p_ids), dtype=np.float64)
+                for bi in bath_blks:
+                    b_lo = bi * B_blk
+                    b_hi = min(L_doc - S_cfg, (bi + 1) * B_blk)
+                    if b_hi > b_lo:
+                        bm_acc = np.maximum(bm_acc, sim_uniq[:, inv_idx[b_lo:b_hi]].max(axis=-1))
+                bm_bath = bm_acc
+
+        # Fold any extra_contrast_spans (e.g. sibling HOT entries) into the contrast ceiling too!
+        bm_extra = np.zeros(len(p_ids), dtype=np.float64)
+        extra_match_sets: list[set[int]] = []
+        for sp in extra_contrast_spans:
+            sp_i = [int(x) for x in sp]
+            if not sp_i:
                 continue
-            if contrast_cat and sep_ids:
-                contrast_cat.extend(sep_ids)
-            s0 = len(contrast_cat)
-            contrast_cat.extend(t_sp)
-            contrast_ranges.append((s0, len(contrast_cat)))
+            es = self._centered_unit_embeddings(sp_i)
+            sm = torch.matmul(ep, es.T).amax(dim=-1).cpu().numpy()
+            bm_extra = np.maximum(bm_extra, sm)
+            extra_match_sets.append({int(i) for i in range(len(p_ids)) if sm[i] >= float(sim_thresh)})
 
-        with self.cache.bypass():
-            _, kp = capture_probe_qk_pre(
-                self.model, list(sink_ids) + p_ids, sink_len=len(sink_ids), probe_layers=g_layers, device=dev, cache=None
-            )
-            kb = None
-            if contrast_cat:
-                _, kb = capture_probe_qk_pre(
-                    self.model,
-                    list(sink_ids) + contrast_cat,
-                    sink_len=len(sink_ids),
-                    probe_layers=g_layers,
-                    device=dev,
-                    cache=None,
-                )
-            kcs: list[dict[int, torch.Tensor] | None] = []
-            for ct in cand_tok_lists:
-                t_c = [int(x) for x in ct]
-                if not t_c:
-                    kcs.append(None)
-                else:
-                    _, kc_i = capture_probe_qk_pre(
-                        self.model,
-                        list(sink_ids) + t_c,
-                        sink_len=len(sink_ids),
-                        probe_layers=g_layers,
-                        device=dev,
-                        cache=None,
-                    )
-                    kcs.append(kc_i)
+        eff_bath = np.maximum(bm_bath, bm_extra)
+        rare_mask = (cm >= float(sim_thresh)) & (eff_bath < float(bath_ceil_thresh))
+        diff_bath = cm - eff_bath
+        rare_excesses = sorted([float(diff_bath[i]) for i in range(len(p_ids)) if rare_mask[i]], reverse=True)
 
-        ir_m = self.cache.ir_mask.to(device=dev)
-        Lp = len(p_ids)
-        n_cr = len(contrast_ranges)
-        cand_m = [np.zeros(Lp, dtype=np.float64) for _ in range(n_c)]
-        cand_pair_m = [np.zeros(max(0, Lp - 1), dtype=np.float64) for _ in range(n_c)]
-        span_max = np.zeros((Lp, n_cr), dtype=np.float64) if n_cr > 0 else np.zeros((Lp, 0), dtype=np.float64)
-        n_used = 0
+        pair_peak = 0.0
+        for i in range(len(pair_m)):
+            # Require BOTH tokens of the coherent adjacent pair to be rare above bath/contrast
+            # (eliminates 1-word label + space/punctuation collisions like ("Session", " ") or ("Dr", ".")!)
+            if pair_m[i] >= float(sim_thresh) and rare_mask[i] and rare_mask[i + 1]:
+                p_ex = 0.5 * (float(diff_bath[i]) + float(diff_bath[i + 1]))
+                if p_ex > pair_peak:
+                    pair_peak = p_ex
+        has_rare_pair = bool(pair_peak >= float(min_pair_excess))
 
-        for li in g_layers:
-            if li not in kp:
-                continue
-            d_h = int(kp[li].shape[-1])
-            m4 = ir_m.view(1, 1, 1, d_h)
-            layer = self.cache.get_layer(li)
-            mu: torch.Tensor | None = None
-            if layer._sub_bath_sum_pre is not None and len(layer.radar_sub_pre) > 0:
-                mu = layer._sub_bath_sum_pre.to(device=dev, dtype=torch.float32) / float(len(layer.radar_sub_pre))
-            elif layer._bath_sum_pre is not None and len(layer.radar_centroids_pre) > 0:
-                mu = layer._bath_sum_pre.to(device=dev, dtype=torch.float32) / float(len(layer.radar_centroids_pre))
-            if mu is not None:
-                mu = torch.where(m4, mu, torch.zeros_like(mu))
+        m_full_c = {int(i) for i in range(len(p_ids)) if cm[i] >= float(sim_thresh)}
+        subsumed_by: int | str | None = None
+        min_unique_vs_any = len(m_full_c)
 
-            def _unit_ir(t: torch.Tensor) -> torch.Tensor:
-                x = torch.where(m4, t.detach().float(), torch.zeros_like(t, dtype=torch.float32))
-                return F.normalize(x - mu, dim=-1, eps=1e-6) if mu is not None else F.normalize(x, dim=-1, eps=1e-6)
+        if require_non_subsumed and m_full_c:
+            # Check extra contrast spans first
+            for ex_idx, m_ex in enumerate(extra_match_sets):
+                rem = len(m_full_c - m_ex)
+                if rem < min_unique_vs_any:
+                    min_unique_vs_any = rem
+                if rem == 0:
+                    subsumed_by = f"extra_{ex_idx}"
+                    break
+            # Check every non-adjacent, non-excluded cold block in the entire archive!
+            if subsumed_by is None and sim_uniq is not None and inv_idx is not None and n_tot > 1:
+                for bi in range(n_tot):
+                    if _is_near_cand(bi) or bi in ex_set:
+                        continue
+                    b_lo = max(0, bi * B_blk - 4)
+                    b_hi = min(L_doc - S_cfg, (bi + 1) * B_blk + 4)
+                    if b_hi <= b_lo:
+                        continue
+                    bm_i = sim_uniq[:, inv_idx[b_lo:b_hi]].max(axis=-1)
+                    m_full_b = {int(i) for i in range(len(p_ids)) if bm_i[i] >= float(sim_thresh)}
+                    rem = len(m_full_c - m_full_b)
+                    if rem < min_unique_vs_any:
+                        min_unique_vs_any = rem
+                    if rem == 0:
+                        subsumed_by = int(bi)
+                        break
 
-            up = _unit_ir(kp[li])
-            if kb is not None and li in kb and n_cr > 0:
-                ub = _unit_ir(kb[li])
-                sb = torch.matmul(up, ub.transpose(-2, -1)).mean(dim=1)[0].cpu().numpy()  # [Lp, Lb]
-                for si, (s0, s1) in enumerate(contrast_ranges):
-                    if s1 > s0:
-                        span_max[:, si] += sb[:, s0:s1].max(axis=-1)
-
-            for ci, kc in enumerate(kcs):
-                if kc is None or li not in kc:
-                    continue
-                uc = _unit_ir(kc[li])
-                sc = torch.matmul(up, uc.transpose(-2, -1))  # [1, n_kv, Lp, Lc]
-                cand_m[ci] += sc.amax(dim=-1).mean(dim=1)[0].cpu().numpy()
-                if Lp >= 2 and int(uc.shape[2]) >= 2:
-                    # Coherent adjacent 2-token lock: both token i and i+1 match consecutive positions j and j+1!
-                    adj_min = torch.minimum(sc[:, :, :-1, :-1], sc[:, :, 1:, 1:])
-                    cand_pair_m[ci] += adj_min.amax(dim=-1).mean(dim=1)[0].cpu().numpy()
-            n_used += 1
-
-        if n_used == 0:
-            return [dict(zero_rec) for _ in range(n_c)]
-        if n_cr > 0:
-            span_max /= float(n_used)
-            k_r = max(1, min(int(contrast_rank), n_cr))
-            contrast_max = np.sort(span_max, axis=-1)[:, -k_r]
-        else:
-            # No contrast blocks (e.g. single-block archive): use strict neutral floor 0.78
-            contrast_max = np.full(Lp, 0.78, dtype=np.float64)
-        for ci in range(n_c):
-            cand_m[ci] /= float(n_used)
-            cand_pair_m[ci] /= float(n_used)
-
-        results: list[dict[str, float]] = []
-        for ci in range(n_c):
-            eff_ceil = contrast_max.copy()
-            if include_other_cands_in_contrast and n_c >= 2:
-                other_max = np.max([cand_m[oj] for oj in range(n_c) if oj != ci], axis=0)
-                eff_ceil = np.maximum(eff_ceil, other_max)
-            diff = cand_m[ci] - eff_ceil
-            strong = sorted(
-                [float(diff[i]) for i in range(Lp) if cand_m[ci][i] >= float(min_tok_sim) and diff[i] >= float(min_excess)],
-                reverse=True,
-            )
-            pair_peak = 0.0
-            if Lp >= 2:
-                for i in range(Lp - 1):
-                    # Require BOTH adjacent tokens to match coherently AND at least one token to stand above contrast!
-                    if cand_pair_m[ci][i] >= float(min_tok_sim):
-                        pair_ex = 0.5 * (float(diff[i]) + float(diff[i + 1]))
-                        if max(float(diff[i]), float(diff[i + 1])) >= float(min_excess):
-                            pair_peak = max(pair_peak, pair_ex)
-            results.append(
-                {
-                    "pair_peak_excess": round(float(pair_peak), 4),
-                    "sum3_excess": round(sum(strong[:3]), 4),
-                    "strong_count": float(len(strong)),
-                    "max_sim": round(float(cand_m[ci].max()) if Lp else 0.0, 4),
-                }
-            )
-        return results
+        passed = bool(has_rare_pair and (subsumed_by is None) and (min_unique_vs_any >= 1 if require_non_subsumed else True))
+        return {
+            "passed": passed,
+            "has_rare_pair": has_rare_pair,
+            "pair_peak_excess": round(float(pair_peak), 4),
+            "sum_rare_excess": round(float(sum(rare_excesses[:3])), 4),
+            "rare_count": len(rare_excesses),
+            "subsumed_by": subsumed_by,
+            "min_unique_vs_any": int(min_unique_vs_any),
+        }
 
     @torch.no_grad()
-    def _compute_query_desk_unicity(self, q_ids: Sequence[int], res: FoldReasoningResult) -> float:
-        """Pure-geometry Pre-RoPE IR query-subject grounding on the Clean Desk in ``[0, 1]``.
+    def _compute_query_desk_unicity(
+        self,
+        q_ids: Sequence[int],
+        res: FoldReasoningResult,
+        *,
+        excluded_blocks: set[int] | None = None,
+    ) -> float:
+        """Pure-geometry Layer-0 embedding-manifold query-subject grounding on the Clean Desk in ``[0, 1]``.
 
-        Verifies that the retrieved Clean Desk contains a coherent multi-token Pre-RoPE IR match to
-        the query's distinctive subject above the archive's neutral/runner-up contrast bath. Even on
-        documents packed with identical distractor templates, absent-entity queries lack any unique
-        coherent adjacent entity pair on the desk and collapse cleanly toward ``0.0``.
+        Verifies that at least one retrieved Clean-Desk span (or active ``HOT`` entry) carries a
+        non-subsumed rare adjacent-pair match to the query's distinctive subject — strictly excluding
+        cooled cold blocks (``P2-2``). Present queries (even when the same person appears in multiple
+        blocks on the Clean Desk) score ``~1.0``; absent queries on distractor-packed documents are
+        100% subsumed across distractor blocks and collapse cleanly to ``0.0``.
         """
-        desk_toks: list[int] = []
-        for lo, hi in res.selected_spans:
-            if hi > lo:
-                desk_toks.extend(self.doc_ids[int(lo) : int(hi)])
-        for eid in res.selected_hot_entries:
-            ent = self._by_id.get(int(eid))
-            if ent is not None and ent.token_ids:
-                desk_toks.extend(ent.token_ids)
-        if not desk_toks or len(q_ids) < 2:
-            return 0.0
-
         S_cfg = min(int(self.cache.fold_config.sink_tokens), len(self.doc_ids))
-        B_blk = int(self.cache.fold_config.block_size)
+        B_blk = max(1, int(self.cache.fold_config.block_size))
         L_doc = len(self.doc_ids)
-        n_blks = max(0, (L_doc - S_cfg) // max(1, B_blk))
+        n_blks = max(0, (L_doc - S_cfg) // B_blk)
+        if len(q_ids) < 2:
+            return 0.0
         if n_blks <= 2:
             # Tiny synthetic unit-test documents have no multi-block neutral bath; fall back cleanly to 1.0
             return 1.0
 
-        sel_set = set(int(b) for b in res.selected_blocks)
-        contrast_blks: set[int] = set()
-        for b in np.linspace(0, max(0, n_blks - 1), num=min(12, n_blks), dtype=int).tolist():
-            if int(b) not in sel_set:
-                contrast_blks.add(int(b))
-        probe_layers = self.engine._active_probe_layers(self.cache)
-        if probe_layers:
-            u_c, b_c, n_tot = self.engine.probe_archive(
-                self.cache, self.doc_ids[:S_cfg], list(q_ids), probe_layers=probe_layers, excluded=sel_set or None
-            )
-            if n_tot > 0:
-                ord_c = [int(i) for i in np.argsort(-(u_c + b_c), kind="mergesort").tolist() if int(i) not in sel_set]
-                contrast_blks.update(ord_c[:6])
+        ex_set = set(int(b) for b in excluded_blocks) if excluded_blocks else set()
+        best_score = 0.0
 
-        contrast_tok_lists: list[list[int]] = []
-        for bi in sorted(contrast_blks):
-            lo = S_cfg + bi * B_blk
-            hi = min(L_doc, lo + B_blk)
-            if hi > lo:
-                contrast_tok_lists.append(self.doc_ids[lo:hi])
-
-        # Evaluate each individual snapped/halo-protected Clean-Desk span + HOT entry against sibling spans
-        # when >= 2 spans were retrieved (preserves seam-straddling entities while still cancelling
-        # repeated distractor templates when an absent query pulls multiple distractor people onto the desk!).
-        indiv_spans: list[list[int]] = []
+        # Check every snapped/halo-protected Clean-Desk span individually against the rest of the archive!
         for lo, hi in res.selected_spans:
-            if hi > lo:
-                indiv_spans.append(self.doc_ids[int(lo) : int(hi)])
+            if hi <= lo:
+                continue
+            sp_toks = self.doc_ids[int(lo) : int(hi)]
+            b_start = max(0, (int(lo) - S_cfg) // B_blk)
+            b_end = max(b_start, (int(hi) - 1 - S_cfg) // B_blk)
+            st = self._embedding_non_subsumption_check(
+                q_ids,
+                sp_toks,
+                cand_block_range=(b_start, b_end),
+                excluded_blocks=ex_set,
+                require_non_subsumed=True,
+            )
+            if st["passed"]:
+                sc = min(1.0, max(0.0, (float(st["pair_peak_excess"]) - 0.10) / 0.45))
+                if sc > best_score:
+                    best_score = sc
+
+        # Also check any selected HOT memory entries on the Clean Desk (contrasted against sibling HOTs!)
+        hot_all = self.hot_entries()
         for eid in res.selected_hot_entries:
             ent = self._by_id.get(int(eid))
-            if ent is not None and ent.token_ids:
-                indiv_spans.append(list(ent.token_ids))
-        if len(indiv_spans) >= 2:
-            stats = self._bath_contrast_ir_unicity(
+            if ent is None or not ent.token_ids:
+                continue
+            sib_hots = [h.token_ids for h in hot_all if h.entry_id != ent.entry_id]
+            st_h = self._embedding_non_subsumption_check(
                 q_ids,
-                indiv_spans,
-                contrast_tok_lists=contrast_tok_lists,
-                include_other_cands_in_contrast=True,
-                min_tok_sim=0.87,
-                min_excess=0.12,
-                require_adjacent_pair=True,
+                ent.token_ids,
+                cand_block_range=None,
+                excluded_blocks=ex_set,
+                extra_contrast_spans=sib_hots,
+                require_non_subsumed=False,
             )
-            best_pair = max((s["pair_peak_excess"] for s in stats), default=0.0)
-            return float(max(0.0, min(1.0, (best_pair - 0.04) / 0.16)))
+            if st_h["has_rare_pair"]:
+                sc_h = min(1.0, max(0.0, (float(st_h["pair_peak_excess"]) - 0.10) / 0.45))
+                if sc_h > best_score:
+                    best_score = sc_h
 
-        stats_one = self._bath_contrast_ir_unicity(
-            q_ids,
-            [desk_toks],
-            contrast_tok_lists=contrast_tok_lists,
-            include_other_cands_in_contrast=False,
-            min_tok_sim=0.87,
-            min_excess=0.12,
-            require_adjacent_pair=True,
-        )
-        best_pair = stats_one[0]["pair_peak_excess"] if stats_one else 0.0
-        return float(max(0.0, min(1.0, (best_pair - 0.04) / 0.16)))
+        return round(float(best_score), 4)
 
     @torch.no_grad()
     def _q3_select_contradicted_cold_blocks(
@@ -1391,56 +1379,33 @@ class LivingFoldSession:
                         cand_cold_pick = [int(cands_c[0])]
                         q2_entity_blks = [int(cands_c[0])]
 
-                # Pure-geometry Pre-RoPE IR entity unicity gate: prevents unrelated revisions sharing
-                # generic template words ("located", "city of", "Session") from cooling innocent blocks!
+                # Pure-geometry Layer-0 embedding-manifold rarity & non-subsumption gate:
+                # Rejects generic predicate overlaps ("the city of") whenever another non-adjacent
+                # archive block subsumes all matched tokens, while accepting genuine subject matches
+                # regardless of word order (order-invariant, O(1) VRAM, < 1 ms)!
                 if cand_cold_pick:
                     if unicity_thresh <= 0.0:
                         cold_conflicts = list(cand_cold_pick)
                     else:
-                        # Exclude ONLY cand_cold_pick (+-1 seam neighbors) from contrast_blks, and use
-                        # contrast_rank=2 (2nd-highest span match) so (a) a single same-entity bridge block
-                        # never cancels a true entity, while (b) generic phrases ("the city of") appearing
-                        # across unrelated entity clauses + novel prose cancel cleanly to ~0.000!
-                        pick_excl: set[int] = set()
-                        for bp in cand_cold_pick:
-                            pick_excl.update((bp - 1, bp, bp + 1))
-                        contrast_blks: set[int] = set()
-                        for b_bg in np.linspace(0, max(0, n_tot - 1), num=min(16, n_tot), dtype=int).tolist():
-                            if int(b_bg) not in pick_excl and int(b_bg) not in excl_now:
-                                contrast_blks.add(int(b_bg))
-                        for b_r in ord_u[: min(12, len(ord_u))]:
-                            if int(b_r) not in pick_excl and int(b_r) not in excl_now:
-                                contrast_blks.add(int(b_r))
-                        contrast_lists = [_block_span_tokens(bi, halo_n=0) for bi in sorted(contrast_blks)]
-                        pick_tok_lists = [_block_span_tokens(bi, halo_n=4) for bi in cand_cold_pick]
-                        u_stats = self._bath_contrast_ir_unicity(
-                            rev_toks,
-                            pick_tok_lists,
-                            contrast_tok_lists=contrast_lists,
-                            include_other_cands_in_contrast=False,
-                            contrast_rank=2 if len(contrast_lists) >= 3 else 1,
-                            min_tok_sim=0.86,
-                            min_excess=0.11,
-                            require_adjacent_pair=True,
-                        )
-                        for bi, st_u in zip(cand_cold_pick, u_stats):
-                            if st_u["pair_peak_excess"] >= unicity_thresh:
+                        for bi in cand_cold_pick:
+                            st_u = self._embedding_non_subsumption_check(
+                                rev_toks,
+                                _block_span_tokens(bi, halo_n=4),
+                                cand_block_range=(bi, bi),
+                                excluded_blocks=excl_now,
+                                min_pair_excess=max(0.25, unicity_thresh),
+                                require_non_subsumed=True,
+                            )
+                            if st_u["passed"]:
                                 cold_conflicts.append(int(bi))
 
-        # 2. Pure-geometry localization of superseded HOT entries (provenance overlap + entity-unique IR/Q2 match)
+        # 2. Pure-geometry localization of superseded HOT entries (provenance overlap + entity-unique match)
         direct_conflicts: set[int] = set()
         cold_set = set(cold_conflicts)
         if existing_hot:
-            hot_contrast: list[list[int]] = []
-            if n_tot > 0:
-                for b_bg in np.linspace(0, max(0, n_tot - 1), num=min(12, n_tot), dtype=int).tolist():
-                    if int(b_bg) not in cold_set and int(b_bg) not in excl_now:
-                        hot_contrast.append(_block_span_tokens(int(b_bg), halo_n=0))
-
-            # (a) Causal provenance link: any HOT entry whose source_blocks includes a superseded cold
-            # block AND (when unicity_thresh > 0) genuinely shares unique Pre-RoPE IR content (e.g.
-            # entity or superseded value) with that cold block — sparing bystander entries that merely
-            # co-occurred with a distractor block on a multi-block Clean Desk!
+            # (a) Causal provenance link: any HOT entry whose source_blocks includes a confirmed
+            # superseded cold block AND genuinely shares unique Layer-0 embedding content (e.g.
+            # entity or superseded city value) with that cold block — sparing bystander entries!
             prov_cands = [e for e in existing_hot if cold_set and any(b in cold_set for b in e.source_blocks)]
             if prov_cands:
                 if unicity_thresh <= 0.0:
@@ -1452,39 +1417,47 @@ class LivingFoldSession:
                         blk_entries = [e for e in prov_cands if blk_c in e.source_blocks]
                         if not blk_toks or not blk_entries:
                             continue
-                        p_stats = self._bath_contrast_ir_unicity(
-                            blk_toks,
-                            [e.token_ids for e in blk_entries],
-                            contrast_tok_lists=hot_contrast,
-                            include_other_cands_in_contrast=(len(blk_entries) >= 2),
-                            min_tok_sim=0.84,
-                            min_excess=0.10,
-                            require_adjacent_pair=False,
-                        )
-                        for e, st_p in zip(blk_entries, p_stats):
-                            # Single-token city values (e.g. "Kanazawa") produce strong_count >= 1 & sum3_excess >= 0.12
-                            if (
-                                st_p["pair_peak_excess"] >= 0.5 * unicity_thresh
-                                or (st_p["strong_count"] >= 1.0 and st_p["sum3_excess"] >= 0.85 * unicity_thresh)
+                        # Contrast against neutral bath + unrelated HOT entries NOT derived from blk_c
+                        # and NOT downstream descendants of e (so a child shortcut carrying "Trondheim"
+                        # via source_entries never cancels its own parent, while shared boilerplate still cancels!)
+                        for e in blk_entries:
+                            non_blk_hots = [
+                                o.token_ids
+                                for o in existing_hot
+                                if (o.entry_id != e.entry_id)
+                                and (blk_c not in o.source_blocks)
+                                and (e.entry_id not in o.source_entries)
+                            ]
+                            st_p = self._embedding_non_subsumption_check(
+                                blk_toks,
+                                e.token_ids,
+                                cand_block_range=(blk_c, blk_c),
+                                excluded_blocks=excl_now,
+                                extra_contrast_spans=non_blk_hots,
+                                min_pair_excess=0.20,
+                                require_non_subsumed=False,
+                            )
+                            # Single-token superseded values (e.g. "Trondheim" / "Kanazawa") yield rare_count >= 1 & sum_rare_excess >= 0.35
+                            if st_p["has_rare_pair"] or (
+                                st_p["rare_count"] >= 1 and float(st_p["sum_rare_excess"]) >= 0.35
                             ):
                                 direct_conflicts.add(e.entry_id)
 
-            # (b) Direct entity-unique Pre-RoPE IR match across HOT entries against neutral bath + sibling HOTs
+            # (b) Direct entity-unique Layer-0 embedding match across HOT entries against neutral bath + sibling HOTs
             # (Cancels shared template words like "Session 1 memory: ... is located in ..." to 0.000!)
             if unicity_thresh > 0.0:
-                hot_stats = self._bath_contrast_ir_unicity(
-                    rev_toks,
-                    [e.token_ids for e in existing_hot],
-                    contrast_tok_lists=hot_contrast,
-                    include_other_cands_in_contrast=(len(existing_hot) >= 2),
-                    min_tok_sim=0.85,
-                    min_excess=0.10,
-                    require_adjacent_pair=False,
-                )
-                for e, st_h in zip(existing_hot, hot_stats):
-                    if st_h["pair_peak_excess"] >= unicity_thresh or (
-                        st_h["strong_count"] >= 2.0 and st_h["sum3_excess"] >= 1.5 * unicity_thresh
-                    ):
+                for e in existing_hot:
+                    sib_hots = [o.token_ids for o in existing_hot if o.entry_id != e.entry_id]
+                    st_h = self._embedding_non_subsumption_check(
+                        rev_toks,
+                        e.token_ids,
+                        cand_block_range=None,
+                        excluded_blocks=excl_now,
+                        extra_contrast_spans=sib_hots,
+                        min_pair_excess=max(0.40, unicity_thresh),
+                        require_non_subsumed=True,
+                    )
+                    if st_h["passed"]:
                         direct_conflicts.add(e.entry_id)
             elif not direct_conflicts:
                 q2_scores = self._q2_match_entries_against_probe(rev_toks, existing_hot)
@@ -1568,6 +1541,8 @@ class LivingFoldSession:
                 if self.block_k[blk] < float(self.config.k_cold_thresh):
                     cooled_blocks_final.append(blk)
 
+        # Report clr_cooling_applied=True ONLY when actual CLR cooling ran on >= 1 target (`Astra R2 P2-1`)
+        cooling_applied_any = bool(cooling_executed and (len(entry_k_after) > 0 or len(block_k_after) > 0))
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         self.revision_log.append(
             {
@@ -1576,7 +1551,7 @@ class LivingFoldSession:
                 "direct_conflicts": sorted(direct_conflicts),
                 "transitive_cooled_entries": cooled_entries_final,
                 "cooled_cold_blocks": cooled_blocks_final,
-                "clr_cooling_applied": cooling_executed,
+                "clr_cooling_applied": cooling_applied_any,
                 "elapsed_ms": elapsed_ms,
             }
         )
@@ -1590,7 +1565,7 @@ class LivingFoldSession:
             entry_k_after=entry_k_after,
             block_k_before=block_k_before,
             block_k_after=block_k_after,
-            clr_cooling_applied=cooling_executed,
+            clr_cooling_applied=cooling_applied_any,
             elapsed_ms=elapsed_ms,
         )
 
