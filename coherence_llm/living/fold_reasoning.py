@@ -56,7 +56,12 @@ from coherence_llm.living.deliberation import (
     MirrorDeliberationResult,
     deliberate_mirror_clean_desk,
 )
-from coherence_llm.living.kernels import layer_sinkfree_energy
+from coherence_llm.living.kernels import (
+    CLR_K_MAX,
+    CLR_R,
+    clr_step,
+    layer_sinkfree_energy,
+)
 from coherence_llm.living.sdpa import (
     LIVING_SDPA_STATE,
     attach_living_reasoning,
@@ -164,10 +169,10 @@ def _snap_blocks_batch(
     doc_len: int,
     *,
     probe_layers: Sequence[int],
-    max_snap: int = 12,
+    max_snap: int = 16,
     win: int = 4,
-    snap_z_thresh: float = 1.5,
-    snap_min_drop: float = 0.08,
+    snap_z_thresh: float = 1.45,
+    snap_min_drop: float = 0.04,
 ) -> list[tuple[int, int]]:
     """Batch significance-gated, causal-boundary-guided snapping across multiple blocks in ONE unpack pass."""
     if not block_specs:
@@ -191,7 +196,7 @@ def _snap_blocks_batch(
             n_tot_l = layer.num_archived_blocks + ((w_len + B_blk - 1) // B_blk if w_len > 0 else 0)
             n_b_max = max(n_b_max, n_tot_l)
 
-    active_items: list[tuple[int, int, int, int, bool, bool, list[int]]] = []
+    active_items: list[tuple[int, int, int, int, bool, bool, bool, bool, list[int]]] = []
     needed_blks: set[int] = set()
     for idx_sp, (bi_raw, peak_doc_pos) in enumerate(block_specs):
         bi = int(bi_raw)
@@ -202,13 +207,17 @@ def _snap_blocks_batch(
             continue
         has_left = bi > 0
         has_right = (bi + 1) < n_b_max and e_raw < L_doc
+        near_left_pk = False
+        near_right_pk = False
         if peak_doc_pos is not None:
             pk = int(peak_doc_pos)
-            prox = max(12, B_blk // 2 + 2)
+            prox = max(12, (5 * B_blk) // 8)
             if pk - s_raw > prox:
                 has_left = False
             if e_raw - pk > prox:
                 has_right = False
+            near_left_pk = has_left and ((pk - s_raw) <= 12)
+            near_right_pk = has_right and ((e_raw - pk) <= 12)
         if not has_left and not has_right:
             continue
         blk_list: list[int] = []
@@ -218,7 +227,7 @@ def _snap_blocks_batch(
         if has_right:
             blk_list.append(bi + 1)
         needed_blks.update(blk_list)
-        active_items.append((idx_sp, bi, s_raw, e_raw, has_left, has_right, blk_list))
+        active_items.append((idx_sp, bi, s_raw, e_raw, has_left, has_right, near_left_pk, near_right_pk, blk_list))
 
     if not active_items or not needed_blks:
         return results
@@ -239,7 +248,7 @@ def _snap_blocks_batch(
         layer_maps.append(layer.unpack_blocks_pre_ir_map(needed_sorted, device=dev_l))
 
     min_drop = max(0.0, float(snap_min_drop))
-    for idx_sp, _bi, s_raw, e_raw, has_left, has_right, blk_list in active_items:
+    for idx_sp, _bi, s_raw, e_raw, has_left, has_right, near_left_pk, near_right_pk, blk_list in active_items:
         base_offset = S + blk_list[0] * B_blk
         cos_profiles: list[torch.Tensor] = []
         rep_k_span: torch.Tensor | None = None
@@ -280,18 +289,20 @@ def _snap_blocks_batch(
         prof_std = float(np.std(interior))
         prof_scale = prof_mad if prof_mad > 1e-5 else max(prof_std, 1e-5)
         trough_ceil = prof_med - float(snap_z_thresh) * prof_scale
-        plateau_floor = prof_med - 0.20 * prof_scale
+        deep_pk_ceil = prof_med - max(2.0, float(snap_z_thresh)) * prof_scale
 
         local_s = s_raw - base_offset
         local_e = min(min_len, e_raw - base_offset)
         cut_val_l = float(mean_prof[min(local_s, min_len - 1)]) if has_left else float("-inf")
         cut_val_r = float(mean_prof[min(local_e, min_len - 1)]) if has_right else float("-inf")
-        need_left = has_left and (cut_val_l >= plateau_floor)
-        need_right = has_right and (cut_val_r >= plateau_floor)
+        # Snap outward whenever the fixed block cut is NOT already at a deep trough, OR when a hot Q2
+        # peak sits right next to the seam (internal entity->predicate dip may precede true clause end).
+        need_left = has_left and (cut_val_l > trough_ceil or near_left_pk)
+        need_right = has_right and (cut_val_r > trough_ceil or near_right_pk)
         if not need_left and not need_right:
             continue
 
-        # Run strictly-causal compute_coherence_boundaries ONLY when at least one edge sits on a coherent plateau!
+        # Run strictly-causal compute_coherence_boundaries ONLY when at least one edge needs checking
         causal_cuts: set[int] = set()
         if rep_k_span is not None and int(rep_k_span.shape[0]) >= 2 * w + 1:
             c_spans = compute_coherence_boundaries(
@@ -303,7 +314,7 @@ def _snap_blocks_batch(
             )
             causal_cuts = {int(e) for _, e in c_spans[:-1] if w <= int(e) <= (min_len - w)}
 
-        def _pick_significant_trough(lo: int, hi: int, cut_val: float) -> int | None:
+        def _pick_significant_trough(lo: int, hi: int, cut_val: float, allow_deep_pk: bool, from_left: bool) -> int | None:
             if lo > hi:
                 return None
             best_c: int | None = None
@@ -311,7 +322,9 @@ def _snap_blocks_batch(
             for c in causal_cuts:
                 if lo <= c <= hi:
                     cv = float(mean_prof[c])
-                    if cv <= trough_ceil and (cut_val - cv) >= min_drop and cv < best_c_val:
+                    ok_std = (cv <= trough_ceil) and ((cut_val - cv) >= min_drop)
+                    ok_pk = allow_deep_pk and (cv <= deep_pk_ceil)
+                    if (ok_std or ok_pk) and cv < best_c_val:
                         best_c = c
                         best_c_val = cv
             if best_c is not None:
@@ -321,19 +334,28 @@ def _snap_blocks_batch(
             best_val = float(window[best_rel])
             if best_val <= trough_ceil and (cut_val - best_val) >= min_drop:
                 return lo + best_rel
+            if allow_deep_pk and (hi - lo) >= 3:
+                # Skip immediate 2-token shoulder of an internal seam dip when completing a peak-adjacent clause
+                lo2, hi2 = (lo, hi - 2) if from_left else (lo + 2, hi)
+                if lo2 <= hi2:
+                    w2 = mean_prof[lo2 : hi2 + 1]
+                    b2 = int(np.argmin(w2))
+                    v2 = float(w2[b2])
+                    if v2 <= deep_pk_ceil:
+                        return lo2 + b2
             return None
 
         s_out, e_out = s_raw, e_raw
         if need_left:
             lo_l = max(w, local_s - int(max_snap))
             hi_l = min(min_len - w, local_s - 1)
-            snapped_l = _pick_significant_trough(lo_l, hi_l, cut_val_l)
+            snapped_l = _pick_significant_trough(lo_l, hi_l, cut_val_l, near_left_pk, True)
             if snapped_l is not None:
                 s_out = max(S, base_offset + snapped_l)
         if need_right:
             lo_r = max(w, local_e + 1)
             hi_r = min(min_len - w, local_e + int(max_snap))
-            snapped_r = _pick_significant_trough(lo_r, hi_r, cut_val_r)
+            snapped_r = _pick_significant_trough(lo_r, hi_r, cut_val_r, near_right_pk, False)
             if snapped_r is not None:
                 e_out = min(L_doc, base_offset + snapped_r)
         results[idx_sp] = (s_out, e_out)
@@ -348,10 +370,10 @@ def snap_block_to_coherence_boundaries(
     doc_len: int,
     *,
     probe_layers: Sequence[int],
-    max_snap: int = 12,
+    max_snap: int = 16,
     win: int = 4,
-    snap_z_thresh: float = 1.5,
-    snap_min_drop: float = 0.08,
+    snap_z_thresh: float = 1.45,
+    snap_min_drop: float = 0.04,
     peak_doc_pos: int | None = None,
 ) -> tuple[int, int]:
     """Significance-gated, causal-boundary-guided snapping of fixed block ``block_idx`` to IR phase shifts."""
@@ -382,6 +404,7 @@ def _fold_probe_layer_energies_torch(
     z_thresh: float = 1.5,
     boltzmann_beta: float = 2.5,
     block_ids: Sequence[int] | torch.Tensor | None = None,
+    bath_trim_top_frac: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Vectorized device-native (CUDA/MPS/CPU) Boltzmann sink-free ``(unicity_e, basin_e)`` kernel.
 
@@ -422,21 +445,30 @@ def _fold_probe_layer_energies_torch(
         return one, one.clone()
 
     # 1. Exact median + MAD robust bath standardization over unexcluded blocks ONLY (zero CPU sync!)
+    # Optional top-trimming (bath_trim_top_frac in (0, 0.5)) prevents multi-clause competing clusters
+    # inside a small pre-filtered Stage-1.5 candidate pool from inflating their own background MAD.
     sub_av = t[:, :, avail_t] if n_avail < nb else t  # [H, Lp, n_avail]
     s_sorted = torch.sort(sub_av, dim=-1).values
-    mid = n_avail // 2
-    if (n_avail & 1) == 1:
-        med = s_sorted[..., mid : mid + 1]
+    trim_f = float(bath_trim_top_frac)
+    if 0.0 < trim_f < 0.5 and n_avail >= 8:
+        n_bg = max(4, int(round((1.0 - trim_f) * float(n_avail))))
+        bg_sorted = s_sorted[..., :n_bg]
     else:
-        med = 0.5 * (s_sorted[..., mid - 1 : mid] + s_sorted[..., mid : mid + 1])
+        n_bg = n_avail
+        bg_sorted = s_sorted
+    mid = n_bg // 2
+    if (n_bg & 1) == 1:
+        med = bg_sorted[..., mid : mid + 1]
+    else:
+        med = 0.5 * (bg_sorted[..., mid - 1 : mid] + bg_sorted[..., mid : mid + 1])
 
-    abs_sorted = torch.sort((sub_av - med).abs(), dim=-1).values
-    if (n_avail & 1) == 1:
+    abs_sorted = torch.sort((bg_sorted - med).abs(), dim=-1).values
+    if (n_bg & 1) == 1:
         mad_raw = abs_sorted[..., mid : mid + 1]
     else:
         mad_raw = 0.5 * (abs_sorted[..., mid - 1 : mid] + abs_sorted[..., mid : mid + 1])
     mad = 1.4826 * mad_raw
-    std_raw = sub_av.std(dim=-1, unbiased=False, keepdim=True)
+    std_raw = bg_sorted.std(dim=-1, unbiased=False, keepdim=True)
     scale = torch.where(mad > 1e-6, mad, std_raw.clamp_min(1e-6))
     z_av = ((sub_av - med) / scale).clamp(-20.0, 20.0)
 
@@ -546,6 +578,7 @@ def fold_probe_layer_energies(
     z_thresh: float = 1.5,
     boltzmann_beta: float = 2.5,
     block_ids: Sequence[int] | torch.Tensor | None = None,
+    bath_trim_top_frac: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute dimensionless Boltzmann sink-free ``(unicity_energy, basin_energy)`` for ONE layer ``[H, L_p, N_tot]``.
 
@@ -560,6 +593,7 @@ def fold_probe_layer_energies(
         z_thresh=z_thresh,
         boltzmann_beta=boltzmann_beta,
         block_ids=block_ids,
+        bath_trim_top_frac=bath_trim_top_frac,
     )
     return (
         ue.detach().cpu().numpy().astype(np.float64, copy=False),
@@ -833,16 +867,20 @@ class FoldReasoningConfig:
     boltzmann_beta: float = 2.5
     center_bath: str = "unit_centered"
     include_window_blocks: bool = True
-    # Two-stage radar -> Stage-1.5 exact cold-token Pre-RoPE refinement -> Stage-2 O(1) Q2 lock
+    # Two-stage radar -> Stage-1.5 exact cold-token + coherent-pair Pre-RoPE refinement -> Stage-2 O(1) Q2 lock
     use_fold_context_probe: bool = True
     stage1_top_m: int = 20
     use_stage15_token_refine: bool = True
     stage15_coarse_k: int = 48
     stage15_max_coarse: int = 96
     stage15_blend_weight: float = 0.65
+    stage15_pair_blend: float = 0.50
+    stage15_bath_trim_frac: float = 0.25
+    use_stage15_coherence_capital_blend: bool = True
     use_stage2_q2_lock: bool = True
-    focus_probe_left: int = 6
-    focus_probe_right: int = 16
+    focus_probe_left: int = 14
+    focus_probe_right: int = 18
+    use_wave_refractory: bool = True
     # Phase B2: Uncertainty-driven Mirror-Symmetric Silent Q3 Deliberation
     enable_deliberation: bool = True
     delib_pr_thresh: float = 3.5
@@ -854,12 +892,18 @@ class FoldReasoningConfig:
     delib_tau_fast: float = 0.45
     # Phase B3: Significance-gated causal coherence-boundary snapping & clean-desk seam halo
     use_coherence_snap: bool = True
-    max_snap: int = 12
-    snap_z_thresh: float = 1.5
-    snap_min_drop: float = 0.08
+    max_snap: int = 16
+    snap_z_thresh: float = 1.45
+    snap_min_drop: float = 0.04
     probe_seam: int = 6
     seam_halo: int = 10
     always_keep_window_tail: int = 0
+    # Phase B4-Desk: Living CLR Coupled-Oscillator Clean-Desk Distillation (dK/dt != 0, CLR.lean)
+    use_clr_desk_distill: bool = True
+    clr_desk_steps: int = 12
+    clr_desk_eta: float = 0.65
+    clr_keep_thresh: float = 0.50
+    clr_desk_order: str = "wave_chain"  # "wave_chain" or "chronological"
 
     def to_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
@@ -891,6 +935,8 @@ class FoldReasoningResult:
     deliberation_margin: float = 1.0
     deliberation_escalated_bracket: bool = False
     deliberation_candidates: list[int] = field(default_factory=list)
+    clr_pruned_blocks: list[int] = field(default_factory=list)
+    clr_k_final: dict[int, float] = field(default_factory=dict)
     desk_tokens: int = 0
     doc_tokens: int = 0
     compaction_ratio: float = 1.0
@@ -1223,6 +1269,7 @@ class FoldReasoningEngine:
                         cand_ids,
                         scaling=sc_l,
                         center_bath=self.config.center_bath,
+                        local_pair_blend=self.config.stage15_pair_blend,
                     )
                     if int(sc_qr.shape[-1]) != m_act or int(sc_kr.shape[-1]) != m_act:
                         continue
@@ -1233,6 +1280,7 @@ class FoldReasoningEngine:
                         z_thresh=self.config.z_thresh,
                         boltzmann_beta=self.config.boltzmann_beta,
                         block_ids=cand_t,
+                        bath_trim_top_frac=self.config.stage15_bath_trim_frac,
                     )
                     uk_r, bk_r = _fold_probe_layer_energies_torch(
                         sc_kr[0],
@@ -1241,6 +1289,7 @@ class FoldReasoningEngine:
                         z_thresh=self.config.z_thresh,
                         boltzmann_beta=self.config.boltzmann_beta,
                         block_ids=cand_t,
+                        bath_trim_top_frac=self.config.stage15_bath_trim_frac,
                     )
                     uq15_t = uq15_t + uq_r.to(device=dev)
                     bq15_t = bq15_t + bq_r.to(device=dev)
@@ -1255,19 +1304,36 @@ class FoldReasoningEngine:
                     bk15 = bk15_t.detach().cpu().numpy().astype(np.float64, copy=False)
                     u15_c = _norm_pos(uk15) + _norm_pos(uq15) + 0.5 * _norm_pos(bk15) + 0.25 * _norm_pos(bq15)
                     b15_c = _norm_pos(bk15) + 0.5 * _norm_pos(bq15)
-                    w15 = float(np.clip(self.config.stage15_blend_weight, 0.0, 1.0))
                     cand_arr = np.asarray(cand_ids, dtype=np.int64)
+                    w15_base = float(np.clip(self.config.stage15_blend_weight, 0.0, 1.0))
+
+                    def _adaptive_c_weight(s1_sub: np.ndarray, s15_sub: np.ndarray) -> float:
+                        if not self.config.use_stage15_coherence_capital_blend:
+                            return w15_base
+                        pr1_c, m1_c, pk1_c = compute_energy_uncertainty(s1_sub, top_m=m_act, pad=0)
+                        pr15_c, m15_c, pk15_c = compute_energy_uncertainty(s15_sub, top_m=m_act, pad=0)
+                        if pk1_c <= 1e-12 or pk15_c <= 1e-12:
+                            return w15_base
+                        cap_pr = max(2.0, 0.25 * float(m_act))
+                        # Scale-invariant Coherence Capital C = I_phi * rho (margin * concentration)
+                        c1 = m1_c * max(0.0, 1.0 - pr1_c / cap_pr)
+                        c15 = m15_c * max(0.0, 1.0 - pr15_c / cap_pr)
+                        if (c1 + c15) <= 1e-9:
+                            return w15_base
+                        return float(np.clip(c15 / (c1 + c15), 0.15, 0.85))
 
                     u_max = float(comb_u.max())
                     if u_max > 1e-12 and float(u15_c.max()) > 1e-12:
-                        u_bl = (1.0 - w15) * (comb_u / u_max)
-                        u_bl[cand_arr] += w15 * _norm_pos(u15_c)
+                        w15_u = _adaptive_c_weight(comb_u[cand_arr], u15_c)
+                        u_bl = (1.0 - w15_u) * (comb_u / u_max)
+                        u_bl[cand_arr] += w15_u * _norm_pos(u15_c)
                         comb_u = u_bl * u_max
 
                     b_max = float(comb_b.max())
                     if b_max > 1e-12 and float(b15_c.max()) > 1e-12:
-                        b_bl = (1.0 - w15) * (comb_b / b_max)
-                        b_bl[cand_arr] += w15 * _norm_pos(b15_c)
+                        w15_b = _adaptive_c_weight(comb_b[cand_arr], b15_c)
+                        b_bl = (1.0 - w15_b) * (comb_b / b_max)
+                        b_bl[cand_arr] += w15_b * _norm_pos(b15_c)
                         comb_b = b_bl * b_max
 
                     if ex_set:
@@ -1391,6 +1457,203 @@ class FoldReasoningEngine:
         return valid_cands, norm_e, pr, margin_lin, raw_peak_mean, peak_doc_pos_by_blk
 
     @torch.no_grad()
+    def _clr_distill_clean_desk(
+        self,
+        cache: FoldKVCache,
+        doc_list: list[int],
+        sink_ids: list[int],
+        sep_ids: list[int],
+        q_list: list[int],
+        cand_blocks: list[int],
+        block_intervals: dict[int, tuple[int, int]],
+        wave_edges: list[tuple[int, int, float]],
+    ) -> tuple[list[int], list[int], dict[int, float]]:
+        """Living Coupled-Oscillator ``CLR`` Clean-Desk Distillation (``dK/dt != 0``, ``CLR.lean``).
+
+        Runs ONE silent ``Q2 + Q3`` forward pass over the collected candidate blocks (``<= 8`` blocks,
+        ``~280`` tokens) to measure structural entry alignment (``Q2``) and semantic answer alignment
+        (``Q3``). Couples the discovered wavefront DAG as a bidirectional source-to-sink resonant cavity
+        and evolves each block's coupling ``K_b(t)`` via literal ``Foundation/Rung0_Substrate/CLR.lean``
+        dynamics (``clr_step``, critical bifurcation ``c* = 4/r = 0.578``).
+
+        Blocks on the coherent question-to-answer resonant chain lock onto the positive ``CLR`` attractor
+        (``K_b* > 0``); dead-end prose noise and off-chain distractors melt to ``K_b* -> 0`` and are
+        pruned before Clean-Desk generation. Returns ``(kept_blocks, pruned_blocks, k_final_map)``.
+        """
+        m = len(cand_blocks)
+        if m <= 2 or (not self.q2_layers and not self.q3_layers):
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}
+
+        sub_ids: list[int] = list(sink_ids)
+        sub_spans: list[tuple[int, int]] = []
+        valid_blks: list[int] = []
+        for bi in cand_blocks:
+            iv = block_intervals.get(int(bi))
+            if iv is None or iv[1] <= iv[0]:
+                continue
+            if valid_blks and sep_ids:
+                sub_ids.extend(sep_ids)
+            ns = len(sub_ids)
+            sub_ids.extend(doc_list[iv[0] : iv[1]])
+            sub_spans.append((ns, len(sub_ids)))
+            valid_blks.append(int(bi))
+
+        nb = len(valid_blks)
+        if nb <= 2:
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}
+
+        pre_cut = len(sub_ids)
+        sub_ids.extend(q_list)
+        dev = self.device
+        t2b = torch.zeros((1, pre_cut), dtype=torch.long, device=dev)
+        for bi_loc, (s, e) in enumerate(sub_spans):
+            t2b[0, s:e] = bi_loc + 1
+
+        q2_set = set(self.q2_layers)
+        q3_set = set(self.q3_layers)
+        obs_layers = q2_set | q3_set
+
+        q2_raw = np.zeros(nb, dtype=np.float64)
+        q3_raw = np.zeros(nb, dtype=np.float64)
+        n_q3_obs = 0
+        with cache.bypass():
+            with attach_living_reasoning(self.model):
+                st = LIVING_SDPA_STATE
+                reset_living_sdpa_state()
+                st.active = True
+                st.kv_pre_len = pre_cut
+                st.num_blocks = nb
+                st.tok_to_block = t2b
+                st.radar_q_offset = pre_cut
+                st.radar_layers = obs_layers
+                st.bias_tensor = None
+                st.mask_radar_with_bias = False
+                st.capture_tok_peak = False
+                try:
+                    self.model(input_ids=torch.tensor([sub_ids], dtype=torch.long, device=dev), use_cache=False)
+                    for li in self.q2_layers:
+                        if li in st.radar_obs:
+                            obs = st.radar_obs[li][0].cpu().numpy()
+                            el = layer_sinkfree_energy(obs, head_agg=self.config.head_agg, pad=0)
+                            mx = float(el.max())
+                            if mx > 1e-9:
+                                q2_raw += el / mx
+                    for li in self.q3_layers:
+                        if li in st.radar_obs:
+                            # Final-token semantic attention across Q3 layers: [H, nb]
+                            obs3 = st.radar_obs[li][0, :, -1, :].cpu().numpy().astype(np.float64, copy=False)
+                            obs3 = np.nan_to_num(obs3, nan=0.0, posinf=0.0, neginf=0.0)
+                            q3_raw += obs3.mean(axis=0)
+                            n_q3_obs += 1
+                finally:
+                    reset_living_sdpa_state()
+
+        if n_q3_obs > 0:
+            q3_raw = q3_raw / float(n_q3_obs)
+        if float(q3_raw.max()) <= 1e-9 and float(q2_raw.max()) <= 1e-9:
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}
+
+        q3_rel = np.maximum(0.0, q3_raw - float(q3_raw.min()))
+        q3_norm = _norm_pos(q3_rel)
+        q2_norm = _norm_pos(q2_raw)
+
+        # Measure Coherence Capital of Q3 answer lock: C_Q3 = margin_Q3 * (1 - PR_Q3 / nb)
+        pr_q3, m_q3, _ = compute_energy_uncertainty(q3_norm * q3_norm, top_m=nb, pad=0)
+        c_q3 = m_q3 * max(0.0, 1.0 - pr_q3 / max(2.0, 0.5 * float(nb)))
+
+        idx_of = {bi: idx for idx, bi in enumerate(valid_blks)}
+        roots = {idx_of[dst] for src, dst, _ in wave_edges if src == -1 and dst in idx_of}
+        if not roots:
+            roots = {int(np.argmax(q2_norm))}
+
+        # Build directed wavefront adjacency with normalized bridge resonance weights
+        children: dict[int, list[tuple[int, float]]] = {i: [] for i in range(nb)}
+        parents: dict[int, list[tuple[int, float]]] = {i: [] for i in range(nb)}
+        undir: dict[int, list[tuple[int, float]]] = {i: [] for i in range(nb)}
+        for src, dst, w_e in wave_edges:
+            if src in idx_of and dst in idx_of and src != dst:
+                u, v = idx_of[src], idx_of[dst]
+                we = float(max(0.20, min(1.0, w_e)))
+                children[u].append((v, we))
+                parents[v].append((u, we))
+                undir[u].append((v, we))
+                undir[v].append((u, we))
+
+        # Bidirectional cavity fields: forward from Wave-1 anchors, backward from Q3 answer anchors
+        fwd = np.zeros(nb, dtype=np.float64)
+        for r_idx in roots:
+            fwd[r_idx] = max(0.90, float(q2_norm[r_idx]))
+        for _ in range(nb):
+            changed = False
+            for u in range(nb):
+                if fwd[u] <= 1e-6:
+                    continue
+                for v, we in children[u]:
+                    cand_f = fwd[u] * max(0.75, we)
+                    if cand_f > fwd[v] + 1e-9:
+                        fwd[v] = cand_f
+                        changed = True
+            if not changed:
+                break
+
+        bwd = q3_norm.copy()
+        # When Q3 is diffused across multiple hops (low C_Q3), protect strong multi-hop bridge chains
+        if c_q3 < 0.35:
+            for u in range(nb):
+                for v, we in children[u]:
+                    if we >= 0.45:
+                        bwd[v] = max(bwd[v], 0.65 * we)
+        for _ in range(nb):
+            changed = False
+            for v in range(nb):
+                if bwd[v] <= 1e-6:
+                    continue
+                for u, we in parents[v]:
+                    cand_b = bwd[v] * max(0.80, we)
+                    if cand_b > bwd[u] + 1e-9:
+                        bwd[u] = cand_b
+                        changed = True
+            if not changed:
+                break
+
+        # Bidirectional resonant cavity alignment c0_b = max(q3_b, sqrt(fwd_b * bwd_b))
+        c_cav = np.sqrt(np.maximum(0.0, fwd * bwd))
+        c0 = np.maximum(q3_norm, c_cav)
+
+        # Evolve living couplings K_b(t) via literal Foundation/Rung0_Substrate/CLR.lean dynamics!
+        K = [1.0] * nb
+        steps = max(1, int(self.config.clr_desk_steps))
+        eta = float(self.config.clr_desk_eta)
+        for _ in range(steps):
+            c_eff: list[float] = []
+            for i in range(nb):
+                nbr_k = 0.0
+                if c0[i] > 0.25 and undir[i]:
+                    nbr_k = max(we * (K[j] / CLR_K_MAX) for j, we in undir[i])
+                ci_val = min(1.0, max(0.0, 0.70 * float(c0[i]) + 0.30 * nbr_k))
+                c_eff.append(ci_val)
+            K = clr_step(K, c_eff, eta=eta, r=CLR_R, k_max=CLR_K_MAX)
+
+        thresh = float(self.config.clr_keep_thresh)
+        q3_top = int(np.argmax(q3_norm))
+        # Always protect Wave-1 primary root and Q3 top-1 anchor (plus all CLR-locked blocks K_i >= thresh)
+        must_keep = set(roots) | {q3_top}
+        # Also protect ancestor path of q3_top back to Wave-1 root
+        stack = [q3_top]
+        while stack:
+            cur = stack.pop()
+            for p_idx, _ in parents[cur]:
+                if p_idx not in must_keep:
+                    must_keep.add(p_idx)
+                    stack.append(p_idx)
+
+        kept = [valid_blks[i] for i in range(nb) if (K[i] >= thresh or i in must_keep)]
+        kept_set = set(kept)
+        pruned = [b for b in valid_blks if b not in kept_set]
+        k_map = {valid_blks[i]: round(float(K[i]), 4) for i in range(nb)}
+        return kept, pruned, k_map
+
+    @torch.no_grad()
     def _greedy_generate_clean_desk(
         self,
         desk_ids: list[int],
@@ -1471,6 +1734,8 @@ class FoldReasoningEngine:
         selected: list[int] = []
         visited: set[int] = set()
         covered_intervals: list[tuple[int, int]] = []
+        wave_edges: list[tuple[int, int, float]] = []
+        wave_depth_of: dict[int, int] = {}
         delib_rejected: set[int] = set()
         telemetry: list[WaveStepTelemetry] = []
         snap_cache: dict[tuple[int, int | None], tuple[int, int]] = {}
@@ -1552,23 +1817,21 @@ class FoldReasoningEngine:
             )
             peak_pos_by_blk.update(pk_w1)
             peak1 = float(e2_w1.max()) if len(e2_w1) else 0.0
+            e2_w1_map = {int(cands_w1[i]): float(e2_w1[i]) for i in range(len(cands_w1))}
             ord_w1 = [cands_w1[i] for i in np.argsort(-e2_w1, kind="mergesort").tolist()]
         else:
             cands_w1 = s1_cands_ordered
             pr1, m_coh1, peak1 = compute_energy_uncertainty(u1, top_m=32, pad=self.config.sharpness_pad)
             raw_peak1 = peak1
+            e2_w1_map = {int(b): float(u1[int(b)]) for b in cands_w1 if 0 <= int(b) < len(u1)}
             ord_w1 = [int(x) for x in ord_u1[:top_m]]
 
-        # Sharp single-basin lock: crisp Q2 winner (m_coh1 >= threshold) skips Q3 silent deliberation!
+        # Sharp single-basin lock: requires BOTH crisp margin AND low Participation Ratio (PR)!
+        # Multi-basin competing records (high PR, e.g. adversarial negation) always escalate to Q3 Mirror Delib.
         sharp_single_lock = (
             raw_peak1 >= (float(self.config.min_hop_raw_peak) if use_s2 else float(self.config.min_hop_energy))
-            and (
-                (use_s2 and m_coh1 >= float(self.config.delib_margin_thresh))
-                or (
-                    m_coh1 >= float(self.config.delib_margin_thresh)
-                    and pr1 <= float(self.config.delib_pr_thresh)
-                )
-            )
+            and m_coh1 >= float(self.config.delib_margin_thresh)
+            and pr1 <= float(self.config.delib_pr_thresh)
         )
 
         frontier: list[int] = []
@@ -1632,13 +1895,28 @@ class FoldReasoningEngine:
                     ranked_global = [delib_cands[d_res.winner]]
 
                 if d_res.final_margin >= float(self.config.delib_winner_margin):
-                    picks = ranked_global[:1]
-                    delib_rejected = set(delib_cands) - set(picks)
+                    q3_win = int(ranked_global[0])
+                    q2_top = int(ord_w1[0]) if ord_w1 else q3_win
+                    q2_max = max(float(e2_w1_map.get(q2_top, 0.0)), 1e-12)
+                    q3_q2_ratio = float(e2_w1_map.get(q3_win, 0.0)) / q2_max
+                    if q3_win == q2_top or q3_q2_ratio >= 0.45:
+                        # Q3 semantic winner shares structural Q2 subject alignment (e.g. active vs negated record)
+                        picks = [q3_win]
+                        delib_rejected = set(delib_cands) - set(picks)
+                    else:
+                        # Q2-conservation law: Q3 jumped to a structurally unrelated block (e.g. distractor
+                        # city in multi-hop QA); keep Q2's primary anchor alongside Q3 without evicting it!
+                        picks = [q2_top, q3_win]
+                        delib_rejected = set()
                 else:
                     picks = ranked_global[: max(1, int(self.config.delib_multi_keep))]
+                    if ord_w1 and int(ord_w1[0]) not in picks:
+                        picks = [int(ord_w1[0])] + picks[: max(1, int(self.config.delib_multi_keep) - 1)]
 
                 for p_b in picks:
                     _record_selected(p_b)
+                    wave_edges.append((-1, int(p_b), 1.0))
+                    wave_depth_of.setdefault(int(p_b), 1)
                 frontier = list(picks[: max(1, min(2, len(picks)))])
                 telemetry.append(
                     WaveStepTelemetry(
@@ -1659,6 +1937,8 @@ class FoldReasoningEngine:
             picks = ord_w1[: max(1, k1)]
             for p_b in picks:
                 _record_selected(p_b)
+                wave_edges.append((-1, int(p_b), 1.0))
+                wave_depth_of.setdefault(int(p_b), 1)
             frontier = list(picks)
             telemetry.append(
                 WaveStepTelemetry(
@@ -1676,17 +1956,19 @@ class FoldReasoningEngine:
         hops_executed = 1
 
         # --- WAVES 2 .. max_hops: Two-Stage Adaptive Multi-Hop Wavefront Relay ---
+        # Allow a slightly wider search pool (+2 blocks) when living CLR distillation prunes dead branches before generation.
+        search_cap = int(self.config.max_selected_blocks) + (2 if self.config.use_clr_desk_distill else 0)
         if enable_wavefront and int(self.config.max_hops) > 1:
             for wave_idx in range(2, int(self.config.max_hops) + 1):
                 if (
                     not frontier
-                    or len(selected) >= int(self.config.max_selected_blocks)
+                    or len(selected) >= search_cap
                     or (len(visited) + len(delib_rejected)) >= n_tot
                 ):
                     break
-                next_frontier: list[int] = []
+                next_frontier_scored: list[tuple[float, int]] = []
                 for src in frontier:
-                    if len(selected) >= int(self.config.max_selected_blocks):
+                    if len(selected) >= search_cap:
                         break
                     if src in peak_pos_by_blk and (self.config.focus_probe_left > 0 or self.config.focus_probe_right > 0):
                         # Pure-geometry Q2 attention-focused bridge clause window (eliminates surrounding filler prose!)
@@ -1712,6 +1994,14 @@ class FoldReasoningEngine:
                         local_ex.add(src - 1)
                     if e_p > raw_e and src + 1 < n_tot:
                         local_ex.add(src + 1)
+                    # Excitable-medium refractory zone around all previously visited wavefront sites
+                    # (eliminates seam ping-pong bounce between the two halves of already-visited clauses!)
+                    if self.config.use_wave_refractory and n_tot >= 24:
+                        for v_blk in visited:
+                            if v_blk - 1 >= 0:
+                                local_ex.add(v_blk - 1)
+                            if v_blk + 1 < n_tot:
+                                local_ex.add(v_blk + 1)
                     # Exclude any block already substantially covered by previously selected spans (prevents backward bounce!)
                     for bi_chk in range(n_tot):
                         if bi_chk not in local_ex and self._overlaps_covered(bi_chk, S_cfg, B_blk, L_doc, covered_intervals):
@@ -1749,9 +2039,11 @@ class FoldReasoningEngine:
                         peak_pos_by_blk.update(pk_h_map)
                         peak_h = float(e2_h.max()) if len(e2_h) else 0.0
                         ord_h = [cands_h[i] for i in np.argsort(-e2_h, kind="mergesort").tolist()]
+                        # Cap Wave-1 reference peak at 1.0 so an unusually bright Wave-1 proper noun never
+                        # inflates stop_floor and prematurely halts legitimate multi-hop prose bridges!
                         stop_floor = max(
                             float(self.config.min_hop_raw_peak),
-                            float(self.config.hop_stop_ratio) * raw_peak1,
+                            float(self.config.hop_stop_ratio) * min(raw_peak1, 1.0),
                         )
                         halt_val = raw_peak_h
                     else:
@@ -1760,7 +2052,7 @@ class FoldReasoningEngine:
                         ord_h = cands_h_in
                         stop_floor = max(
                             float(self.config.min_hop_energy),
-                            float(self.config.hop_stop_ratio) * raw_peak1,
+                            float(self.config.hop_stop_ratio) * min(raw_peak1, 1.0),
                         )
                         halt_val = peak_h
 
@@ -1786,11 +2078,16 @@ class FoldReasoningEngine:
                         else 1
                     )
                     picked_h: list[int] = []
-                    for c_blk in ord_h[:k_pick]:
-                        if c_blk not in visited and len(selected) < int(self.config.max_selected_blocks):
+                    edge_str = float(min(1.0, max(0.20, raw_peak_h / max(min(raw_peak1, 1.0), 0.25))))
+                    for idx_pk, c_blk in enumerate(ord_h[:k_pick]):
+                        if c_blk not in visited and len(selected) < search_cap:
                             _record_selected(c_blk)
                             picked_h.append(c_blk)
-                            next_frontier.append(c_blk)
+                            # Prioritize rank-1 high-resonance bridge discoveries on the next wave!
+                            prio = float(raw_peak_h) * (1.0 if idx_pk == 0 else 0.75)
+                            next_frontier_scored.append((prio, int(c_blk)))
+                            wave_edges.append((int(src), int(c_blk), edge_str))
+                            wave_depth_of.setdefault(int(c_blk), wave_idx)
                     telemetry.append(
                         WaveStepTelemetry(
                             wave=wave_idx,
@@ -1803,16 +2100,16 @@ class FoldReasoningEngine:
                             halted_leaf=(len(picked_h) == 0),
                         )
                     )
-                if not next_frontier:
+                if not next_frontier_scored:
                     break
                 hops_executed = wave_idx
-                # Cap frontier width to 2 highest-priority blocks per wave for bounded O(1) runtime
-                frontier = next_frontier[:2]
+                # Cap frontier width to 2 highest-resonance blocks per wave for bounded O(1) runtime
+                next_frontier_scored.sort(key=lambda pair: (-pair[0], pair[1]))
+                frontier = [blk for _, blk in next_frontier_scored[:2]]
 
         t_wf_end = time.perf_counter()
 
-        # --- CLEAN-DESK ASSEMBLY & EXACT GENERATION (Chronological, Seam-Halo Protected) ---
-        raw_intervals: list[tuple[int, int]] = []
+        # --- LIVING CLR CLEAN-DESK DISTILLATION & ASSEMBLY (Chronological or Wave-Chain, Seam-Halo Protected) ---
         halo = max(0, int(self.config.seam_halo))
         sel_sorted = sorted(set(selected))
         self._prefetch_snapped_spans(
@@ -1822,6 +2119,7 @@ class FoldReasoningEngine:
             probe_layers=probe_layers,
             snap_cache=snap_cache,
         )
+        block_intervals: dict[int, tuple[int, int]] = {}
         for bi in sel_sorted:
             s_b, e_b = self._block_token_span(
                 cache,
@@ -1835,17 +2133,54 @@ class FoldReasoningEngine:
             lo = max(S_cfg, s_b - halo)
             hi = min(L_doc, e_b + halo)
             if hi > lo:
-                raw_intervals.append((lo, hi))
+                block_intervals[bi] = (lo, hi)
+
+        t_clr0 = time.perf_counter()
+        clr_pruned: list[int] = []
+        clr_k_map: dict[int, float] = {}
+        final_blocks = list(sel_sorted)
+        if self.config.use_clr_desk_distill and len(sel_sorted) >= 3:
+            final_blocks, clr_pruned, clr_k_map = self._clr_distill_clean_desk(
+                cache,
+                doc_list,
+                sink_ids,
+                sep_ids,
+                q_list,
+                sel_sorted,
+                block_intervals,
+                wave_edges,
+            )
+            # Enforce max_selected_blocks budget by keeping highest-K CLR-locked blocks
+            max_sel = int(self.config.max_selected_blocks)
+            if len(final_blocks) > max_sel:
+                ranked_k = sorted(final_blocks, key=lambda b: (-clr_k_map.get(b, 0.0), wave_depth_of.get(b, 99), b))
+                kept_cap = set(ranked_k[:max_sel])
+                clr_pruned = sorted(set(clr_pruned) | (set(final_blocks) - kept_cap))
+                final_blocks = sorted(kept_cap)
+        t_clr1 = time.perf_counter()
+
+        # First merge any overlapping/touching intervals cleanly (zero duplicate tokens in either ordering!),
+        # tracking the earliest discovery wave of each contiguous merged span.
+        tagged_intervals: list[tuple[int, int, int]] = []
+        for bi in sorted(final_blocks):
+            iv = block_intervals.get(bi)
+            if iv is not None:
+                tagged_intervals.append((iv[0], iv[1], int(wave_depth_of.get(bi, 99))))
         tail_keep = max(0, int(self.config.always_keep_window_tail))
         if tail_keep > 0 and L_doc > S_cfg:
-            raw_intervals.append((max(S_cfg, L_doc - tail_keep), L_doc))
+            tagged_intervals.append((max(S_cfg, L_doc - tail_keep), L_doc, 100))
 
-        merged_intervals: list[tuple[int, int]] = []
-        for lo, hi in sorted(raw_intervals):
-            if merged_intervals and lo <= merged_intervals[-1][1]:
-                merged_intervals[-1] = (merged_intervals[-1][0], max(merged_intervals[-1][1], hi))
+        merged_tagged: list[tuple[int, int, int]] = []
+        for lo, hi, wd in sorted(tagged_intervals, key=lambda x: (x[0], x[1])):
+            if merged_tagged and lo <= merged_tagged[-1][1]:
+                p_lo, p_hi, p_wd = merged_tagged[-1]
+                merged_tagged[-1] = (p_lo, max(p_hi, hi), min(p_wd, wd))
             else:
-                merged_intervals.append((lo, hi))
+                merged_tagged.append((lo, hi, wd))
+
+        if self.config.clr_desk_order == "wave_chain":
+            merged_tagged.sort(key=lambda x: (x[2], x[0]))
+        merged_intervals: list[tuple[int, int]] = [(lo, hi) for lo, hi, _ in merged_tagged]
 
         selected_spans = merged_intervals
         desk_doc_ids: list[int] = list(sink_ids)
@@ -1865,7 +2200,7 @@ class FoldReasoningEngine:
             text=text,
             generated_ids=gen,
             eos_hit=eos_hit,
-            selected_blocks=sorted(set(selected)),
+            selected_blocks=sorted(set(final_blocks)),
             selected_spans=selected_spans,
             hops_executed=hops_executed,
             wave_telemetry=telemetry,
@@ -1874,12 +2209,15 @@ class FoldReasoningEngine:
             deliberation_margin=round(delib_margin, 4),
             deliberation_escalated_bracket=delib_bracket,
             deliberation_candidates=delib_cands,
+            clr_pruned_blocks=sorted(set(clr_pruned)),
+            clr_k_final=clr_k_map,
             desk_tokens=len(desk_ids),
             doc_tokens=L_doc,
             compaction_ratio=round(float(L_doc) / max(1.0, float(desk_doc_len)), 2),
             timings_ms={
                 "delib_ms": round((t_delib_end - t_delib_start) * 1000.0, 2),
                 "wavefront_total_ms": round((t_wf_end - t_w0) * 1000.0, 2),
+                "clr_distill_ms": round((t_clr1 - t_clr0) * 1000.0, 2),
                 "clean_desk_gen_ms": round((t_end - t_gen0) * 1000.0, 2),
                 "total_ms": round((t_end - t0) * 1000.0, 2),
             },

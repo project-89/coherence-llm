@@ -1448,14 +1448,17 @@ class FoldKVLayer(CacheLayerMixin):
         *,
         scaling: float = 1.0,
         center_bath: str = "unit_centered",
+        local_pair_blend: float = 0.5,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Stage-1.5 ``O(1)`` exact single-token Pre-RoPE IR refinement over a small candidate pool.
+        """Stage-1.5 ``O(1)`` exact single-token + coherent-pair Pre-RoPE IR refinement over a candidate pool.
 
         Unpacks ONLY the K-tensors (skipping V) of ``cand_blocks`` (e.g. ``<= 64`` blocks out of
         ``2,048-4,096``), centers them against the global archive bath mean (preserving exact
-        multi-record symmetry and causal independence), and computes exact single-token ``Q·K``
-        and ``K·K`` block-max resonance without 8-token sub-centroid dilution. Strictly read-only.
-        Returns ``(sc_q [B, n_q, L_p, M_c] fp32, sc_k [B, n_kv, L_p, M_c] fp32)``.
+        multi-record symmetry and causal independence), and computes exact single-token and
+        adjacent coherent-pair (``normalize(k_t + k_{t+1})`` via exact linearity, zero extra matmul)
+        ``Q·K`` and ``K·K`` block-max resonance. Suppresses isolated single-token boilerplate
+        collisions (e.g. digits/punctuation) while preserving single-entity sharpness.
+        Strictly read-only. Returns ``(sc_q [B, n_q, L_p, M_c] fp32, sc_k [B, n_kv, L_p, M_c] fp32)``.
         """
         B_b, n_q, L_p, d_h = q_pre.shape
         n_kv = int(k_pre.shape[1])
@@ -1551,25 +1554,50 @@ class FoldKVLayer(CacheLayerMixin):
         k_flat_k = k_cand_k.reshape(B_b, n_kv, m_c * B_blk, d_h)
         n_groups = max(1, n_q // n_kv)
         q_g = q_ir.reshape(B_b, n_kv, n_groups * L_p, d_h)
-        if dev.type == "cuda":
-            raw_q = torch.matmul(q_g.half(), k_flat_q.half().transpose(-2, -1)).float() * float(scaling)
-            raw_k = torch.matmul(k_pr_eff.half(), k_flat_k.half().transpose(-2, -1)).float()
-        else:
-            raw_q = torch.matmul(q_g, k_flat_q.transpose(-2, -1)) * float(scaling)
-            raw_k = torch.matmul(k_pr_eff, k_flat_k.transpose(-2, -1))
+        # Unconditional FP32 matmul on small O(1) candidate pool (<=96 blocks) prevents FP16 overflow on high-norm layers
+        raw_q = torch.matmul(q_g, k_flat_q.transpose(-2, -1)) * float(scaling)
+        raw_k = torch.matmul(k_pr_eff, k_flat_k.transpose(-2, -1))
 
         raw_q = raw_q.reshape(B_b, n_kv, n_groups, L_p, m_c, B_blk)
         raw_k = raw_k.reshape(B_b, n_kv, L_p, m_c, B_blk)
-        if not bool(tok_valid.all().item()):
+        w_pair = float(max(0.0, min(1.0, local_pair_blend)))
+        all_valid = bool(tok_valid.all().item())
+        if not all_valid:
             inv_m = ~tok_valid
-            raw_q = raw_q.masked_fill(inv_m.view(1, 1, 1, 1, m_c, B_blk), float("-inf"))
-            raw_k = raw_k.masked_fill(inv_m.view(1, 1, 1, m_c, B_blk), float("-inf"))
+            raw_q_m = raw_q.masked_fill(inv_m.view(1, 1, 1, 1, m_c, B_blk), float("-inf"))
+            raw_k_m = raw_k.masked_fill(inv_m.view(1, 1, 1, m_c, B_blk), float("-inf"))
             has_any = tok_valid.any(dim=-1)
-            sc_q = torch.where(has_any.view(1, 1, 1, 1, m_c), raw_q.amax(dim=-1), torch.zeros_like(raw_q[..., 0]))
-            sc_k = torch.where(has_any.view(1, 1, 1, m_c), raw_k.amax(dim=-1), torch.zeros_like(raw_k[..., 0]))
+            sc_q1 = torch.where(has_any.view(1, 1, 1, 1, m_c), raw_q_m.amax(dim=-1), torch.zeros_like(raw_q[..., 0]))
+            sc_k1 = torch.where(has_any.view(1, 1, 1, m_c), raw_k_m.amax(dim=-1), torch.zeros_like(raw_k[..., 0]))
         else:
-            sc_q = raw_q.amax(dim=-1)
-            sc_k = raw_k.amax(dim=-1)
+            sc_q1 = raw_q.amax(dim=-1)
+            sc_k1 = raw_k.amax(dim=-1)
+
+        if w_pair > 0.0 and B_blk >= 2:
+            # Exact linearity: <q, normalize(k_t + k_{t+1})> = (s_t + s_{t+1}) / ||k_t + k_{t+1}|| (zero extra matmul!)
+            cos_adj_k = (k_cand_k[..., :-1, :] * k_cand_k[..., 1:, :]).sum(dim=-1)  # [B, n_kv, m_c, B_blk-1]
+            pair_norm_k = torch.sqrt((2.0 * (1.0 + cos_adj_k)).clamp_min(1e-6))
+            pair_k = (raw_k[..., :-1] + raw_k[..., 1:]) / pair_norm_k.unsqueeze(2)
+            if center_bath == "unit_centered" and mu is not None:
+                pair_q = (raw_q[..., :-1] + raw_q[..., 1:]) / pair_norm_k.unsqueeze(2).unsqueeze(3)
+            else:
+                pair_q = 0.5 * (raw_q[..., :-1] + raw_q[..., 1:])
+            if not all_valid:
+                pair_valid = tok_valid[:, :-1] & tok_valid[:, 1:]
+                inv_pm = ~pair_valid
+                has_pair = pair_valid.any(dim=-1)
+                pair_q_m = pair_q.masked_fill(inv_pm.view(1, 1, 1, 1, m_c, B_blk - 1), float("-inf"))
+                pair_k_m = pair_k.masked_fill(inv_pm.view(1, 1, 1, m_c, B_blk - 1), float("-inf"))
+                sc_q2 = torch.where(has_pair.view(1, 1, 1, 1, m_c), pair_q_m.amax(dim=-1), sc_q1)
+                sc_k2 = torch.where(has_pair.view(1, 1, 1, m_c), pair_k_m.amax(dim=-1), sc_k1)
+            else:
+                sc_q2 = pair_q.amax(dim=-1)
+                sc_k2 = pair_k.amax(dim=-1)
+            sc_q = (1.0 - w_pair) * sc_q1 + w_pair * sc_q2
+            sc_k = (1.0 - w_pair) * sc_k1 + w_pair * sc_k2
+        else:
+            sc_q = sc_q1
+            sc_k = sc_k1
         return sc_q.reshape(B_b, n_q, L_p, m_c), sc_k
 
     @torch.no_grad()

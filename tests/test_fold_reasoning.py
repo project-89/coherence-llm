@@ -871,3 +871,136 @@ def test_bench_v12_strict_single_candidate_matcher():
     assert _exact_match("Trondheim or Trieste", "Trondheim") is False
     assert _exact_match("not Trondheim", "Trondheim") is False
     assert _exact_match("Trieste\nActually Trondheim", "Trondheim") is False
+
+
+def test_v14_stage15_local_pair_linearity_exact_and_partial_window():
+    """Verify score_cold_blocks_tokens coherent-pair linearity identity matches explicit normalized pair dot products."""
+    torch.manual_seed(1401)
+    model = _tiny_qwen3(seed=1401, num_layers=2)
+    cfg = FoldKVConfig(
+        block_size=8,
+        sink_tokens=4,
+        window_size=8,
+        k_unfold=2,
+        prefill_k_unfold=0,
+        cold_bits=None,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=2,
+        dense_first_layers=0,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    cache = FoldKVCache.from_model(model, config=cfg)
+    # 4 sinks + 3 cold blocks (24) + partial window (5) = 33 tokens
+    k_all = torch.randn((1, 2, 33, 32), dtype=torch.float32)
+    v_all = torch.randn((1, 2, 33, 32), dtype=torch.float32)
+    ly = cache.get_layer(0)
+    ly.append_tokens(k_all, v_all, k_pre=k_all)
+    seq_before = ly.get_seq_length()
+
+    q_pre = torch.randn((1, 4, 6, 32), dtype=torch.float32)
+    k_pr = torch.randn((1, 2, 6, 32), dtype=torch.float32)
+    # Candidate list includes archived blocks (0, 2) AND partial trailing window block (3, len=5)
+    cands = [0, 2, 3]
+    sc_q_single, sc_k_single = ly.score_cold_blocks_tokens(
+        q_pre, k_pr, cands, scaling=0.25, center_bath="unit_centered", local_pair_blend=0.0
+    )
+    sc_q_pair, sc_k_pair = ly.score_cold_blocks_tokens(
+        q_pre, k_pr, cands, scaling=0.25, center_bath="unit_centered", local_pair_blend=1.0
+    )
+    sc_q_half, sc_k_half = ly.score_cold_blocks_tokens(
+        q_pre, k_pr, cands, scaling=0.25, center_bath="unit_centered", local_pair_blend=0.5
+    )
+
+    assert ly.get_seq_length() == seq_before
+    assert torch.isfinite(sc_q_half).all() and torch.isfinite(sc_k_half).all()
+    assert float((sc_q_half - 0.5 * (sc_q_single + sc_q_pair)).abs().max()) < 1e-6
+    assert float((sc_k_half - 0.5 * (sc_k_single + sc_k_pair)).abs().max()) < 1e-6
+
+    # Verify sc_k_pair against brute-force explicit normalized pair vectors on partial trailing window block (idx=2 -> blk=3)
+    mu = ly._sub_bath_sum_pre.float() / float(len(ly.radar_sub_pre))
+    ir_m = ly.ir_mask
+    mu_ir = torch.where(ir_m.view(1, 1, 1, -1), mu, torch.zeros_like(mu))
+    w_off = (3 - ly.num_archived_blocks) * cfg.block_size
+    kw_blk = ly.k_window_pre[:, :, w_off : w_off + cfg.block_size, :].float()
+    assert int(kw_blk.shape[2]) == 5
+    kw_ir = torch.where(ir_m.view(1, 1, 1, -1), kw_blk, torch.zeros_like(kw_blk))
+    kw_u = torch.nn.functional.normalize(kw_ir - mu_ir, dim=-1, eps=1e-6)  # [1, 2, 5, 32]
+    kp_ir = torch.where(ir_m.view(1, 1, 1, -1), k_pr, torch.zeros_like(k_pr))
+    kp_u = torch.nn.functional.normalize(kp_ir - mu_ir, dim=-1, eps=1e-6)
+    explicit_pairs = torch.nn.functional.normalize(kw_u[:, :, :-1, :] + kw_u[:, :, 1:, :], dim=-1, eps=1e-6)
+    exp_k_pair = torch.matmul(kp_u, explicit_pairs.transpose(-2, -1)).amax(dim=-1)
+    assert float((sc_k_pair[:, :, :, 2] - exp_k_pair).abs().max()) < 1e-5
+
+
+def test_v14_trimmed_bath_resists_multiclause_contamination():
+    """Verify bath_trim_top_frac=0.25 preserves z-score contrast when 12/48 candidates form a competing cluster."""
+    rng = np.random.default_rng(1402)
+    # 48 candidate blocks: 36 background prose blocks ~ N(0, 0.2), 12 competing clause blocks ~ 2.5,
+    # with block 0 carrying the sharpest target entity match (5.0).
+    scores = rng.normal(0.0, 0.2, size=(4, 6, 48)).astype(np.float32)
+    scores[:, 1, :12] = 2.5
+    scores[:, 1, 0] = 5.0
+    u_raw, b_raw = fold_probe_layer_energies(scores, bath_trim_top_frac=0.0)
+    u_trim, b_trim = fold_probe_layer_energies(scores, bath_trim_top_frac=0.25)
+    assert int(np.argmax(u_trim)) == 0
+    assert int(np.argmax(b_trim)) == 0
+    assert float(b_trim[0]) > float(b_raw[0])  # Trimmed bath avoids MAD inflation from the 12-clause cluster
+
+
+def test_v14_clr_desk_distill_and_wave_chain_disjoint_zero_mutation():
+    """Verify living CLR Clean-Desk distillation (dK/dt != 0) runs cleanly, mutates zero cache state,
+    and produces strictly disjoint spans in both chronological and wave_chain orderings."""
+    model = _tiny_qwen3(seed=1403, num_layers=4)
+    tok = _DummyTokenizer()
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=16,
+        k_unfold=2,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=16,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=2,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    doc_ids = [10 + (i % 90) for i in range(420)]
+    q_ids = [12, 13, 14, 15, 16, 17]
+    cache = FoldKVCache.from_model(model, config=cfg)
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+        seq_before = cache.get_seq_length()
+        for order_mode in ("chronological", "wave_chain"):
+            eng = FoldReasoningEngine(
+                model,
+                tok,
+                fold_q2_layers=(1, 2, 3),
+                q2_layers=(1, 2),
+                q3_layers=(2, 3),
+                config=FoldReasoningConfig(
+                    max_hops=3,
+                    max_selected_blocks=6,
+                    use_clr_desk_distill=True,
+                    clr_desk_order=order_mode,
+                    use_coherence_snap=True,
+                    seam_halo=4,
+                    probe_seam=0,
+                ),
+            )
+            res = eng.answer(cache, doc_ids, q_ids, max_new_tokens=6)
+            assert cache.get_seq_length() == seq_before
+            assert len(res.selected_blocks) <= 6
+            # Verify all final spans are strictly pairwise disjoint (zero duplicate tokens even in wave_chain order!)
+            sorted_sp = sorted(res.selected_spans)
+            for idx_s in range(len(sorted_sp) - 1):
+                assert sorted_sp[idx_s][1] < sorted_sp[idx_s + 1][0], f"Overlapping spans in {order_mode}: {sorted_sp}"
+            if res.clr_k_final:
+                assert all(0.0 <= kv <= 4.0 + 1e-6 for kv in res.clr_k_final.values())
+                assert "clr_distill_ms" in res.timings_ms
+
