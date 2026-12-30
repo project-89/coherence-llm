@@ -938,18 +938,20 @@ class LivingFoldSession:
 
         Measures exact non-contextual token & adjacent-pair resonance between ``probe_ids`` and
         ``cand_toks`` on the model's centered input embedding manifold ``E(t) = normalize(W[t] - mu)``:
-          1. Computes each probe token's neutral archive bath baseline ``bm_bath`` across 24 evenly
-             spaced non-excluded blocks (excluding ``cand_block_range``) to distinguish rare entity
-             tokens from common prose words.
+          1. Computes exact per-block archive document frequency ``df_non_adj[i]`` across all
+             non-excluded cold blocks (with zero neighbor halo into cooled blocks, closing `P2-01`)
+             plus a robust rank-3 neutral bath baseline ``bm_bath`` so common prose/punctuation/digits
+             (appearing in ``>= 3`` non-adjacent blocks) are never treated as rare entity tokens,
+             while a genuine entity appearing in 1-2 blocks (bridge + leaf) stays rare at all lengths!
           2. Verifies at least one coherent adjacent 2-token pair ``(i, i+1)`` matching consecutive
-             positions ``(j, j+1)`` in ``cand_toks`` with ``cos >= sim_thresh`` and excess above
-             ``bm_bath >= min_pair_excess``.
-          3. **Non-Subsumption Law:** scans every non-adjacent, non-excluded archive block ``b``
-             (via unique-token deduplicated embedding matmul, < 20 MB VRAM even at 131K!) plus any
-             ``extra_contrast_spans``. Rejects ``cand_toks`` whenever another block ``b`` matches
-             every probe token that ``cand_toks`` matched (``M_full(cand) \\ M_full(b) == empty``) —
-             eliminating generic predicate false positives like ``"the city of"`` even on synthetic
-             prose where ``"city of"`` only appears in two records!
+             positions ``(j, j+1)`` in ``cand_toks`` where BOTH tokens are rare (``rare_mask[i]`` and
+             ``rare_mask[i+1]``) and exceed ``bm_bath`` by ``>= min_pair_excess``.
+          3. **Strict Rare-Set Non-Subsumption Law:** scans every non-adjacent, non-excluded archive
+             block ``b`` (halos strictly clipped against ``excluded_blocks``!) plus any
+             ``extra_contrast_spans``, testing strictly whether ``m_rare_c`` (the candidate's rare
+             matched tokens) is covered by ``b``. Ubiquitous spaces, digits, and trailing newlines
+             are excluded from ``m_rare_c`` so they can never rescue shared-template false positives
+             like ``" city of"`` (`P1-01`) or ``" Dr."`` (`P1-02`).
         """
         p_ids = [int(x) for x in probe_ids]
         c_ids = [int(x) for x in cand_toks]
@@ -979,7 +981,6 @@ class LivingFoldSession:
         if L_doc > S_cfg:
             doc_body = np.asarray(self.doc_ids[S_cfg:], dtype=np.int64)
             uniq_ids, inv_idx = np.unique(doc_body, return_inverse=True)
-            # Chunk embedding normalization to stay strictly O(1) VRAM
             sim_parts: list[np.ndarray] = []
             for u0 in range(0, len(uniq_ids), 4096):
                 eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
@@ -991,24 +992,42 @@ class LivingFoldSession:
                 return False
             return (cand_block_range[0] - 1) <= bi <= (cand_block_range[1] + 1)
 
-        # 1. Neutral archive bath baseline across up to 24 evenly spaced non-excluded blocks
+        # 1. Exact non-excluded archive block-frequency & rank-3 neutral bath baseline
+        # (Zero neighbor halo into excluded blocks -> closes Astra R3 P2-01!)
         bm_bath = np.full(len(p_ids), 0.50, dtype=np.float64)
+        df_non_adj = np.zeros(len(p_ids), dtype=np.int32)
+        non_ex_blks = 0
         if sim_uniq is not None and inv_idx is not None and n_tot > 0:
-            bath_blks = [
-                int(b)
-                for b in np.linspace(0, max(0, n_tot - 1), num=min(24, n_tot), dtype=int).tolist()
-                if (not _is_near_cand(int(b))) and (int(b) not in ex_set)
-            ]
-            if bath_blks:
-                bm_acc = np.zeros(len(p_ids), dtype=np.float64)
-                for bi in bath_blks:
-                    b_lo = bi * B_blk
-                    b_hi = min(L_doc - S_cfg, (bi + 1) * B_blk)
-                    if b_hi > b_lo:
-                        bm_acc = np.maximum(bm_acc, sim_uniq[:, inv_idx[b_lo:b_hi]].max(axis=-1))
-                bm_bath = bm_acc
+            blk_sim_all = np.zeros((len(p_ids), n_tot), dtype=np.float64)
+            valid_blk_mask = np.zeros(n_tot, dtype=bool)
+            for bi in range(n_tot):
+                if bi in ex_set:
+                    continue
+                b_lo = bi * B_blk
+                b_hi = min(L_doc - S_cfg, (bi + 1) * B_blk)
+                if b_hi > b_lo:
+                    blk_sim_all[:, bi] = sim_uniq[:, inv_idx[b_lo:b_hi]].max(axis=-1)
+                    valid_blk_mask[bi] = True
+                    non_ex_blks += 1
+            # Count distinct non-adjacent blocks matching each probe token at >= sim_thresh
+            hit_mat = (blk_sim_all >= float(sim_thresh)) & valid_blk_mask[None, :]
+            for i in range(len(p_ids)):
+                last_b = -10
+                cnt = 0
+                for bi in np.flatnonzero(hit_mat[i]):
+                    if int(bi) - last_b > 1:
+                        cnt += 1
+                        last_b = int(bi)
+                df_non_adj[i] = cnt
+            # Neutral bath baseline = 3rd-highest block similarity across non-near, non-excluded blocks
+            # so 1-2 blocks of the same entity (bridge + leaf) NEVER inflate bm_bath!
+            bath_cols = [bi for bi in range(n_tot) if valid_blk_mask[bi] and not _is_near_cand(bi)]
+            if bath_cols:
+                sub_s = blk_sim_all[:, bath_cols]
+                k_rank = min(3, sub_s.shape[1])
+                bm_bath = np.sort(sub_s, axis=-1)[:, -k_rank]
 
-        # Fold any extra_contrast_spans (e.g. sibling HOT entries) into the contrast ceiling too!
+        # Fold any extra_contrast_spans (e.g. sibling HOT entries) into the contrast ceiling
         bm_extra = np.zeros(len(p_ids), dtype=np.float64)
         extra_match_sets: list[set[int]] = []
         for sp in extra_contrast_spans:
@@ -1021,45 +1040,48 @@ class LivingFoldSession:
             extra_match_sets.append({int(i) for i in range(len(p_ids)) if sm[i] >= float(sim_thresh)})
 
         eff_bath = np.maximum(bm_bath, bm_extra)
-        rare_mask = (cm >= float(sim_thresh)) & (eff_bath < float(bath_ceil_thresh))
+        # Rare token: matches cand at >= sim_thresh, sits below bath/sibling ceiling, and appears in <= 2 non-adjacent blocks
+        max_rare_df = 2 if non_ex_blks >= 6 else max(2, non_ex_blks)
+        rare_mask = (cm >= float(sim_thresh)) & (eff_bath < float(bath_ceil_thresh)) & (df_non_adj <= max_rare_df)
         diff_bath = cm - eff_bath
         rare_excesses = sorted([float(diff_bath[i]) for i in range(len(p_ids)) if rare_mask[i]], reverse=True)
 
         pair_peak = 0.0
         for i in range(len(pair_m)):
             # Require BOTH tokens of the coherent adjacent pair to be rare above bath/contrast
-            # (eliminates 1-word label + space/punctuation collisions like ("Session", " ") or ("Dr", ".")!)
             if pair_m[i] >= float(sim_thresh) and rare_mask[i] and rare_mask[i + 1]:
                 p_ex = 0.5 * (float(diff_bath[i]) + float(diff_bath[i + 1]))
                 if p_ex > pair_peak:
                     pair_peak = p_ex
         has_rare_pair = bool(pair_peak >= float(min_pair_excess))
 
-        m_full_c = {int(i) for i in range(len(p_ids)) if cm[i] >= float(sim_thresh)}
+        # Strict rare-token subsumption: ignore ubiquitous spaces/digits/punctuation (`df_non_adj > max_rare_df`)
+        # so incidental prose tokens (e.g. ' ', '2', '.\n') NEVER rescue a candidate whose entire
+        # rare matched token set `m_rare_c` is 100% covered by another non-adjacent archive block!
+        m_rare_c = {int(i) for i in range(len(p_ids)) if rare_mask[i]}
         subsumed_by: int | str | None = None
-        min_unique_vs_any = len(m_full_c)
+        min_unique_vs_any = len(m_rare_c)
 
-        if require_non_subsumed and m_full_c:
-            # Check extra contrast spans first
+        if require_non_subsumed and m_rare_c:
             for ex_idx, m_ex in enumerate(extra_match_sets):
-                rem = len(m_full_c - m_ex)
+                rem = len(m_rare_c - m_ex)
                 if rem < min_unique_vs_any:
                     min_unique_vs_any = rem
                 if rem == 0:
                     subsumed_by = f"extra_{ex_idx}"
                     break
-            # Check every non-adjacent, non-excluded cold block in the entire archive!
             if subsumed_by is None and sim_uniq is not None and inv_idx is not None and n_tot > 1:
                 for bi in range(n_tot):
                     if _is_near_cand(bi) or bi in ex_set:
                         continue
-                    b_lo = max(0, bi * B_blk - 4)
-                    b_hi = min(L_doc - S_cfg, (bi + 1) * B_blk + 4)
+                    # Strictly clip 4-token seam halo against excluded blocks (`Astra R3 P2-01`)!
+                    b_lo = bi * B_blk if (bi - 1) in ex_set else max(0, bi * B_blk - 4)
+                    b_hi = min(L_doc - S_cfg, (bi + 1) * B_blk) if (bi + 1) in ex_set else min(L_doc - S_cfg, (bi + 1) * B_blk + 4)
                     if b_hi <= b_lo:
                         continue
                     bm_i = sim_uniq[:, inv_idx[b_lo:b_hi]].max(axis=-1)
-                    m_full_b = {int(i) for i in range(len(p_ids)) if bm_i[i] >= float(sim_thresh)}
-                    rem = len(m_full_c - m_full_b)
+                    m_b = {int(i) for i in range(len(p_ids)) if bm_i[i] >= float(sim_thresh)}
+                    rem = len(m_rare_c - m_b)
                     if rem < min_unique_vs_any:
                         min_unique_vs_any = rem
                     if rem == 0:
@@ -1364,40 +1386,57 @@ class LivingFoldSession:
                     if raw_pk >= float(self.config.revision_conflict_q2_thresh) and len(e2) > 0:
                         ord_c2 = [int(c2[i]) for i in np.argsort(-e2, kind="mergesort").tolist()]
                         mx_e2 = float(e2.max())
-                        # Collect up to 4 Q2 entity-matched cold blocks, then isolate the semantically
-                        # contradicted predicate block via Q3 (sparing valid structural bridge links!).
-                        for idx_ci, blk_id in enumerate(ord_c2[:4]):
-                            loc_i = c2.index(blk_id)
-                            if idx_ci == 0 or float(e2[loc_i]) >= 0.45 * mx_e2:
-                                q2_entity_blks.append(int(blk_id))
-                        cand_cold_pick = self._q3_select_contradicted_cold_blocks(
-                            rev_toks, q2_entity_blks, sink_ids=sink_ids, sep_ids=sep_ids
-                        )
+                        if unicity_thresh <= 0.0:
+                            for idx_ci, blk_id in enumerate(ord_c2[:4]):
+                                loc_i = c2.index(blk_id)
+                                if idx_ci == 0 or float(e2[loc_i]) >= 0.45 * mx_e2:
+                                    q2_entity_blks.append(int(blk_id))
+                            cand_cold_pick = self._q3_select_contradicted_cold_blocks(
+                                rev_toks, q2_entity_blks, sink_ids=sink_ids, sep_ids=sep_ids
+                            )
+                        else:
+                            # Collect up to 6 Q2 candidates (>= 0.20 * mx_e2), filter to subject-verified
+                            # non-subsumed blocks FIRST (dropping unrelated predicate ties like "city of"),
+                            # and THEN run Q3 semantic predicate isolation on the surviving subject blocks!
+                            for idx_ci, blk_id in enumerate(ord_c2[:6]):
+                                loc_i = c2.index(blk_id)
+                                if idx_ci == 0 or float(e2[loc_i]) >= 0.20 * mx_e2:
+                                    q2_entity_blks.append(int(blk_id))
+                            verified_blks: list[int] = []
+                            for bi in q2_entity_blks:
+                                st_u = self._embedding_non_subsumption_check(
+                                    rev_toks,
+                                    _block_span_tokens(bi, halo_n=4),
+                                    cand_block_range=(bi, bi),
+                                    excluded_blocks=excl_now,
+                                    min_pair_excess=max(0.25, unicity_thresh),
+                                    require_non_subsumed=True,
+                                )
+                                if st_u["passed"]:
+                                    verified_blks.append(int(bi))
+                            if verified_blks:
+                                cand_cold_pick = self._q3_select_contradicted_cold_blocks(
+                                    rev_toks, verified_blks, sink_ids=sink_ids, sep_ids=sep_ids
+                                )
                 elif cands_c:
-                    # Single-block fallback guarded by real Pre-RoPE IR entity unicity (`P2-03` — never blindly cool!)
+                    # Single-block fallback guarded by real Layer-0 embedding rarity (`P2-03` — never blindly cool!)
                     if float(u_r[cands_c[0]]) > 0.0:
-                        cand_cold_pick = [int(cands_c[0])]
-                        q2_entity_blks = [int(cands_c[0])]
-
-                # Pure-geometry Layer-0 embedding-manifold rarity & non-subsumption gate:
-                # Rejects generic predicate overlaps ("the city of") whenever another non-adjacent
-                # archive block subsumes all matched tokens, while accepting genuine subject matches
-                # regardless of word order (order-invariant, O(1) VRAM, < 1 ms)!
-                if cand_cold_pick:
-                    if unicity_thresh <= 0.0:
-                        cold_conflicts = list(cand_cold_pick)
-                    else:
-                        for bi in cand_cold_pick:
-                            st_u = self._embedding_non_subsumption_check(
+                        bi0 = int(cands_c[0])
+                        if unicity_thresh <= 0.0:
+                            cand_cold_pick = [bi0]
+                        else:
+                            st_u0 = self._embedding_non_subsumption_check(
                                 rev_toks,
-                                _block_span_tokens(bi, halo_n=4),
-                                cand_block_range=(bi, bi),
+                                _block_span_tokens(bi0, halo_n=4),
+                                cand_block_range=(bi0, bi0),
                                 excluded_blocks=excl_now,
                                 min_pair_excess=max(0.25, unicity_thresh),
                                 require_non_subsumed=True,
                             )
-                            if st_u["passed"]:
-                                cold_conflicts.append(int(bi))
+                            if st_u0["passed"]:
+                                cand_cold_pick = [bi0]
+
+                cold_conflicts = list(cand_cold_pick)
 
         # 2. Pure-geometry localization of superseded HOT entries (provenance overlap + entity-unique match)
         direct_conflicts: set[int] = set()
@@ -1428,18 +1467,23 @@ class LivingFoldSession:
                                 and (blk_c not in o.source_blocks)
                                 and (e.entry_id not in o.source_entries)
                             ]
+                            # Ask the universal non-subsumption law: does cooled cold block `blk_c` carry
+                            # rare evidence for HOT entry `e` (e.g. superseded city "Trondheim") that is NOT
+                            # subsumed by any other cold block (e.g. Solis block 93 subsuming E2's "located in")?
                             st_p = self._embedding_non_subsumption_check(
-                                blk_toks,
                                 e.token_ids,
+                                blk_toks,
                                 cand_block_range=(blk_c, blk_c),
                                 excluded_blocks=excl_now,
                                 extra_contrast_spans=non_blk_hots,
                                 min_pair_excess=0.20,
-                                require_non_subsumed=False,
+                                require_non_subsumed=True,
                             )
-                            # Single-token superseded values (e.g. "Trondheim" / "Kanazawa") yield rare_count >= 1 & sum_rare_excess >= 0.35
-                            if st_p["has_rare_pair"] or (
-                                st_p["rare_count"] >= 1 and float(st_p["sum_rare_excess"]) >= 0.35
+                            # Single-token superseded values (e.g. "Oulu"/"Bergen") yield subsumed_by=None, rare_count>=1 & sum_rare_excess>=0.35
+                            if st_p["passed"] or (
+                                st_p["subsumed_by"] is None
+                                and st_p["rare_count"] >= 1
+                                and float(st_p["sum_rare_excess"]) >= 0.35
                             ):
                                 direct_conflicts.add(e.entry_id)
 

@@ -567,3 +567,145 @@ def test_b4_non_subsumption_blocks_shared_predicate_unrelated_revision():
     assert st_true["passed"] is True, f"Genuine Bellweather revision failed: {st_true}"
 
 
+def test_b4_r3_p101_p102_strict_rare_subsumption_and_bystander_entry_isolation():
+    """Regression tests for Astra R3 P1-01 (incidental date/space tokens breaking predicate subsumption +
+    2-block entity survival), P1-02 (absent-entity shared title + incidental punctuation), and Step-2a
+    bystander HOT-entry non-subsumption immunity."""
+    model = _tiny_qwen3(seed=499)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    # Build >= 10 blocks so ubiquitous tokens ('date2', 'sep', 'punct') appear in >= 4 non-adjacent blocks,
+    # while Bellweather Observatory appears in 2 blocks (bridge + leaf) and Solis in 1 location block.
+    b0 = "date2 sep punct " + " ".join(f"fa{i}" for i in range(13))
+    b1 = "Dr. Elena Vance directs the collection at Bellweather Observatory punct " + " ".join(f"fb{i}" for i in range(6))
+    b2 = "date2 sep punct " + " ".join(f"fc{i}" for i in range(13))
+    b3 = "date2 sep Bellweather Observatory is located in the city of Trondheim " + " ".join(f"fd{i}" for i in range(5))
+    b4 = "date2 sep punct " + " ".join(f"fe{i}" for i in range(13))
+    b5 = "Dr. Marcus Reid directs the collection at Solis Wing " + " ".join(f"ff{i}" for i in range(7))
+    b6 = "date2 sep punct " + " ".join(f"fg{i}" for i in range(13))
+    b7 = "Solis Wing is located in the city of Reykjavik " + " ".join(f"fh{i}" for i in range(7))
+    b8 = "date2 sep punct " + " ".join(f"fi{i}" for i in range(13))
+    doc_txt = "s0 s1 s2 s3 " + " ".join([b0, b1, b2, b3, b4, b5, b6, b7, b8])
+    sess.ingest_text(doc_txt, chunk_size=32)
+
+    S_cfg, B_blk = 4, 16
+    n_blks = (len(sess.doc_ids) - S_cfg) // B_blk
+    blk_txts = {
+        bi: sess._decode_ids(sess.doc_ids[S_cfg + bi * B_blk : S_cfg + (bi + 1) * B_blk])
+        for bi in range(n_blks)
+    }
+    elena_blk = next(bi for bi, t in blk_txts.items() if "Elena" in t)
+    bell_loc_blk = next(bi for bi, t in blk_txts.items() if "Trondheim" in t)
+    marcus_blk = next(bi for bi, t in blk_txts.items() if "Marcus" in t)
+    solis_loc_blk = next(bi for bi, t in blk_txts.items() if "Reykjavik" in t)
+
+    def _span(bi: int) -> list[int]:
+        return sess.doc_ids[max(S_cfg, S_cfg + bi * B_blk - 4) : min(len(sess.doc_ids), S_cfg + (bi + 1) * B_blk + 4)]
+
+    # R3 P1-01a: Unrelated lighthouse revision shares 'city of' PLUS incidental 'date2 sep' with bell_loc_blk
+    # (which solis_loc_blk lacks). Strict rare-set subsumption MUST still reject via solis_loc_blk!
+    rev_lh = sess._encode_text("Official Revision: date2 sep Cape Horn Lighthouse relocated to the city of Ushuaia")
+    st_lh = sess._embedding_non_subsumption_check(
+        rev_lh, _span(bell_loc_blk), cand_block_range=(bell_loc_blk, bell_loc_blk), require_non_subsumed=True
+    )
+    assert st_lh["passed"] is False and st_lh["subsumed_by"] == solis_loc_blk, f"R3 P1-01 lighthouse failed: {st_lh}"
+
+    # R3 P1-01b: Genuine Bellweather revision MUST PASS on bell_loc_blk even though Bellweather appears in 2 blocks!
+    rev_bell = sess._encode_text("Official Revision: Bellweather Observatory relocated to the city of Bergen")
+    st_bell = sess._embedding_non_subsumption_check(
+        rev_bell, _span(bell_loc_blk), cand_block_range=(bell_loc_blk, bell_loc_blk), require_non_subsumed=True
+    )
+    assert st_bell["passed"] is True and st_bell["subsumed_by"] is None, f"R3 P1-01 genuine Bellweather failed: {st_bell}"
+
+    # R3 P1-02: Absent entity query sharing 'Dr.' + 'collection' + incidental 'punct' with elena_blk
+    # (which marcus_blk lacks) MUST still be subsumed by marcus_blk, while present Elena MUST PASS!
+    q_abs = sess._encode_text("In which city is the collection directed by Dr. Zephryn Kael located punct")
+    st_abs = sess._embedding_non_subsumption_check(
+        q_abs, _span(elena_blk), cand_block_range=(elena_blk, elena_blk), require_non_subsumed=True
+    )
+    assert st_abs["passed"] is False and st_abs["subsumed_by"] == marcus_blk, f"R3 P1-02 absent failed: {st_abs}"
+
+    q_pres = sess._encode_text("In which city is the collection directed by Dr. Elena Vance located punct")
+    st_pres = sess._embedding_non_subsumption_check(
+        q_pres, _span(elena_blk), cand_block_range=(elena_blk, elena_blk), require_non_subsumed=True
+    )
+    assert st_pres["passed"] is True and st_pres["subsumed_by"] is None, f"R3 P1-02 present failed: {st_pres}"
+
+    # Step 2a bystander HOT-entry isolation: E2 ('Marcus ... is located in Reykjavik') vs bell_loc_blk MUST be
+    # subsumed by solis_loc_blk, while E0 ('Elena ... is located in Trondheim') MUST pass via 'Trondheim'!
+    e0_toks = sess._encode_text("Session memory: Dr. Elena Vance is located in Trondheim")
+    e2_toks = sess._encode_text("Session memory: Dr. Marcus Reid is located in Reykjavik")
+    st_e0 = sess._embedding_non_subsumption_check(
+        e0_toks, _span(bell_loc_blk), cand_block_range=(bell_loc_blk, bell_loc_blk), min_pair_excess=0.20, require_non_subsumed=True
+    )
+    st_e2 = sess._embedding_non_subsumption_check(
+        e2_toks, _span(bell_loc_blk), cand_block_range=(bell_loc_blk, bell_loc_blk), min_pair_excess=0.20, require_non_subsumed=True
+    )
+    assert st_e0["subsumed_by"] is None and st_e0["rare_count"] >= 1, f"True superseded E0 missed: {st_e0}"
+    assert st_e2["passed"] is False and st_e2["subsumed_by"] == solis_loc_blk, f"Bystander E2 not subsumed: {st_e2}"
+
+
+def test_b4_r3_p201_cooled_block_contrast_halo_never_rereads_excluded_tokens():
+    """Regression test for Astra R3 P2-01: contrast neighbor blocks MUST clip their 4-token seam halos against excluded_blocks."""
+    model = _tiny_qwen3(seed=503)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    # Place AlphaMarker BetaMarker right at BOTH edges of block 2 (within +-4 halo of blocks 1 and 3!)
+    # and once more in block 6.
+    S_cfg, B_blk = 4, 16
+    words = ["s0", "s1", "s2", "s3"]
+    for bi in range(8):
+        if bi == 2:
+            blk_w = ["AlphaMarker", "BetaMarker"] + [f"m2_{i}" for i in range(12)] + ["AlphaMarker", "BetaMarker"]
+        elif bi == 6:
+            blk_w = [f"m6_{i}" for i in range(6)] + ["AlphaMarker", "BetaMarker"] + [f"m6t_{i}" for i in range(8)]
+        else:
+            blk_w = [f"b{bi}_{i}" for i in range(16)]
+        words.extend(blk_w)
+    sess.ingest_text(" ".join(words), chunk_size=32)
+
+    probe = sess._encode_text("AlphaMarker BetaMarker")
+    cand_span = sess.doc_ids[S_cfg + 6 * B_blk : S_cfg + 7 * B_blk]
+
+    # Control: with block 2 active, block 2 (or neighbor 1's seam halo into active block 2) subsumes block 6!
+    st_active = sess._embedding_non_subsumption_check(
+        probe, cand_span, cand_block_range=(6, 6), excluded_blocks=set(), require_non_subsumed=True
+    )
+    assert st_active["passed"] is False and st_active["subsumed_by"] in (1, 2), f"Control subsumption failed: {st_active}"
+
+    # With block 2 excluded, neighbors 1 and 3 MUST clip their +-4 halos so ZERO tokens of block 2 are reread!
+    st_excl = sess._embedding_non_subsumption_check(
+        probe, cand_span, cand_block_range=(6, 6), excluded_blocks={2}, require_non_subsumed=True
+    )
+    assert st_excl["passed"] is True and st_excl["subsumed_by"] is None, f"Neighbor halo leaked excluded block 2: {st_excl}"
+
+
+
