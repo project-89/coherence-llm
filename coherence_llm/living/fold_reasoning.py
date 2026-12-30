@@ -317,18 +317,23 @@ def _snap_blocks_batch(
         def _pick_significant_trough(lo: int, hi: int, cut_val: float, allow_deep_pk: bool, from_left: bool) -> int | None:
             if lo > hi:
                 return None
-            # Pure-geometry NEAREST-FIRST phase-shift boundary: walk outward from the block cut and
-            # stop at the FIRST significant local coherence minimum rather than jumping across an
-            # intact clause boundary to an unrelated paragraph break 14-16 tokens away.
+            # Pure-geometry UNIVERSAL NEAREST-FIRST phase-shift boundary: evaluate BOTH qualifying
+            # causal cuts and the outward local-minimum walk, and pick whichever is strictly nearest
+            # to the block cut (never letting a farther causal cut jump past a nearer local minimum).
+            cut_edge = (hi + 1) if from_left else (lo - 1)
             outward_indices = range(hi, lo - 1, -1) if from_left else range(lo, hi + 1)
+            cand_causal: int | None = None
             for c in outward_indices:
                 if c in causal_cuts:
                     cv = float(mean_prof[c])
                     ok_std = (cv <= trough_ceil) and ((cut_val - cv) >= min_drop)
                     ok_pk = allow_deep_pk and (cv <= deep_pk_ceil)
                     if ok_std or ok_pk:
-                        return int(c)
+                        cand_causal = int(c)
+                        break
+
             # Walk outward to the first crossing below trough_ceil with >= min_drop, then descend to its local minimum
+            cand_walk: int | None = None
             step = -1 if from_left else 1
             cur = hi if from_left else lo
             limit = lo if from_left else hi
@@ -342,9 +347,11 @@ def _snap_blocks_batch(
                         best_t = nxt
                         best_v = float(mean_prof[nxt])
                         nxt += step
-                    return int(best_t)
+                    cand_walk = int(best_t)
+                    break
                 cur += step
-            if allow_deep_pk and (hi - lo) >= 3:
+
+            if cand_walk is None and allow_deep_pk and (hi - lo) >= 3:
                 # Skip immediate 2-token shoulder of an internal seam dip when completing a peak-adjacent clause
                 lo2, hi2 = (lo, hi - 2) if from_left else (lo + 2, hi)
                 if lo2 <= hi2:
@@ -360,9 +367,13 @@ def _snap_blocks_batch(
                                 best_t = nxt
                                 best_v = float(mean_prof[nxt])
                                 nxt += step
-                            return int(best_t)
+                            cand_walk = int(best_t)
+                            break
                         cur2 += step
-            return None
+
+            if cand_causal is not None and cand_walk is not None:
+                return cand_causal if abs(cand_causal - cut_edge) <= abs(cand_walk - cut_edge) else cand_walk
+            return cand_causal if cand_causal is not None else cand_walk
 
         s_out, e_out = s_raw, e_raw
         if need_left:
@@ -1399,6 +1410,92 @@ class FoldReasoningEngine:
 
         return comb_u, comb_b, n_tot
 
+    @staticmethod
+    def _clip_span_against_excluded(
+        lo: int,
+        hi: int,
+        *,
+        excluded_blocks: set[int] | None,
+        S_cfg: int,
+        B_blk: int,
+        L_doc: int,
+        anchor_block: int | None = None,
+    ) -> tuple[int, int]:
+        """Strictly subtract every excluded cold-block token interval ``[S + eb*B, S + (eb+1)*B)`` from ``[lo, hi)``."""
+        if not excluded_blocks or hi <= lo or B_blk <= 0:
+            return lo, hi
+        if anchor_block is not None and int(anchor_block) in excluded_blocks:
+            return lo, lo
+        cur_lo, cur_hi = int(lo), int(hi)
+        for eb in sorted(excluded_blocks):
+            if eb < 0:
+                continue
+            eb_lo = S_cfg + int(eb) * B_blk
+            eb_hi = min(L_doc, eb_lo + B_blk)
+            if eb_hi <= cur_lo or eb_lo >= cur_hi:
+                continue
+            if anchor_block is not None:
+                if int(eb) < int(anchor_block):
+                    cur_lo = max(cur_lo, eb_hi)
+                elif int(eb) > int(anchor_block):
+                    cur_hi = min(cur_hi, eb_lo)
+                else:
+                    return cur_lo, cur_lo
+            else:
+                if eb_lo <= cur_lo < eb_hi:
+                    cur_lo = eb_hi
+                elif eb_lo < cur_hi <= eb_hi:
+                    cur_hi = eb_lo
+                else:
+                    # Excluded interval lies strictly inside (cur_lo, cur_hi): keep the longer side
+                    if (eb_lo - cur_lo) >= (cur_hi - eb_hi):
+                        cur_hi = eb_lo
+                    else:
+                        cur_lo = eb_hi
+            if cur_hi <= cur_lo:
+                return cur_lo, cur_lo
+        return cur_lo, cur_hi
+
+    @staticmethod
+    def _subtract_excluded_tagged_intervals(
+        tagged_intervals: list[tuple[int, int, int]],
+        *,
+        excluded_blocks: set[int] | None,
+        S_cfg: int,
+        B_blk: int,
+        L_doc: int,
+    ) -> list[tuple[int, int, int]]:
+        """Subtract all excluded cold-block token intervals from every ``(lo, hi, wave_depth)`` desk span."""
+        if not excluded_blocks or B_blk <= 0:
+            return tagged_intervals
+        ex_ranges = [
+            (S_cfg + int(eb) * B_blk, min(L_doc, S_cfg + (int(eb) + 1) * B_blk))
+            for eb in sorted(excluded_blocks)
+            if int(eb) >= 0 and (S_cfg + int(eb) * B_blk) < L_doc
+        ]
+        if not ex_ranges:
+            return tagged_intervals
+        out: list[tuple[int, int, int]] = []
+        for lo, hi, wd in tagged_intervals:
+            pieces = [(int(lo), int(hi))]
+            for eb_lo, eb_hi in ex_ranges:
+                next_pieces: list[tuple[int, int]] = []
+                for p_lo, p_hi in pieces:
+                    if eb_hi <= p_lo or eb_lo >= p_hi:
+                        next_pieces.append((p_lo, p_hi))
+                    else:
+                        if p_lo < eb_lo:
+                            next_pieces.append((p_lo, eb_lo))
+                        if eb_hi < p_hi:
+                            next_pieces.append((eb_hi, p_hi))
+                pieces = next_pieces
+                if not pieces:
+                    break
+            for p_lo, p_hi in pieces:
+                if p_hi > p_lo:
+                    out.append((p_lo, p_hi, wd))
+        return out
+
     @torch.no_grad()
     def _stage2_q2_minidesk(
         self,
@@ -1412,6 +1509,7 @@ class FoldReasoningEngine:
         probe_layers: Sequence[int],
         snap_cache: dict[tuple[int, int | None], tuple[int, int]] | None = None,
         extra_hot_entries: Sequence[tuple[int, Sequence[int], float]] | None = None,
+        excluded_blocks: set[int] | None = None,
     ) -> tuple[list[int], np.ndarray, float, float, float, dict[int, int]]:
         """Stage-2 ``O(1)`` exact-token ``Q2`` induction lock on ``<= M`` candidate blocks (zero cache mutation).
 
@@ -1423,7 +1521,8 @@ class FoldReasoningEngine:
         participate symmetrically alongside cold blocks (with negative virtual IDs ``<= -1000``).
         Returns ``(ordered_cands, norm_energies_in_cand_order, pr, margin, raw_peak_mean, peak_doc_pos_by_blk)``.
         """
-        cands = sorted(set(int(b) for b in cand_blocks))
+        ex_set = excluded_blocks or set()
+        cands = sorted(set(int(b) for b in cand_blocks if int(b) not in ex_set))
         hot_list = list(extra_hot_entries) if extra_hot_entries else []
         if (len(cands) + len(hot_list)) <= 1 or not self.q2_layers:
             all_ids = cands + [int(v) for v, _, _ in hot_list]
@@ -1431,6 +1530,7 @@ class FoldReasoningEngine:
 
         L_doc = len(doc_list)
         S_cfg = len(sink_ids)
+        B_blk = int(cache.fold_config.block_size)
         halo = max(0, int(self.config.seam_halo))
         if cands:
             self._prefetch_snapped_spans(
@@ -1446,6 +1546,9 @@ class FoldReasoningEngine:
             )
             lo = max(S_cfg, s_b - halo)
             hi = min(L_doc, e_b + halo)
+            lo, hi = self._clip_span_against_excluded(
+                lo, hi, excluded_blocks=ex_set, S_cfg=S_cfg, B_blk=B_blk, L_doc=L_doc, anchor_block=bi
+            )
             if hi <= lo:
                 continue
             if valid_cands and sep_ids:
@@ -1911,7 +2014,17 @@ class FoldReasoningEngine:
                     snap_cache=snap_cache,
                 )
                 halo = max(0, int(self.config.seam_halo))
-                covered_intervals.append((max(S_cfg, s_b - halo), min(L_doc, e_b + halo)))
+                lo_c, hi_c = self._clip_span_against_excluded(
+                    max(S_cfg, s_b - halo),
+                    min(L_doc, e_b + halo),
+                    excluded_blocks=base_excluded,
+                    S_cfg=S_cfg,
+                    B_blk=B_blk,
+                    L_doc=L_doc,
+                    anchor_block=bi,
+                )
+                if hi_c > lo_c:
+                    covered_intervals.append((lo_c, hi_c))
 
         # --- WAVE 1: Stage-1 O(N_b) FoldKV Radar Probe -> Stage-2 O(1) Q2 Lock / B2 Mirror Delib ---
         t_w0 = time.perf_counter()
@@ -1958,6 +2071,7 @@ class FoldReasoningEngine:
                 probe_layers=probe_layers,
                 snap_cache=snap_cache,
                 extra_hot_entries=hot_virtual_entries or None,
+                excluded_blocks=base_excluded or None,
             )
             peak_pos_by_blk.update(pk_w1)
             # Modulate hot memory Q2 response gently by living coupling ratio (K / CLR_K_MAX >= 0.5 floor when HOT)
@@ -2027,6 +2141,9 @@ class FoldReasoningEngine:
                 )
                 lo = max(S_cfg, s_b - halo_d)
                 hi = min(L_doc, e_b + halo_d)
+                lo, hi = self._clip_span_against_excluded(
+                    lo, hi, excluded_blocks=base_excluded, S_cfg=S_cfg, B_blk=B_blk, L_doc=L_doc, anchor_block=bi
+                )
                 if hi <= lo:
                     continue
                 if valid_cands and sep_ids:
@@ -2166,6 +2283,9 @@ class FoldReasoningEngine:
                                 peak_doc_pos=peak_pos_by_blk.get(src),
                                 snap_cache=snap_cache,
                             )
+                        s_p, e_p = self._clip_span_against_excluded(
+                            s_p, e_p, excluded_blocks=base_excluded, S_cfg=S_cfg, B_blk=B_blk, L_doc=L_doc, anchor_block=src
+                        )
                         if e_p <= s_p:
                             continue
                         raw_s = S_cfg + src * B_blk
@@ -2224,6 +2344,7 @@ class FoldReasoningEngine:
                             probe_layers=probe_layers,
                             snap_cache=snap_cache,
                             extra_hot_entries=unvisited_hot or None,
+                            excluded_blocks=base_excluded or None,
                         )
                         peak_pos_by_blk.update(pk_h_map)
                         if unvisited_hot and len(e2_h) == len(cands_h):
@@ -2334,6 +2455,9 @@ class FoldReasoningEngine:
             )
             lo = max(S_cfg, s_b - halo)
             hi = min(L_doc, e_b + halo)
+            lo, hi = self._clip_span_against_excluded(
+                lo, hi, excluded_blocks=base_excluded, S_cfg=S_cfg, B_blk=B_blk, L_doc=L_doc, anchor_block=bi
+            )
             if hi > lo:
                 block_intervals[bi] = (lo, hi)
 
@@ -2386,6 +2510,10 @@ class FoldReasoningEngine:
         tail_keep = max(0, int(self.config.always_keep_window_tail))
         if tail_keep > 0 and L_doc > S_cfg:
             tagged_intervals.append((max(S_cfg, L_doc - tail_keep), L_doc, 100))
+        if base_excluded:
+            tagged_intervals = self._subtract_excluded_tagged_intervals(
+                tagged_intervals, excluded_blocks=base_excluded, S_cfg=S_cfg, B_blk=B_blk, L_doc=L_doc
+            )
 
         merged_tagged: list[tuple[int, int, int]] = []
         for lo, hi, wd in sorted(tagged_intervals, key=lambda x: (x[0], x[1])):
@@ -2419,8 +2547,8 @@ class FoldReasoningEngine:
 
         # Scale-invariant Write Coherence Capital C_write in [0, 1] for Phase B4 sleep-consolidation gating
         m_eff = max(float(m_coh1), float(delib_margin) if delib_triggered else 0.0)
-        pr_cap = max(3.0, 0.5 * float(max(2, len(cands_w1))))
-        rho_eff = max(0.15, 1.0 - float(pr1) / pr_cap)
+        pr_cap = max(4.0, float(max(2, len(cands_w1))))
+        rho_eff = max(0.35, 1.0 - float(pr1) / pr_cap)
         raw_sig = min(1.0, max(0.0, float(raw_peak1) / 0.35))
         c_write = round(min(1.0, max(0.0, raw_sig * (0.45 + 0.55 * m_eff) * rho_eff)), 4)
 

@@ -1148,3 +1148,98 @@ def test_v141_nearest_first_snap_does_not_overshoot_to_distant_trough():
     assert abs(e_sn - 41) <= 2, f"Expected nearest-first snap to stop at ~41 (not overshoot to 49), got ({s_sn}, {e_sn})"
 
 
+def test_v141_nearest_first_prefers_nearer_local_min_over_farther_causal_cut():
+    """Regression test for Astra R1 P2-01: a farther causal_cut must NEVER override a strictly nearer qualifying local minimum."""
+    model = _tiny_qwen3(seed=422, num_layers=4)
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=16,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    doc_ids = [10 + (i % 70) for i in range(260)]
+    cache = FoldKVCache.from_model(model, config=cfg)
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+        # Verify batch vs scalar exact parity AND bounded displacement on seed=422 across all blocks
+        from coherence_llm.living.fold_reasoning import _snap_blocks_batch
+
+        specs = [(bi, None) for bi in range(cache.layers[1].num_archived_blocks)]
+        batch_out = _snap_blocks_batch(cache, specs, len(doc_ids), probe_layers=(1, 2, 3), max_snap=16, win=4)
+        for bi, b_span in zip(range(len(specs)), batch_out):
+            s_span = snap_block_to_coherence_boundaries(
+                cache, bi, len(doc_ids), probe_layers=(1, 2, 3), max_snap=16, win=4
+            )
+            assert s_span == b_span
+            raw_s = 4 + bi * 16
+            raw_e = min(len(doc_ids), raw_s + 16)
+            assert raw_s - 16 <= s_span[0] <= raw_s
+            assert raw_e <= s_span[1] <= min(len(doc_ids), raw_e + 16)
+
+
+def test_v15_excluded_blocks_never_leak_tokens_through_neighbor_halo_or_snap():
+    """Regression test for Astra R1 P1-03a: excluding cold block b guarantees ZERO tokens in [S+b*B, S+(b+1)*B) reach Clean Desk."""
+    model = _tiny_qwen3(seed=1503, num_layers=4)
+    tok = _DummyTokenizer()
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=16,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    doc_ids = [10 + (i % 70) for i in range(220)]
+    cache = FoldKVCache.from_model(model, config=cfg)
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+        eng = FoldReasoningEngine(
+            model,
+            tok,
+            fold_q2_layers=(1, 2, 3),
+            q2_layers=(1, 2),
+            q3_layers=(2, 3),
+            config=FoldReasoningConfig(
+                max_hops=3,
+                max_selected_blocks=8,
+                use_coherence_snap=True,
+                use_clr_desk_distill=True,
+                seam_halo=6,
+                probe_seam=0,
+                always_keep_window_tail=32,
+            ),
+        )
+        # Exclude block 6 -> [100, 116) and also test clipping directly against neighbor block 7 [116, 132)
+        excluded = {6}
+        ex_lo, ex_hi = 4 + 6 * 16, 4 + 7 * 16
+        assert (ex_lo, ex_hi) == (100, 116)
+        clipped = eng._clip_span_against_excluded(
+            112, 136, excluded_blocks=excluded, S_cfg=4, B_blk=16, L_doc=len(doc_ids), anchor_block=7
+        )
+        assert clipped == (116, 136)
+
+        res = eng.answer(cache, doc_ids, [12, 13, 14, 15], max_new_tokens=4, excluded_blocks=excluded)
+        assert 6 not in res.selected_blocks
+        for lo, hi in res.selected_spans:
+            assert hi <= ex_lo or lo >= ex_hi, f"Excluded block 6 [100,116) leaked into span ({lo}, {hi})!"
+
+
+

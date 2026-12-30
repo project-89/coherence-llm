@@ -229,6 +229,7 @@ def test_b4_live_revision_transitive_clr_cooling_and_immutable_audit_unfold():
         config=PersistentMemoryConfig(
             tau_write_coherence=0.0,
             revision_conflict_q2_thresh=0.0,  # guarantee deterministic conflict lock on random tiny weights
+            revision_entity_unicity_thresh=0.0,
             apply_clr_cooling=True,
         ),
     )
@@ -313,3 +314,189 @@ def test_b4_continuous_lattice_steering_and_epistemic_hold():
     rec_hold = sess.consolidate_sleep(res_hold, "Should never write", tau_write=0.0)
     assert rec_hold.admitted is False
     assert rec_hold.reason == "epistemic_hold"
+
+
+def test_b4_no_cooling_control_has_zero_refractory_source_blocks():
+    """Regression test for Astra R1 P1-03b: apply_clr_cooling=False MUST NOT attach conflict blocks to rev_entry.source_blocks."""
+    model = _tiny_qwen3(seed=455)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=3, max_selected_blocks=6, use_clr_desk_distill=True, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0,
+            revision_conflict_q2_thresh=0.0,
+            revision_entity_unicity_thresh=0.0,
+            apply_clr_cooling=False,
+            suppress_cooled_cold_blocks=False,
+        ),
+    )
+    sess.ingest_text(" ".join([f"prose{i}" for i in range(40)]) + " Bellweather Observatory is in Trondheim " + " ".join([f"tail{i}" for i in range(90)]), chunk_size=48)
+    r1 = sess.answer_session("Where is Bellweather Observatory?", max_new_tokens=4)
+    sess.consolidate_sleep(r1, "Bellweather Observatory is in Trondheim", tau_write=0.0)
+    rev = sess.ingest_revision("Revision Session 2: Bellweather Observatory relocated to Bergen", apply_clr_cooling=False)
+    assert rev.clr_cooling_applied is False
+    assert rev.cooled_cold_blocks == ()
+    assert rev.transitive_cooled_entries == ()
+    assert sess.cooled_cold_blocks() == set()
+    # Critical P1-03b invariant: rev_entry.source_blocks MUST be empty so refractory wake never suppresses stale blocks!
+    rev_entry = sess._by_id[rev.revision_entry_id]
+    assert rev_entry.source_blocks == ()
+    assert rev_entry.source_entries == ()
+    assert isinstance(rev_entry.metadata.get("detected_conflict_blocks"), list)
+
+
+def test_b4_compiled_u12_single_owner_fails_closed_and_filters_visibility():
+    """Regression test for Astra R1 P1-07: native-bound U12 session fails closed on local mutations and filters hot_entries strictly via compiled visibility."""
+    from types import SimpleNamespace
+
+    class _EmptyNativeU12:
+        def fold_counts(self):
+            return SimpleNamespace(total=0, hot=0, cold_audit=0, retired=0)
+
+        def archive_page(self, _pid: int):
+            raise IndexError("empty native core")
+
+    model = _tiny_qwen3(seed=466)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(model, tok, fold_q2_layers=(1, 2, 3), q2_layers=(1, 2), q3_layers=(2, 3))
+    sess = LivingFoldSession(model, tok, eng, fold_config=_make_fold_cfg(), core_org=_EmptyNativeU12())
+    assert sess.core_mode == "compiled_u12_single_owner"
+    assert sess.visibility_counts() == {"HOT": 0, "COLD_AUDIT": 0, "RETIRED": 0}
+    assert sess.hot_entries() == []
+    sess.ingest_tokens([10 + (i % 40) for i in range(80)], chunk_size=32)
+    ans = sess.answer_session("Where is Bellweather?", max_new_tokens=4)
+    with pytest.raises(RuntimeError, match="Single-owner persistent-memory violation"):
+        sess.consolidate_sleep(ans, "Local write forbidden", tau_write=0.0)
+    with pytest.raises(RuntimeError, match="Single-owner persistent-memory violation"):
+        sess.ingest_revision("Local revision forbidden")
+    assert sess.hot_entries() == []
+
+
+def test_b4_single_block_unrelated_revision_immunity_and_bpe_newline_grounding():
+    """Regression tests for Astra R1 P2-02 (multi-char BPE newline tokens) and P2-03 (single-block unrelated revision immunity)."""
+    model = _tiny_qwen3(seed=477)
+    tok = _WordTokenizer()
+    # Add Qwen-style multi-char newline tokens ("Trondheim.\n", "\n\n") to verify decoded-piece stopping!
+    tok._vocab["Trondheim.\n"] = 201
+    tok._inv[201] = "Trondheim.\n"
+    tok._vocab["\n\n"] = 202
+    tok._inv[202] = "\n\n"
+    tok._vocab["SecondLineHallucination"] = 203
+    tok._inv[203] = "SecondLineHallucination"
+
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    # Single-block archived document about Bellweather & Trondheim
+    sess.ingest_text("s0 s1 s2 s3 Bellweather Observatory is located in Trondheim " + " ".join(f"w{i}" for i in range(44)), chunk_size=32)
+    # Unrelated Solis revision MUST NOT blindly cool the sole cold block!
+    rev_unrel = sess.ingest_revision("Official Revision: Solis Research Wing relocated to Reykjavik")
+    assert rev_unrel.cooled_cold_blocks == ()
+    assert sess.cooled_cold_blocks() == set()
+
+    # Verify P2-02 stops before line 2 when generated_ids contains multi-char newline tokens ([201]="Trondheim.\n", [202]="\n\n")
+    from coherence_llm.living.fold_reasoning import FoldReasoningResult
+
+    dummy_res_1 = FoldReasoningResult(
+        text="Trondheim.\n\nSecondLineHallucination",
+        generated_ids=[201, 202, 203],
+        eos_hit=True,
+        selected_blocks=[0],
+        selected_spans=[(4, 20)],
+        hops_executed=1,
+    )
+    dummy_res_2 = FoldReasoningResult(
+        text="Trondheim.\n",
+        generated_ids=[201],
+        eos_hit=True,
+        selected_blocks=[0],
+        selected_spans=[(4, 20)],
+        hops_executed=1,
+    )
+    g1 = sess._compute_answer_desk_grounding(dummy_res_1)
+    g2 = sess._compute_answer_desk_grounding(dummy_res_2)
+    assert abs(g1 - g2) < 1e-6, f"Trailing line after multi-char BPE newline leaked into grounding: {g1} vs {g2}"
+
+
+def test_b4_benchmark_matcher_and_disjoint_split_invariants():
+    """Regression tests for Astra R1 P1-01, P1-05, P2-04 and Opus v1.4 city disjointness."""
+    from gates.bench_v12_fold_reasoning import _QA_CHAINS, _QA_CHAINS_CONF
+    from gates.bench_v15_b4_persistent_memory import (
+        _ABSENT_ENTITIES_CONF,
+        _ABSENT_ENTITIES_DEV,
+        _PATCH_WORLDS_CONF,
+        _PATCH_WORLDS_DEV,
+        _SLEEP_CHAINS_CONF,
+        _SLEEP_CHAINS_DEV,
+        _strict_city_or_code_match,
+    )
+
+    # P1-05: Strict matcher must reject EVERY negation, attached substring, and candidate list!
+    assert _strict_city_or_code_match("581349", "581349") is True
+    assert _strict_city_or_code_match("Answer: 581349.", "581349") is True
+    assert _strict_city_or_code_match("Odense\n\nExtra explanation", "Odense") is True
+    assert _strict_city_or_code_match("not 581349", "581349") is False
+    assert _strict_city_or_code_match("ABC581349xyz", "581349") is False
+    assert _strict_city_or_code_match("Odense or Paris", "Odense") is False
+    assert _strict_city_or_code_match("Odense is wrong", "Odense") is False
+    assert _strict_city_or_code_match("581349 or 726904", "581349") is False
+    assert _strict_city_or_code_match("Odense or Bergen", "Odense") is False
+
+    # P1-01 & P2-04: 6 unique fixtures per split (zero cycling at n_trials=6) & 6-tuple 5-edge chains
+    assert len(_SLEEP_CHAINS_DEV) == 6 and len(_SLEEP_CHAINS_CONF) == 6
+    assert all(len(c) == 6 for c in _SLEEP_CHAINS_DEV + _SLEEP_CHAINS_CONF)
+    assert len(_PATCH_WORLDS_DEV) == 6 and len(_PATCH_WORLDS_CONF) == 6
+    assert len(_ABSENT_ENTITIES_DEV) == 6 and len(_ABSENT_ENTITIES_CONF) == 6
+
+    # Strict dev vs confirmatory disjointness across ALL strings
+    dev_vals = (
+        {x for row in _SLEEP_CHAINS_DEV for x in row}
+        | {v for w in _PATCH_WORLDS_DEV for v in w.values()}
+        | set(_ABSENT_ENTITIES_DEV)
+    )
+    conf_vals = (
+        {x for row in _SLEEP_CHAINS_CONF for x in row}
+        | {v for w in _PATCH_WORLDS_CONF for v in w.values()}
+        | set(_ABSENT_ENTITIES_CONF)
+    )
+    assert dev_vals.isdisjoint(conf_vals), f"Dev/conf overlap: {dev_vals & conf_vals}"
+
+    # Zero surname collision between absent entities and present people in each split
+    dev_surnames = {w["person_a"].split()[-1] for w in _PATCH_WORLDS_DEV} | {w["person_b"].split()[-1] for w in _PATCH_WORLDS_DEV}
+    for ae in _ABSENT_ENTITIES_DEV:
+        assert not any(sn in ae for sn in dev_surnames), f"Dev absent entity {ae!r} overlaps surname"
+
+    # Zero city overlap between v1.5 confirmatory and v1.4 Goal B (both dev and conf!)
+    v14_cities = {row[3] for row in _QA_CHAINS + _QA_CHAINS_CONF}
+    v15_conf_cities = (
+        {row[3] for row in _SLEEP_CHAINS_CONF}
+        | {w["old_city"] for w in _PATCH_WORLDS_CONF}
+        | {w["new_city"] for w in _PATCH_WORLDS_CONF}
+        | {w["ctrl_city"] for w in _PATCH_WORLDS_CONF}
+        | {w["unrel_city"] for w in _PATCH_WORLDS_CONF}
+    )
+    assert v14_cities.isdisjoint(v15_conf_cities), f"v1.5 conf cities overlap v1.4: {v14_cities & v15_conf_cities}"
+
