@@ -91,8 +91,9 @@ class LivingCache:
         path: str | Path,
         *,
         metadata: dict[str, Any] | None = None,
+        living_memory: dict[str, Any] | None = None,
     ) -> tuple[Path, str]:
-        """Serialize ``FoldKVCache`` to disk with a fail-closed SHA-256 content digest."""
+        """Serialize ``FoldKVCache`` (plus optional Phase B4 ``living_memory`` state) with fail-closed SHA-256."""
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
 
@@ -149,6 +150,7 @@ class LivingCache:
             "inv_freq": _tensor_cpu(cache.inv_freq),
             "ir_mask": cache.ir_mask.detach().cpu(),
             "metadata": dict(metadata or {}),
+            "living_memory": living_memory,
             "layers": layers_state,
         }
 
@@ -276,4 +278,17 @@ class LivingCache:
             layer._locked_n_b = int(ls.get("locked_n_b", -1))
             layer.block_mean_pos = list(ls["block_mean_pos"])
 
+        # Attach optional Phase B4 persistent living-memory payload directly on the restored cache
+        cache.living_memory_state = payload.get("living_memory")
         return cache
+
+    @staticmethod
+    def load_with_memory(
+        path: str | Path,
+        *,
+        device: torch.device | str = "cpu",
+        verify: bool = True,
+    ) -> tuple[FoldKVCache, dict[str, Any] | None]:
+        """Reload both ``FoldKVCache`` and its SHA-256-verified Phase B4 ``living_memory`` payload."""
+        cache = LivingCache.load(path, device=device, verify=verify)
+        return cache, getattr(cache, "living_memory_state", None)

@@ -1001,7 +1001,7 @@ def test_v14_clr_cap_preserves_protected_roots_and_converges():
         cands = [2, 4, 6, 8, 10, 12]
         intervals = {b: (4 + b * 16, 4 + (b + 1) * 16) for b in cands}
         edges = [(-1, 2, 1.0), (2, 4, 0.9), (4, 6, 0.9), (2, 8, 0.9), (8, 10, 0.9), (10, 12, 0.9)]
-        kept, _pruned, k_map, protected = eng._clr_distill_clean_desk(
+        kept, _pruned, k_map, protected, _c_map = eng._clr_distill_clean_desk(
             cache, doc_ids, doc_ids[:4], [13], q_ids, cands, intervals, edges
         )
         assert 2 in protected
@@ -1098,4 +1098,53 @@ def test_v14_clr_desk_distill_and_wave_chain_disjoint_zero_mutation():
             if res.clr_k_final:
                 assert all(0.0 <= kv <= 4.0 + 1e-6 for kv in res.clr_k_final.values())
                 assert "clr_distill_ms" in res.timings_ms
+
+
+def test_v141_nearest_first_snap_does_not_overshoot_to_distant_trough():
+    """Verify nearest-first phase-shift snapping stops at the FIRST clause boundary (~41) instead of jumping to a deeper distant break (~49)."""
+    model = _tiny_qwen3(seed=919, num_layers=3)
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=16,
+        k_unfold=2,
+        prefill_k_unfold=0,
+        cold_bits=None,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=0,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    rng = np.random.default_rng(4321)
+    d_h = 32
+    # Three mutually orthogonal clause directions: A [20..41), B [41..49), C [49..68)
+    # Mix B partially with A so the first boundary at 41 is a real but shallower trough, while 49 (B->C) is deeper!
+    u1, u2, u3 = np.linalg.qr(rng.normal(size=(d_h, 3)))[0].T.astype(np.float32)
+    dir_a = u1
+    dir_b = (0.35 * u1 + float(np.sqrt(1.0 - 0.35 * 0.35)) * u2).astype(np.float32)
+    dir_c = (-0.5 * u2 + float(np.sqrt(0.75)) * u3).astype(np.float32)
+
+    cache = FoldKVCache.from_model(model, config=cfg)
+    for li in range(3):
+        ly = cache.get_layer(li)
+        k_seq = torch.zeros((1, 2, 68, d_h), dtype=torch.float32)
+        for t in range(68):
+            if 20 <= t < 41:
+                v = dir_a
+            elif 41 <= t < 49:
+                v = dir_b
+            else:
+                v = dir_c
+            k_seq[0, :, t, :] = torch.from_numpy(v) + 0.015 * torch.randn((2, d_h))
+        ly.append_tokens(k_seq, torch.zeros_like(k_seq), k_pre=k_seq)
+
+    # Raw block 1 is [20, 36). With max_snap=16 it can see BOTH boundary 41 (+5) and deeper boundary 49 (+13).
+    # Nearest-first snapping MUST stop at ~41 and NOT jump over clause B to 49!
+    s_sn, e_sn = snap_block_to_coherence_boundaries(
+        cache, 1, 68, probe_layers=(0, 1, 2), max_snap=16, win=3, snap_z_thresh=1.2, snap_min_drop=0.04
+    )
+    assert abs(e_sn - 41) <= 2, f"Expected nearest-first snap to stop at ~41 (not overshoot to 49), got ({s_sn}, {e_sn})"
+
 

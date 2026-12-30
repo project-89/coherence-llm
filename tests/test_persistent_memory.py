@@ -1,0 +1,315 @@
+"""Unit and invariance tests for Phase B4 Persistent Working Memory & Living CLR Plasticity (`persistent_memory.py`)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+
+import pytest
+import torch
+from transformers import Qwen3Config, Qwen3ForCausalLM
+
+from coherence_llm.living import (
+    FoldReasoningConfig,
+    FoldReasoningEngine,
+    LivingFoldSession,
+    PersistentMemoryConfig,
+    VISIBILITY_COLD_AUDIT,
+    VISIBILITY_HOT,
+    steer_reasoning_config,
+)
+from coherence_llm.memory import FoldKVConfig, LivingCache
+
+
+class _WordTokenizer:
+    """Deterministic lightweight word/char tokenizer for fast synthetic CPU tests."""
+
+    eos_token_id = 2
+
+    def __init__(self) -> None:
+        self._vocab: dict[str, int] = {"<pad>": 0, "<bos>": 1, "<eos>": 2, "\n": 3}
+        self._inv: dict[int, str] = {v: k for k, v in self._vocab.items()}
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+        if text == "\n":
+            return [3]
+        out: list[int] = []
+        for tok in text.replace("\n", " \n ").split():
+            if tok not in self._vocab:
+                idx = 4 + (len(self._vocab) % 240)
+                self._vocab[tok] = idx
+                self._inv[idx] = tok
+            out.append(self._vocab[tok])
+        return out or [4]
+
+    def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+        return " ".join(self._inv.get(int(i), f"t{i}") for i in ids if not (skip_special_tokens and i in (0, 1, 2)))
+
+
+def _tiny_qwen3(seed: int = 404, num_layers: int = 4) -> Qwen3ForCausalLM:
+    torch.manual_seed(seed)
+    cfg = Qwen3Config(
+        vocab_size=256,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=num_layers,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+    )
+    return Qwen3ForCausalLM(cfg).eval()
+
+
+def _make_fold_cfg() -> FoldKVConfig:
+    return FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=16,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+
+
+def _snapshot_cache(cache):
+    snap = []
+    for ly in cache.layers:
+        snap.append(
+            (
+                ly.total_tokens,
+                ly.num_archived_blocks,
+                None if ly.k_window_pre is None else ly.k_window_pre.detach().clone(),
+                None if ly.v_window is None else ly.v_window.detach().clone(),
+            )
+        )
+    return snap
+
+
+def test_b4_sleep_consolidation_write_gate_and_zero_cache_mutation():
+    """Verify Coherence-Capital write gate rejects low-coherence noise and admits verified facts with 0 cache mutation."""
+    model = _tiny_qwen3(seed=411)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=3, max_selected_blocks=6, use_clr_desk_distill=True, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.20),
+    )
+    doc_ids = [10 + (i % 70) for i in range(160)]
+    sess.ingest_tokens(doc_ids, chunk_size=64)
+    snap_before = _snapshot_cache(sess.cache)
+
+    ans = sess.answer_session([12, 13, 14, 15], max_new_tokens=6)
+    assert not ans.held
+    assert _snapshot_cache(sess.cache)[0][0] == snap_before[0][0]
+    for ly, (tt, nb, kw, vw) in zip(sess.cache.layers, snap_before):
+        assert ly.total_tokens == tt
+        assert ly.num_archived_blocks == nb
+        if kw is not None:
+            assert torch.equal(ly.k_window_pre, kw)
+        if vw is not None:
+            assert torch.equal(ly.v_window, vw)
+
+    # Reject write when tau_write exceeds observed Coherence Capital (anti-pollution gate)
+    rec_rej = sess.consolidate_sleep(ans, "Low certainty note", tau_write=1.01)
+    assert not rec_rej.admitted
+    assert rec_rej.entry_id is None
+    assert len(sess.hot_entries()) == 0
+
+    # Admit write when Coherence Capital clears threshold
+    rec_ok = sess.consolidate_sleep(ans, "Verified fact: Observatory sits in Trondheim", tau_write=0.0)
+    assert rec_ok.admitted
+    assert rec_ok.entry_id == 0
+    assert rec_ok.k_after_clr > sess.config.k_cold_thresh
+    assert len(sess.hot_entries()) == 1
+    assert 0 in sess._ir_keys_by_entry and len(sess._ir_keys_by_entry[0]) > 0
+
+
+def test_b4_living_cache_save_load_zero_drift_and_tamper_fail_closed():
+    """Verify LivingCache persists BOTH FoldKVCache AND Phase B4 living memory with 0.0 drift and fail-closed SHA-256."""
+    model = _tiny_qwen3(seed=422)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, use_clr_desk_distill=True, seam_halo=2, probe_seam=0),
+    )
+    sess1 = LivingFoldSession(model, tok, eng, fold_config=_make_fold_cfg())
+    sess1.ingest_tokens([10 + (i % 60) for i in range(144)], chunk_size=48)
+    r1 = sess1.answer_session("Where is Bellweather Observatory?", max_new_tokens=5)
+    c1 = sess1.consolidate_sleep(r1, "Bellweather Observatory is in Trondheim", tau_write=0.0)
+    assert c1.admitted
+    sess1.block_k[2] = 0.05  # cooled cold block
+    sess1.advance_session()
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "b4_session.lcache"
+        saved_p, digest = sess1.save_session(p, metadata={"tag": "b4_test"})
+        assert saved_p.exists() and len(digest) == 64
+
+        # Reload into brand-new session object
+        sess2 = LivingFoldSession.load_session(saved_p, model, tok, eng, device="cpu", verify=True)
+        assert sess2.session_num == 2
+        assert sess2.doc_ids == sess1.doc_ids
+        assert len(sess2.entries) == 1
+        assert sess2.entries[0].text == "Bellweather Observatory is in Trondheim"
+        assert sess2.entries[0].K == sess1.entries[0].K
+        assert sess2.cooled_cold_blocks() == {2}
+        assert set(sess2._ir_keys_by_entry[0].keys()) == set(sess1._ir_keys_by_entry[0].keys())
+        for li, t1 in sess1._ir_keys_by_entry[0].items():
+            assert torch.equal(t1, sess2._ir_keys_by_entry[0][li])
+
+        # Exact 0.0 drift on subsequent FoldKVCache forward logits AND Session-2 append!
+        from coherence_llm.memory import attach_fold_memory
+
+        ext_ids = [80, 81, 82, 83]
+        sess1.ingest_tokens(ext_ids, chunk_size=4)
+        sess2.ingest_tokens(ext_ids, chunk_size=4)
+        q_t = torch.tensor([[84, 85]], dtype=torch.long)
+        with attach_fold_memory(model, sess1.cache):
+            with sess1.cache.read_only_probe():
+                l1 = model(input_ids=q_t, past_key_values=sess1.cache, use_cache=True).logits
+        with attach_fold_memory(model, sess2.cache):
+            with sess2.cache.read_only_probe():
+                l2 = model(input_ids=q_t, past_key_values=sess2.cache, use_cache=True).logits
+        assert float((l1 - l2).abs().max().item()) == 0.0
+
+        # Tampering 1 byte of the .lcache file MUST fail closed!
+        raw = bytearray(saved_p.read_bytes())
+        raw[-1] ^= 0xFF
+        saved_p.write_bytes(bytes(raw))
+        with pytest.raises(ValueError, match="SHA-256"):
+            LivingFoldSession.load_session(saved_p, model, tok, eng, device="cpu", verify=True)
+
+        # Backward compatibility: plain LivingCache.save without living_memory loads cleanly with None
+        p_legacy = Path(td) / "legacy_v1.lcache"
+        LivingCache.save(sess1.cache, p_legacy)
+        c_leg, mem_leg = LivingCache.load_with_memory(p_legacy, device="cpu", verify=True)
+        assert c_leg.get_seq_length() == sess1.cache.get_seq_length()
+        assert mem_leg is None
+
+
+def test_b4_live_revision_transitive_clr_cooling_and_immutable_audit_unfold():
+    """Verify live revision cools superseded entry + transitive dependent + cold blocks via CLR (dK/dt != 0) with 100% cold audit preservation."""
+    model = _tiny_qwen3(seed=433)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=3, max_selected_blocks=6, use_clr_desk_distill=True, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0,
+            revision_conflict_q2_thresh=0.0,  # guarantee deterministic conflict lock on random tiny weights
+            apply_clr_cooling=True,
+        ),
+    )
+    # Ingest synthetic document
+    sess.ingest_text(" ".join([f"prose{i}" for i in range(40)]) + " Bellweather Observatory is in Trondheim " + " ".join([f"tail{i}" for i in range(90)]), chunk_size=48)
+    snap_before = _snapshot_cache(sess.cache)
+
+    # Session 1: consolidate base fact (entry 0) and a dependent fact referencing entry 0 (entry 1)
+    r1 = sess.answer_session("Where is Bellweather Observatory?", max_new_tokens=4)
+    c0 = sess.consolidate_sleep(r1, "Bellweather Observatory is in Trondheim", tau_write=0.0)
+    assert c0.admitted and c0.entry_id == 0
+    # Ensure entry 0 references cold block 2 for deterministic provenance test
+    sess._by_id[0].source_blocks = tuple(sorted(set(sess._by_id[0].source_blocks) | {2}))
+
+    r2 = sess.answer_session("Where does Project Meridian ship?", max_new_tokens=4)
+    c1 = sess.consolidate_sleep(r2, "Project Meridian ships to Bellweather in Trondheim", tau_write=0.0)
+    assert c1.admitted and c1.entry_id == 1
+    sess._by_id[1].source_entries = (0,)  # explicit transitive dependency on entry 0
+
+    # Force cold block 2 as the entity conflict in revision test by probing
+    sess.advance_session()
+    rev_rcpt = sess.ingest_revision("Revision Session 2: Bellweather Observatory relocated to Bergen")
+    assert rev_rcpt.clr_cooling_applied is True
+    assert rev_rcpt.revision_entry_id == 2
+    assert sess._by_id[2].tier == VISIBILITY_HOT
+    assert sess._by_id[2].K > sess.config.k_cold_thresh
+
+    # Both superseded root (0) AND transitive dependent (1) must cool via CLR (K_after < k_cold_thresh < K_before)!
+    assert 0 in rev_rcpt.transitive_cooled_entries
+    assert 1 in rev_rcpt.transitive_cooled_entries
+    assert rev_rcpt.entry_k_after[0] < sess.config.k_cold_thresh < rev_rcpt.entry_k_before[0]
+    assert rev_rcpt.entry_k_after[1] < sess.config.k_cold_thresh < rev_rcpt.entry_k_before[1]
+    assert sess._by_id[0].tier == VISIBILITY_COLD_AUDIT
+    assert sess._by_id[1].tier == VISIBILITY_COLD_AUDIT
+    assert sess._by_id[0].superseded_by == 2
+    assert sess._by_id[1].superseded_by == 2
+
+    # Immutable FoldKVCache was NEVER mutated by revision cooling!
+    for ly, (tt, nb, kw, vw) in zip(sess.cache.layers, snap_before):
+        assert ly.total_tokens == tt
+        assert ly.num_archived_blocks == nb
+        if kw is not None:
+            assert torch.equal(ly.k_window_pre, kw)
+        if vw is not None:
+            assert torch.equal(ly.v_window, vw)
+
+    # Audit unfold recovers full verbatim provenance of cooled dependent entry 1 -> entry 0 -> cold blocks!
+    audit = sess.unfold_audit(1)
+    assert audit.tier == VISIBILITY_COLD_AUDIT
+    assert audit.superseded_by == 2
+    assert 1 in audit.ancestry_chain and 0 in audit.ancestry_chain
+    assert len(audit.cold_block_texts) >= 1
+
+
+def test_b4_continuous_lattice_steering_and_epistemic_hold():
+    """Verify continuous oscillator steering modulates reasoning depth/deliberation and enforces strict epistemic HOLD."""
+    base = FoldReasoningConfig(max_hops=4, delib_margin_thresh=0.35, delib_pr_thresh=3.5)
+
+    # Uncertain multi-basin lattice -> tighter PR threshold, wider deliberation trigger, deeper hops
+    cfg_u, hold_u = steer_reasoning_config(base, core_coherence=0.25, core_pr=4.5, core_held=False)
+    assert not hold_u
+    assert cfg_u.max_hops >= 5
+    assert cfg_u.delib_margin_thresh >= 0.50
+    assert cfg_u.delib_pr_thresh <= 2.5
+
+    # Crisp attractor lock -> tight fast-path margin
+    cfg_c, hold_c = steer_reasoning_config(base, core_coherence=0.90, core_pr=1.2, core_held=False)
+    assert not hold_c
+    assert cfg_c.delib_margin_thresh <= 0.30
+
+    # Strict epistemic HOLD -> zero generation & rejected consolidation write!
+    model = _tiny_qwen3(seed=444)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(model, tok, fold_q2_layers=(1, 2, 3), q2_layers=(1, 2), q3_layers=(2, 3))
+    sess = LivingFoldSession(model, tok, eng, fold_config=_make_fold_cfg())
+    sess.ingest_tokens([10 + (i % 40) for i in range(80)], chunk_size=32)
+
+    res_hold = sess.answer_session("Ambiguous query?", core_coherence=0.1, core_pr=5.0, core_held=True)
+    assert res_hold.held is True
+    assert res_hold.reasoning.text == ""
+    assert res_hold.reasoning.desk_tokens == 0
+    rec_hold = sess.consolidate_sleep(res_hold, "Should never write", tau_write=0.0)
+    assert rec_hold.admitted is False
+    assert rec_hold.reason == "epistemic_hold"

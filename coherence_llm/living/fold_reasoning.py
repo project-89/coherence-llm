@@ -317,32 +317,51 @@ def _snap_blocks_batch(
         def _pick_significant_trough(lo: int, hi: int, cut_val: float, allow_deep_pk: bool, from_left: bool) -> int | None:
             if lo > hi:
                 return None
-            best_c: int | None = None
-            best_c_val = float("inf")
-            for c in causal_cuts:
-                if lo <= c <= hi:
+            # Pure-geometry NEAREST-FIRST phase-shift boundary: walk outward from the block cut and
+            # stop at the FIRST significant local coherence minimum rather than jumping across an
+            # intact clause boundary to an unrelated paragraph break 14-16 tokens away.
+            outward_indices = range(hi, lo - 1, -1) if from_left else range(lo, hi + 1)
+            for c in outward_indices:
+                if c in causal_cuts:
                     cv = float(mean_prof[c])
                     ok_std = (cv <= trough_ceil) and ((cut_val - cv) >= min_drop)
                     ok_pk = allow_deep_pk and (cv <= deep_pk_ceil)
-                    if (ok_std or ok_pk) and cv < best_c_val:
-                        best_c = c
-                        best_c_val = cv
-            if best_c is not None:
-                return best_c
-            window = mean_prof[lo : hi + 1]
-            best_rel = int(np.argmin(window))
-            best_val = float(window[best_rel])
-            if best_val <= trough_ceil and (cut_val - best_val) >= min_drop:
-                return lo + best_rel
+                    if ok_std or ok_pk:
+                        return int(c)
+            # Walk outward to the first crossing below trough_ceil with >= min_drop, then descend to its local minimum
+            step = -1 if from_left else 1
+            cur = hi if from_left else lo
+            limit = lo if from_left else hi
+            while (cur >= limit) if from_left else (cur <= limit):
+                cv = float(mean_prof[cur])
+                if cv <= trough_ceil and (cut_val - cv) >= min_drop:
+                    best_t = cur
+                    best_v = cv
+                    nxt = cur + step
+                    while ((nxt >= limit) if from_left else (nxt <= limit)) and float(mean_prof[nxt]) < best_v:
+                        best_t = nxt
+                        best_v = float(mean_prof[nxt])
+                        nxt += step
+                    return int(best_t)
+                cur += step
             if allow_deep_pk and (hi - lo) >= 3:
                 # Skip immediate 2-token shoulder of an internal seam dip when completing a peak-adjacent clause
                 lo2, hi2 = (lo, hi - 2) if from_left else (lo + 2, hi)
                 if lo2 <= hi2:
-                    w2 = mean_prof[lo2 : hi2 + 1]
-                    b2 = int(np.argmin(w2))
-                    v2 = float(w2[b2])
-                    if v2 <= deep_pk_ceil:
-                        return lo2 + b2
+                    cur2 = hi2 if from_left else lo2
+                    lim2 = lo2 if from_left else hi2
+                    while (cur2 >= lim2) if from_left else (cur2 <= lim2):
+                        cv2 = float(mean_prof[cur2])
+                        if cv2 <= deep_pk_ceil:
+                            best_t = cur2
+                            best_v = cv2
+                            nxt = cur2 + step
+                            while ((nxt >= lim2) if from_left else (nxt <= lim2)) and float(mean_prof[nxt]) < best_v:
+                                best_t = nxt
+                                best_v = float(mean_prof[nxt])
+                                nxt += step
+                            return int(best_t)
+                        cur2 += step
             return None
 
         s_out, e_out = s_raw, e_raw
@@ -895,6 +914,9 @@ class FoldReasoningConfig:
     max_snap: int = 16
     snap_z_thresh: float = 1.45
     snap_min_drop: float = 0.04
+    blind_snap_max: int = 12
+    blind_snap_z_thresh: float = 1.65
+    blind_snap_min_drop: float = 0.06
     probe_seam: int = 6
     seam_halo: int = 10
     always_keep_window_tail: int = 0
@@ -937,6 +959,9 @@ class FoldReasoningResult:
     deliberation_candidates: list[int] = field(default_factory=list)
     clr_pruned_blocks: list[int] = field(default_factory=list)
     clr_k_final: dict[int, float] = field(default_factory=dict)
+    selected_hot_entries: list[int] = field(default_factory=list)
+    hot_memory_alignments: dict[int, float] = field(default_factory=dict)
+    write_coherence_capital: float = 0.0
     desk_tokens: int = 0
     doc_tokens: int = 0
     compaction_ratio: float = 1.0
@@ -1041,26 +1066,41 @@ class FoldReasoningEngine:
     ) -> None:
         if snap_cache is None or (not self.config.use_coherence_snap) or self.config.max_snap <= 0:
             return
-        missing: list[tuple[int, int | None]] = []
+        missing_peak: list[tuple[int, int | None]] = []
+        missing_blind: list[tuple[int, int | None]] = []
         seen_m: set[tuple[int, int | None]] = set()
         for bi, pk in block_specs:
             key = (int(bi), None if pk is None else int(pk))
             if key not in snap_cache and key not in seen_m:
                 seen_m.add(key)
-                missing.append(key)
-        if not missing:
-            return
-        snapped = _snap_blocks_batch(
-            cache,
-            missing,
-            doc_len,
-            probe_layers=probe_layers,
-            max_snap=self.config.max_snap,
-            snap_z_thresh=self.config.snap_z_thresh,
-            snap_min_drop=self.config.snap_min_drop,
-        )
-        for key, span in zip(missing, snapped):
-            snap_cache[key] = span
+                if pk is None:
+                    missing_blind.append(key)
+                else:
+                    missing_peak.append(key)
+        if missing_peak:
+            snapped_p = _snap_blocks_batch(
+                cache,
+                missing_peak,
+                doc_len,
+                probe_layers=probe_layers,
+                max_snap=self.config.max_snap,
+                snap_z_thresh=self.config.snap_z_thresh,
+                snap_min_drop=self.config.snap_min_drop,
+            )
+            for key, span in zip(missing_peak, snapped_p):
+                snap_cache[key] = span
+        if missing_blind:
+            snapped_b = _snap_blocks_batch(
+                cache,
+                missing_blind,
+                doc_len,
+                probe_layers=probe_layers,
+                max_snap=min(int(self.config.max_snap), int(self.config.blind_snap_max)),
+                snap_z_thresh=max(float(self.config.snap_z_thresh), float(self.config.blind_snap_z_thresh)),
+                snap_min_drop=max(float(self.config.snap_min_drop), float(self.config.blind_snap_min_drop)),
+            )
+            for key, span in zip(missing_blind, snapped_b):
+                snap_cache[key] = span
 
     def _block_token_span(
         self,
@@ -1082,14 +1122,29 @@ class FoldReasoningEngine:
             if snap_cache is not None and key in snap_cache:
                 s_sn, e_sn = snap_cache[key]
             else:
+                eff_max = (
+                    min(int(self.config.max_snap), int(self.config.blind_snap_max))
+                    if peak_doc_pos is None
+                    else int(self.config.max_snap)
+                )
+                eff_z = (
+                    max(float(self.config.snap_z_thresh), float(self.config.blind_snap_z_thresh))
+                    if peak_doc_pos is None
+                    else float(self.config.snap_z_thresh)
+                )
+                eff_drop = (
+                    max(float(self.config.snap_min_drop), float(self.config.blind_snap_min_drop))
+                    if peak_doc_pos is None
+                    else float(self.config.snap_min_drop)
+                )
                 s_sn, e_sn = snap_block_to_coherence_boundaries(
                     cache,
                     block_idx,
                     doc_len,
                     probe_layers=probe_layers,
-                    max_snap=self.config.max_snap,
-                    snap_z_thresh=self.config.snap_z_thresh,
-                    snap_min_drop=self.config.snap_min_drop,
+                    max_snap=eff_max,
+                    snap_z_thresh=eff_z,
+                    snap_min_drop=eff_drop,
                     peak_doc_pos=peak_doc_pos,
                 )
                 if snap_cache is not None:
@@ -1356,6 +1411,7 @@ class FoldReasoningEngine:
         *,
         probe_layers: Sequence[int],
         snap_cache: dict[tuple[int, int | None], tuple[int, int]] | None = None,
+        extra_hot_entries: Sequence[tuple[int, Sequence[int], float]] | None = None,
     ) -> tuple[list[int], np.ndarray, float, float, float, dict[int, int]]:
         """Stage-2 ``O(1)`` exact-token ``Q2`` induction lock on ``<= M`` candidate blocks (zero cache mutation).
 
@@ -1363,22 +1419,26 @@ class FoldReasoningEngine:
         mini-desk regardless of document length ``4K -> 262K``. Also extracts the exact document token
         index ``peak_doc_pos_by_blk[bi]`` receiving peak ``Q2`` induction attention inside each candidate
         block (zero extra matmuls) so Wave 2+ probes focus tightly on the matched bridge clause rather
-        than surrounding filler prose.
+        than surrounding filler prose. Optional ``extra_hot_entries`` ``(virtual_id, token_ids, k_weight)``
+        participate symmetrically alongside cold blocks (with negative virtual IDs ``<= -1000``).
         Returns ``(ordered_cands, norm_energies_in_cand_order, pr, margin, raw_peak_mean, peak_doc_pos_by_blk)``.
         """
         cands = sorted(set(int(b) for b in cand_blocks))
-        if len(cands) <= 1 or not self.q2_layers:
-            return cands, np.ones(len(cands), dtype=np.float64), 1.0, 1.0, 1.0, {}
+        hot_list = list(extra_hot_entries) if extra_hot_entries else []
+        if (len(cands) + len(hot_list)) <= 1 or not self.q2_layers:
+            all_ids = cands + [int(v) for v, _, _ in hot_list]
+            return all_ids, np.ones(len(all_ids), dtype=np.float64), 1.0, 1.0, 1.0, {}
 
         L_doc = len(doc_list)
         S_cfg = len(sink_ids)
         halo = max(0, int(self.config.seam_halo))
-        self._prefetch_snapped_spans(
-            cache, [(bi, None) for bi in cands], L_doc, probe_layers=probe_layers, snap_cache=snap_cache
-        )
+        if cands:
+            self._prefetch_snapped_spans(
+                cache, [(bi, None) for bi in cands], L_doc, probe_layers=probe_layers, snap_cache=snap_cache
+            )
         sub_ids: list[int] = list(sink_ids)
         sub_spans: list[tuple[int, int]] = []
-        doc_offsets: list[int] = []
+        doc_offsets: list[int | None] = []
         valid_cands: list[int] = []
         for bi in cands:
             s_b, e_b = self._block_token_span(
@@ -1395,6 +1455,18 @@ class FoldReasoningEngine:
             sub_spans.append((ns, len(sub_ids)))
             doc_offsets.append(lo)
             valid_cands.append(bi)
+
+        for v_id, h_toks, _k_w in hot_list:
+            t_list = [int(t) for t in h_toks]
+            if not t_list:
+                continue
+            if valid_cands and sep_ids:
+                sub_ids.extend(sep_ids)
+            ns = len(sub_ids)
+            sub_ids.extend(t_list)
+            sub_spans.append((ns, len(sub_ids)))
+            doc_offsets.append(None)
+            valid_cands.append(int(v_id))
 
         nb = len(valid_cands)
         if nb <= 1:
@@ -1446,9 +1518,10 @@ class FoldReasoningEngine:
         peak_doc_pos_by_blk: dict[int, int] = {}
         for bi_loc, bi_glob in enumerate(valid_cands):
             s_l, e_l = sub_spans[bi_loc]
-            if e_l > s_l:
+            off_l = doc_offsets[bi_loc]
+            if off_l is not None and e_l > s_l:
                 rel_p = int(np.argmax(tok_acc[s_l:e_l]))
-                peak_doc_pos_by_blk[bi_glob] = doc_offsets[bi_loc] + rel_p
+                peak_doc_pos_by_blk[bi_glob] = off_l + rel_p
 
         raw_peak_mean = float(np.mean(raw_peaks)) if raw_peaks else 0.0
         # Compute PR on squared coherence amplitude so tiny background tails never mask a sharp Q2 lock!
@@ -1467,41 +1540,59 @@ class FoldReasoningEngine:
         cand_blocks: list[int],
         block_intervals: dict[int, tuple[int, int]],
         wave_edges: list[tuple[int, int, float]],
-    ) -> tuple[list[int], list[int], dict[int, float], set[int]]:
+        *,
+        virtual_tokens: dict[int, list[int]] | None = None,
+    ) -> tuple[list[int], list[int], dict[int, float], set[int], dict[int, float]]:
         """Living Coupled-Oscillator ``CLR`` Clean-Desk Distillation (``dK/dt != 0``, ``CLR.lean``).
 
         Runs ONE silent ``Q2 + Q3`` forward pass over the collected candidate pool (up to
         ``max_selected_blocks + 2`` blocks, ``~350`` tokens) to measure structural entry alignment (``Q2``)
         and semantic answer alignment (``Q3``). Couples the discovered wavefront DAG as a bidirectional
-        source-to-sink resonant cavity and evolves each block's coupling ``K_b(t)`` to fixed-point
-        convergence via literal ``Foundation/Rung0_Substrate/CLR.lean`` dynamics (``clr_step``, critical
+        source-to-sink resonant cavity and evolves each block's coupling ``K_b(t)`` toward convergence
+        via literal ``Foundation/Rung0_Substrate/CLR.lean`` dynamics (``clr_step``, critical
         bifurcation ``c* = 4/r = 0.578``).
 
         Blocks on the coherent question-to-answer resonant chain lock onto the positive ``CLR`` attractor
         (``K_b* > 0``); dead-end prose noise and off-chain distractors melt to ``K_b* -> 0`` and are
-        pruned before Clean-Desk generation. Returns ``(kept_blocks, pruned_blocks, k_final_map, protected_blocks)``.
+        pruned before Clean-Desk generation.
+        Returns ``(kept_blocks, pruned_blocks, k_final_map, protected_blocks, c_align_map)``.
         """
+        v_map = virtual_tokens or {}
         m = len(cand_blocks)
         if m <= 2 or (not self.q2_layers and not self.q3_layers):
-            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks)
+            ones_c = {int(b): 1.0 for b in cand_blocks}
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks), ones_c
 
         sub_ids: list[int] = list(sink_ids)
         sub_spans: list[tuple[int, int]] = []
         valid_blks: list[int] = []
         for bi in cand_blocks:
-            iv = block_intervals.get(int(bi))
-            if iv is None or iv[1] <= iv[0]:
-                continue
-            if valid_blks and sep_ids:
-                sub_ids.extend(sep_ids)
-            ns = len(sub_ids)
-            sub_ids.extend(doc_list[iv[0] : iv[1]])
-            sub_spans.append((ns, len(sub_ids)))
-            valid_blks.append(int(bi))
+            bi_i = int(bi)
+            if bi_i in v_map:
+                toks_b = v_map[bi_i]
+                if not toks_b:
+                    continue
+                if valid_blks and sep_ids:
+                    sub_ids.extend(sep_ids)
+                ns = len(sub_ids)
+                sub_ids.extend(toks_b)
+                sub_spans.append((ns, len(sub_ids)))
+                valid_blks.append(bi_i)
+            else:
+                iv = block_intervals.get(bi_i)
+                if iv is None or iv[1] <= iv[0]:
+                    continue
+                if valid_blks and sep_ids:
+                    sub_ids.extend(sep_ids)
+                ns = len(sub_ids)
+                sub_ids.extend(doc_list[iv[0] : iv[1]])
+                sub_spans.append((ns, len(sub_ids)))
+                valid_blks.append(bi_i)
 
         nb = len(valid_blks)
         if nb <= 2:
-            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks)
+            ones_c = {int(b): 1.0 for b in cand_blocks}
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks), ones_c
 
         pre_cut = len(sub_ids)
         sub_ids.extend(q_list)
@@ -1552,7 +1643,8 @@ class FoldReasoningEngine:
         if n_q3_obs > 0:
             q3_raw = q3_raw / float(n_q3_obs)
         if float(q3_raw.max()) <= 1e-9 and float(q2_raw.max()) <= 1e-9:
-            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks)
+            ones_c = {int(b): 1.0 for b in cand_blocks}
+            return list(cand_blocks), [], {int(b): CLR_K_MAX for b in cand_blocks}, set(int(b) for b in cand_blocks), ones_c
 
         q3_rel = np.maximum(0.0, q3_raw - float(q3_raw.min()))
         q3_norm = _norm_pos(q3_rel)
@@ -1598,12 +1690,14 @@ class FoldReasoningEngine:
                 break
 
         bwd = q3_norm.copy()
-        # When Q3 is diffused across multiple hops (low C_Q3), protect strong multi-hop bridge chains
-        if c_q3 < 0.35:
+        # When Q3 is diffused across multiple hops (low C_Q3), protect strong Q2-locked multi-hop
+        # bridge chains above the exact CLR bifurcation threshold c* = 4/r = 0.578 while dead-end
+        # distractors remain below c* and melt to K -> 0.
+        if c_q3 < 0.45:
             for u in range(nb):
                 for v, we in children[u]:
                     if we >= 0.45:
-                        bwd[v] = max(bwd[v], 0.65 * we)
+                        bwd[v] = max(bwd[v], 0.85 * we)
         for _ in range(nb):
             changed = False
             for v in range(nb):
@@ -1657,7 +1751,8 @@ class FoldReasoningEngine:
         kept_set = set(kept)
         pruned = [b for b in valid_blks if b not in kept_set]
         k_map = {valid_blks[i]: round(float(K[i]), 4) for i in range(nb)}
-        return kept, pruned, k_map, protected_blocks
+        c_map = {valid_blks[i]: round(float(c0[i]), 4) for i in range(nb)}
+        return kept, pruned, k_map, protected_blocks, c_map
 
     @torch.no_grad()
     def _greedy_generate_clean_desk(
@@ -1704,7 +1799,7 @@ class FoldReasoningEngine:
         blen = max(1, hi - lo)
         for c_lo, c_hi in covered_intervals:
             ov = min(hi, c_hi) - max(lo, c_lo)
-            if ov * 4 >= blen:  # >= 25% of block already covered on desk
+            if ov * 100 >= 65 * blen:  # >= 65% of block genuinely already covered on desk
                 return True
         return False
 
@@ -1718,8 +1813,20 @@ class FoldReasoningEngine:
         max_new_tokens: int = 32,
         enable_wavefront: bool = True,
         enable_deliberation: bool | None = None,
+        excluded_blocks: set[int] | None = None,
+        hot_memory_spans: Sequence[tuple[Any, ...]] | None = None,
     ) -> FoldReasoningResult:
-        """Answer ``question_ids`` over an already-prefilled ``FoldKVCache`` with ZERO cache mutation."""
+        """Answer ``question_ids`` over an already-prefilled ``FoldKVCache`` with ZERO cache mutation.
+
+        Optional Phase B4 persistent-memory arguments (strictly read-only on ``cache``):
+          - ``excluded_blocks``: cold archive block indices cooled below threshold by living ``CLR``
+            plasticity (excluded from active routing while remaining intact in the immutable cold archive).
+          - ``hot_memory_spans``: ``(entry_id, token_ids, living_K)`` or
+            ``(entry_id, token_ids, living_K, source_blocks, is_revision)`` consolidated/revision
+            ``HOT`` memory entries that participate symmetrically in Stage-2 ``Q2`` induction,
+            ``Q3`` Mirror Deliberation, multi-hop Wave 2+ bridge relay (with refractory wake over
+            their already-consolidated ``source_blocks``), and ``CLR`` Clean-Desk distillation.
+        """
         t0 = time.perf_counter()
         doc_list = [int(x) for x in doc_ids]
         q_list = [int(x) for x in question_ids]
@@ -1730,6 +1837,32 @@ class FoldReasoningEngine:
         probe_layers = self._active_probe_layers(cache)
         use_delib = self.config.enable_deliberation if enable_deliberation is None else bool(enable_deliberation)
         use_s2 = bool(self.config.use_stage2_q2_lock) and len(self.q2_layers) > 0
+        base_excluded: set[int] = {int(b) for b in excluded_blocks} if excluded_blocks else set()
+
+        # Map optional Phase B4 hot memory entries to collision-free negative virtual block IDs (<= -1000)
+        hot_virtual_entries: list[tuple[int, list[int], float]] = []
+        vid_to_entry_id: dict[int, int] = {}
+        vid_to_tokens: dict[int, list[int]] = {}
+        vid_to_k: dict[int, float] = {}
+        vid_to_src_blocks: dict[int, set[int]] = {}
+        vid_is_revision: dict[int, bool] = {}
+        if hot_memory_spans:
+            for h_idx, item in enumerate(hot_memory_spans):
+                eid = int(item[0])
+                h_toks = item[1]
+                h_k = float(item[2])
+                h_src = tuple(int(b) for b in item[3]) if len(item) >= 4 and item[3] else ()
+                h_rev = bool(item[4]) if len(item) >= 5 else False
+                t_clean = [int(t) for t in h_toks]
+                if not t_clean:
+                    continue
+                vid = -(1000 + h_idx)
+                hot_virtual_entries.append((vid, t_clean, h_k))
+                vid_to_entry_id[vid] = eid
+                vid_to_tokens[vid] = t_clean
+                vid_to_k[vid] = h_k
+                vid_to_src_blocks[vid] = set(h_src)
+                vid_is_revision[vid] = h_rev
 
         # Validate batch_size == 1 cleanly
         for li in probe_layers:
@@ -1766,6 +1899,8 @@ class FoldReasoningEngine:
             if bi not in visited:
                 selected.append(bi)
                 visited.add(bi)
+                if bi in vid_to_tokens:
+                    return
                 s_b, e_b = self._block_token_span(
                     cache,
                     bi,
@@ -1780,8 +1915,10 @@ class FoldReasoningEngine:
 
         # --- WAVE 1: Stage-1 O(N_b) FoldKV Radar Probe -> Stage-2 O(1) Q2 Lock / B2 Mirror Delib ---
         t_w0 = time.perf_counter()
-        u1, b1, n_tot = self.probe_archive(cache, sink_ids, q_list, probe_layers=probe_layers)
-        if n_tot == 0:
+        u1, b1, n_tot = self.probe_archive(
+            cache, sink_ids, q_list, probe_layers=probe_layers, excluded=base_excluded or None
+        )
+        if n_tot == 0 and not hot_virtual_entries:
             with cache.bypass():
                 desk_ids = doc_list + q_list
                 text, gen, eos_hit = self._greedy_generate_clean_desk(desk_ids, max_new_tokens=max_new_tokens)
@@ -1798,10 +1935,10 @@ class FoldReasoningEngine:
                 timings_ms={"total_ms": round((time.perf_counter() - t0) * 1000.0, 2)},
             )
 
-        # Build Stage-1 top-M candidate pool (combining unicity + multi-basin peaks)
+        # Build Stage-1 top-M candidate pool (combining unicity + multi-basin peaks, skipping cooled blocks)
         top_m = min(int(self.config.stage1_top_m), n_tot)
-        ord_u1 = np.argsort(-u1, kind="mergesort").tolist()
-        ord_b1 = np.argsort(-b1, kind="mergesort").tolist()
+        ord_u1 = [int(i) for i in np.argsort(-u1, kind="mergesort").tolist() if int(i) not in base_excluded]
+        ord_b1 = [int(i) for i in np.argsort(-b1, kind="mergesort").tolist() if int(i) not in base_excluded]
         s1_cands_ordered: list[int] = []
         half_m = max(1, (top_m + 1) // 2)
         for bi in ord_u1[:half_m] + ord_b1[:top_m]:
@@ -1810,7 +1947,7 @@ class FoldReasoningEngine:
             if len(s1_cands_ordered) >= top_m:
                 break
 
-        if use_s2 and len(s1_cands_ordered) >= 2:
+        if use_s2 and (len(s1_cands_ordered) + len(hot_virtual_entries)) >= 2:
             cands_w1, e2_w1, pr1, m_coh1, raw_peak1, pk_w1 = self._stage2_q2_minidesk(
                 cache,
                 doc_list,
@@ -1820,17 +1957,27 @@ class FoldReasoningEngine:
                 q_list,
                 probe_layers=probe_layers,
                 snap_cache=snap_cache,
+                extra_hot_entries=hot_virtual_entries or None,
             )
             peak_pos_by_blk.update(pk_w1)
+            # Modulate hot memory Q2 response gently by living coupling ratio (K / CLR_K_MAX >= 0.5 floor when HOT)
+            if hot_virtual_entries and len(e2_w1) == len(cands_w1):
+                e2_w1 = e2_w1.copy()
+                for idx_c, cid in enumerate(cands_w1):
+                    if cid in vid_to_k:
+                        k_ratio = max(0.5, min(1.15, float(vid_to_k[cid]) / 2.4))
+                        e2_w1[idx_c] *= k_ratio
             peak1 = float(e2_w1.max()) if len(e2_w1) else 0.0
             e2_w1_map = {int(cands_w1[i]): float(e2_w1[i]) for i in range(len(cands_w1))}
             ord_w1 = [cands_w1[i] for i in np.argsort(-e2_w1, kind="mergesort").tolist()]
         else:
-            cands_w1 = s1_cands_ordered
+            cands_w1 = s1_cands_ordered + [vid for vid, _, _ in hot_virtual_entries]
             pr1, m_coh1, peak1 = compute_energy_uncertainty(u1, top_m=32, pad=self.config.sharpness_pad)
             raw_peak1 = peak1
-            e2_w1_map = {int(b): float(u1[int(b)]) for b in cands_w1 if 0 <= int(b) < len(u1)}
-            ord_w1 = [int(x) for x in ord_u1[:top_m]]
+            e2_w1_map = {int(b): float(u1[int(b)]) for b in s1_cands_ordered if 0 <= int(b) < len(u1)}
+            for vid, _, kv in hot_virtual_entries:
+                e2_w1_map[vid] = max(peak1, 0.5) * min(1.0, kv / 2.4)
+            ord_w1 = [vid for vid, _, _ in hot_virtual_entries] + [int(x) for x in ord_u1[:top_m]]
 
         # Sharp single-basin lock: requires BOTH crisp margin AND low Participation Ratio (PR)!
         # Multi-basin competing records (high PR, e.g. adversarial negation) always escalate to Q3 Mirror Delib.
@@ -1842,26 +1989,39 @@ class FoldReasoningEngine:
 
         frontier: list[int] = []
         t_delib_start = time.perf_counter()
-        if use_delib and (not sharp_single_lock) and n_tot > 2 and len(self.q3_layers) > 0:
-            # Phase B2: Escalate top multi-basin competing blocks into Mirror-Symmetric Silent Q3 Deliberation!
-            c_k = min(int(self.config.delib_max_candidates), n_tot)
-            # Prioritize basin-broad candidates (catches 10+/12 identical-entity negation distractors)
-            # while guaranteeing the top Stage-2 Q2 picks are always included.
+        if use_delib and (not sharp_single_lock) and (n_tot + len(hot_virtual_entries)) > 2 and len(self.q3_layers) > 0:
+            # Phase B2: Escalate top multi-basin competing blocks (and any active HOT memory entries) into Q3 Mirror Delib!
+            c_k = min(int(self.config.delib_max_candidates), n_tot + len(hot_virtual_entries))
             delib_seed: list[int] = []
-            for bi in ord_w1[:4] + ord_b1[:c_k] + ord_u1[:c_k]:
-                if int(bi) not in delib_seed:
-                    delib_seed.append(int(bi))
+            for bi in ord_w1[:4] + [vid for vid, _, _ in hot_virtual_entries] + ord_b1[:c_k] + ord_u1[:c_k]:
+                bi_i = int(bi)
+                if bi_i not in delib_seed and bi_i not in base_excluded:
+                    delib_seed.append(bi_i)
                 if len(delib_seed) >= c_k:
                     break
-            raw_cands = sorted(delib_seed)
+            raw_doc_cands = sorted(b for b in delib_seed if b >= 0)
+            raw_hot_cands = [b for b in delib_seed if b in vid_to_tokens]
+            raw_cands = raw_doc_cands + raw_hot_cands
             halo_d = max(0, int(self.config.seam_halo))
-            self._prefetch_snapped_spans(
-                cache, [(bi, None) for bi in raw_cands], L_doc, probe_layers=probe_layers, snap_cache=snap_cache
-            )
+            if raw_doc_cands:
+                self._prefetch_snapped_spans(
+                    cache, [(bi, None) for bi in raw_doc_cands], L_doc, probe_layers=probe_layers, snap_cache=snap_cache
+                )
             sub_ids: list[int] = list(sink_ids)
             sub_spans: list[tuple[int, int]] = []
             valid_cands: list[int] = []
             for bi in raw_cands:
+                if bi in vid_to_tokens:
+                    toks_h = vid_to_tokens[bi]
+                    if not toks_h:
+                        continue
+                    if valid_cands and sep_ids:
+                        sub_ids.extend(sep_ids)
+                    ns = len(sub_ids)
+                    sub_ids.extend(toks_h)
+                    sub_spans.append((ns, len(sub_ids)))
+                    valid_cands.append(bi)
+                    continue
                 s_b, e_b = self._block_token_span(
                     cache, bi, L_doc, probe_layers=probe_layers, for_probe=False, snap_cache=snap_cache
                 )
@@ -1976,34 +2136,52 @@ class FoldReasoningEngine:
                 for src in frontier:
                     if len(selected) >= search_cap:
                         break
-                    if src in peak_pos_by_blk and (self.config.focus_probe_left > 0 or self.config.focus_probe_right > 0):
-                        # Pure-geometry Q2 attention-focused bridge clause window (eliminates surrounding filler prose!)
-                        pk_p = int(peak_pos_by_blk[src])
-                        s_p = max(S_cfg, pk_p - int(self.config.focus_probe_left))
-                        e_p = min(L_doc, pk_p + int(self.config.focus_probe_right))
+                    if src in vid_to_tokens:
+                        probe_toks = list(vid_to_tokens[src])
+                        if not probe_toks:
+                            continue
+                        # Excitable refractory wake: exclude this HOT shortcut's already-consolidated
+                        # source_blocks (and their +-1 neighbors) so Wave 2+ leaps forward into new hops!
+                        src_wake = set(vid_to_src_blocks.get(src, ()))
+                        if self.config.use_wave_refractory and n_tot >= 24:
+                            for sb in list(src_wake):
+                                if sb - 1 >= 0:
+                                    src_wake.add(sb - 1)
+                                if sb + 1 < n_tot:
+                                    src_wake.add(sb + 1)
+                        local_ex = base_excluded | src_wake | {v for v in visited if v >= 0} | {v for v in delib_rejected if v >= 0}
                     else:
-                        s_p, e_p = self._block_token_span(
-                            cache,
-                            src,
-                            L_doc,
-                            probe_layers=probe_layers,
-                            for_probe=True,
-                            peak_doc_pos=peak_pos_by_blk.get(src),
-                            snap_cache=snap_cache,
-                        )
-                    if e_p <= s_p:
-                        continue
-                    raw_s = S_cfg + src * B_blk
-                    raw_e = min(L_doc, raw_s + B_blk)
-                    local_ex = set(visited) | delib_rejected
-                    if s_p < raw_s and src - 1 >= 0:
-                        local_ex.add(src - 1)
-                    if e_p > raw_e and src + 1 < n_tot:
-                        local_ex.add(src + 1)
+                        if src in peak_pos_by_blk and (self.config.focus_probe_left > 0 or self.config.focus_probe_right > 0):
+                            # Pure-geometry Q2 attention-focused bridge clause window (eliminates surrounding filler prose!)
+                            pk_p = int(peak_pos_by_blk[src])
+                            s_p = max(S_cfg, pk_p - int(self.config.focus_probe_left))
+                            e_p = min(L_doc, pk_p + int(self.config.focus_probe_right))
+                        else:
+                            s_p, e_p = self._block_token_span(
+                                cache,
+                                src,
+                                L_doc,
+                                probe_layers=probe_layers,
+                                for_probe=True,
+                                peak_doc_pos=peak_pos_by_blk.get(src),
+                                snap_cache=snap_cache,
+                            )
+                        if e_p <= s_p:
+                            continue
+                        raw_s = S_cfg + src * B_blk
+                        raw_e = min(L_doc, raw_s + B_blk)
+                        local_ex = base_excluded | {v for v in visited if v >= 0} | {v for v in delib_rejected if v >= 0}
+                        if s_p < raw_s and src - 1 >= 0:
+                            local_ex.add(src - 1)
+                        if e_p > raw_e and src + 1 < n_tot:
+                            local_ex.add(src + 1)
+                        probe_toks = doc_list[s_p:e_p]
                     # Excitable-medium refractory zone around all previously visited wavefront sites
                     # (eliminates seam ping-pong bounce between the two halves of already-visited clauses!)
                     if self.config.use_wave_refractory and n_tot >= 24:
                         for v_blk in visited:
+                            if v_blk < 0:
+                                continue
                             if v_blk - 1 >= 0:
                                 local_ex.add(v_blk - 1)
                             if v_blk + 1 < n_tot:
@@ -2016,7 +2194,6 @@ class FoldReasoningEngine:
                     if len(local_ex) >= n_tot:
                         continue
 
-                    probe_toks = doc_list[s_p:e_p]
                     uh, bh, _ = self.probe_archive(
                         cache, sink_ids, probe_toks, probe_layers=probe_layers, excluded=local_ex
                     )
@@ -2031,7 +2208,12 @@ class FoldReasoningEngine:
 
                     top_m_h = min(int(self.config.stage1_top_m), len(ord_uh))
                     cands_h_in = ord_uh[:top_m_h]
-                    if use_s2 and len(cands_h_in) >= 2:
+                    unvisited_hot = [
+                        (vid, toks_h, kv)
+                        for vid, toks_h, kv in hot_virtual_entries
+                        if vid not in visited and vid not in delib_rejected
+                    ]
+                    if use_s2 and (len(cands_h_in) + len(unvisited_hot)) >= 2:
                         cands_h, e2_h, pr_h, m_h, raw_peak_h, pk_h_map = self._stage2_q2_minidesk(
                             cache,
                             doc_list,
@@ -2041,8 +2223,14 @@ class FoldReasoningEngine:
                             probe_toks,
                             probe_layers=probe_layers,
                             snap_cache=snap_cache,
+                            extra_hot_entries=unvisited_hot or None,
                         )
                         peak_pos_by_blk.update(pk_h_map)
+                        if unvisited_hot and len(e2_h) == len(cands_h):
+                            e2_h = e2_h.copy()
+                            for idx_ch, cid_h in enumerate(cands_h):
+                                if cid_h in vid_to_k:
+                                    e2_h[idx_ch] *= max(0.5, min(1.15, float(vid_to_k[cid_h]) / 2.4))
                         peak_h = float(e2_h.max()) if len(e2_h) else 0.0
                         ord_h = [cands_h[i] for i in np.argsort(-e2_h, kind="mergesort").tolist()]
                         # Cap Wave-1 reference peak at 1.0 so an unusually bright Wave-1 proper noun never
@@ -2117,16 +2305,24 @@ class FoldReasoningEngine:
 
         # --- LIVING CLR CLEAN-DESK DISTILLATION & ASSEMBLY (Chronological or Wave-Chain, Seam-Halo Protected) ---
         halo = max(0, int(self.config.seam_halo))
-        sel_sorted = sorted(set(selected))
-        self._prefetch_snapped_spans(
-            cache,
-            [(bi, peak_pos_by_blk.get(bi)) for bi in sel_sorted],
-            L_doc,
-            probe_layers=probe_layers,
-            snap_cache=snap_cache,
-        )
+        sel_doc_sorted = sorted(b for b in set(selected) if b >= 0)
+        sel_hot_sorted = [b for b in selected if b in vid_to_tokens]
+        # Only add unvisited HOT *revision* entries to CLR distillation (never pull unrelated unvisited
+        # consolidated shortcuts onto another entity's Clean Desk, preventing false dependency linkage!).
+        for vid, _, _ in hot_virtual_entries:
+            if vid_is_revision.get(vid, False) and vid not in sel_hot_sorted and vid not in delib_rejected:
+                sel_hot_sorted.append(vid)
+        sel_all = sel_doc_sorted + sel_hot_sorted
+        if sel_doc_sorted:
+            self._prefetch_snapped_spans(
+                cache,
+                [(bi, peak_pos_by_blk.get(bi)) for bi in sel_doc_sorted],
+                L_doc,
+                probe_layers=probe_layers,
+                snap_cache=snap_cache,
+            )
         block_intervals: dict[int, tuple[int, int]] = {}
-        for bi in sel_sorted:
+        for bi in sel_doc_sorted:
             s_b, e_b = self._block_token_span(
                 cache,
                 bi,
@@ -2144,17 +2340,19 @@ class FoldReasoningEngine:
         t_clr0 = time.perf_counter()
         clr_pruned: list[int] = []
         clr_k_map: dict[int, float] = {}
-        final_blocks = list(sel_sorted)
-        if self.config.use_clr_desk_distill and len(sel_sorted) >= 3:
-            final_blocks, clr_pruned, clr_k_map, protected_blocks = self._clr_distill_clean_desk(
+        clr_c_map: dict[int, float] = {}
+        final_blocks = list(sel_all)
+        if self.config.use_clr_desk_distill and len(sel_all) >= 3:
+            final_blocks, clr_pruned, clr_k_map, protected_blocks, clr_c_map = self._clr_distill_clean_desk(
                 cache,
                 doc_list,
                 sink_ids,
                 sep_ids,
                 q_list,
-                sel_sorted,
+                sel_all,
                 block_intervals,
                 wave_edges,
+                virtual_tokens=vid_to_tokens or None,
             )
             # Enforce max_selected_blocks budget while strictly preserving protected Wave-1 roots & Q3 ancestor path!
             max_sel = int(self.config.max_selected_blocks)
@@ -2168,10 +2366,20 @@ class FoldReasoningEngine:
                 final_blocks = sorted(kept_cap)
         t_clr1 = time.perf_counter()
 
-        # First merge any overlapping/touching intervals cleanly (zero duplicate tokens in either ordering!),
+        final_doc_blocks = sorted(b for b in final_blocks if b >= 0)
+        final_hot_vids = [b for b in final_blocks if b in vid_to_tokens]
+        # Compute live per-HOT-entry alignment in [0, 1] for persistent CLR plasticity updates
+        hot_align_out: dict[int, float] = {}
+        e2_norm_denom = max(float(max(e2_w1_map.values(), default=0.0)), 1e-9)
+        for vid, eid in vid_to_entry_id.items():
+            c_clr = float(clr_c_map.get(vid, 0.0))
+            c_q2 = float(e2_w1_map.get(vid, 0.0)) / e2_norm_denom
+            hot_align_out[eid] = round(max(0.0, min(1.0, max(c_clr, c_q2))), 4)
+
+        # First merge any overlapping/touching doc intervals cleanly (zero duplicate tokens in either ordering!),
         # tracking the earliest discovery wave of each contiguous merged span.
         tagged_intervals: list[tuple[int, int, int]] = []
-        for bi in sorted(final_blocks):
+        for bi in final_doc_blocks:
             iv = block_intervals.get(bi)
             if iv is not None:
                 tagged_intervals.append((iv[0], iv[1], int(wave_depth_of.get(bi, 99))))
@@ -2193,10 +2401,15 @@ class FoldReasoningEngine:
 
         selected_spans = merged_intervals
         desk_doc_ids: list[int] = list(sink_ids)
+        # Assemble doc spans and any kept HOT consolidated/revision memory entries cleanly onto the desk
         for idx_iv, (lo, hi) in enumerate(merged_intervals):
             if idx_iv > 0 and sep_ids:
                 desk_doc_ids.extend(sep_ids)
             desk_doc_ids.extend(doc_list[lo:hi])
+        for vid in final_hot_vids:
+            if (merged_intervals or vid != final_hot_vids[0]) and sep_ids:
+                desk_doc_ids.extend(sep_ids)
+            desk_doc_ids.extend(vid_to_tokens[vid])
         desk_ids = desk_doc_ids + q_list
 
         t_gen0 = time.perf_counter()
@@ -2204,12 +2417,19 @@ class FoldReasoningEngine:
             text, gen, eos_hit = self._greedy_generate_clean_desk(desk_ids, max_new_tokens=max_new_tokens)
         t_end = time.perf_counter()
 
+        # Scale-invariant Write Coherence Capital C_write in [0, 1] for Phase B4 sleep-consolidation gating
+        m_eff = max(float(m_coh1), float(delib_margin) if delib_triggered else 0.0)
+        pr_cap = max(3.0, 0.5 * float(max(2, len(cands_w1))))
+        rho_eff = max(0.15, 1.0 - float(pr1) / pr_cap)
+        raw_sig = min(1.0, max(0.0, float(raw_peak1) / 0.35))
+        c_write = round(min(1.0, max(0.0, raw_sig * (0.45 + 0.55 * m_eff) * rho_eff)), 4)
+
         desk_doc_len = len(desk_doc_ids)
         return FoldReasoningResult(
             text=text,
             generated_ids=gen,
             eos_hit=eos_hit,
-            selected_blocks=sorted(set(final_blocks)),
+            selected_blocks=final_doc_blocks,
             selected_spans=selected_spans,
             hops_executed=hops_executed,
             wave_telemetry=telemetry,
@@ -2217,9 +2437,12 @@ class FoldReasoningEngine:
             deliberation_passes=delib_passes,
             deliberation_margin=round(delib_margin, 4),
             deliberation_escalated_bracket=delib_bracket,
-            deliberation_candidates=delib_cands,
-            clr_pruned_blocks=sorted(set(clr_pruned)),
-            clr_k_final=clr_k_map,
+            deliberation_candidates=[b for b in delib_cands if b >= 0],
+            clr_pruned_blocks=sorted(b for b in set(clr_pruned) if b >= 0),
+            clr_k_final={b: v for b, v in clr_k_map.items() if b >= 0},
+            selected_hot_entries=[vid_to_entry_id[v] for v in final_hot_vids if v in vid_to_entry_id],
+            hot_memory_alignments=hot_align_out,
+            write_coherence_capital=c_write,
             desk_tokens=len(desk_ids),
             doc_tokens=L_doc,
             compaction_ratio=round(float(L_doc) / max(1.0, float(desk_doc_len)), 2),

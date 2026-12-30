@@ -48,6 +48,17 @@ from coherence_llm.living.fold_reasoning import (
     fold_probe_layer_energies,
     snap_block_to_coherence_boundaries,
 )
+from coherence_llm.living.persistent_memory import (
+    PERSISTENT_MEMORY_SCHEMA,
+    AuditUnfoldReceipt,
+    ConsolidatedMemoryEntry,
+    ConsolidationReceipt,
+    LivingFoldSession,
+    PersistentMemoryConfig,
+    RevisionPatchReceipt,
+    SessionAnswerResult,
+    steer_reasoning_config,
+)
 from coherence_llm.living.readwrite_archive import (
     ArchivePageKey,
     LivingFoldPage,
@@ -169,6 +180,15 @@ __all__ = [
     "StatelessShellBackend",
     "UnpluggedSymbolicShell",
     "VALID_STEERING_MODES",
+    "PERSISTENT_MEMORY_SCHEMA",
+    "AuditUnfoldReceipt",
+    "ConsolidatedMemoryEntry",
+    "ConsolidationReceipt",
+    "LivingFoldSession",
+    "PersistentMemoryConfig",
+    "RevisionPatchReceipt",
+    "SessionAnswerResult",
+    "steer_reasoning_config",
     "VISIBILITY_COLD_AUDIT",
     "VISIBILITY_HOT",
     "VISIBILITY_RETIRED",
