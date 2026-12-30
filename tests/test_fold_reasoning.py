@@ -869,6 +869,8 @@ def test_bench_v12_strict_single_candidate_matcher():
     assert _exact_match(" Trondheim\nYou are an AI assistant", "Trondheim") is True
     assert _exact_match("The city is Kanazawa.", "Kanazawa") is True
     assert _exact_match("Trondheim or Trieste", "Trondheim") is False
+    assert _exact_match("Bergen or Valletta", "Bergen") is False
+    assert _exact_match("The city is Bergen.", "Bergen") is True
     assert _exact_match("not Trondheim", "Trondheim") is False
     assert _exact_match("Trieste\nActually Trondheim", "Trondheim") is False
 

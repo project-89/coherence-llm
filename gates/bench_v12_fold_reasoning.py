@@ -479,7 +479,7 @@ def build_v12_reasoning_tasks(
     return suite
 
 
-_ALL_QA_CITIES: frozenset[str] = frozenset(c[3].lower() for c in _QA_CHAINS)
+_ALL_QA_CITIES: frozenset[str] = frozenset(c[3].lower() for c in (_QA_CHAINS + _QA_CHAINS_CONF))
 
 
 def _exact_match(pred: str, target: str) -> bool:
