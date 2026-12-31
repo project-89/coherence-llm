@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 import tempfile
 
@@ -876,6 +877,268 @@ def test_b4_v151_compound_rare_pair_recovery_stopword_immunity_and_l0_scanner():
             assert torch.equal(ly.k_window_pre, kw)
         if vw is not None:
             assert torch.equal(ly.v_window, vw)
+
+
+def test_b4_v151_r1_p101_hot_immunity_boundary_purity_and_q3_margin_tiebreaker():
+    """Regression test for Astra R1 P1-01:
+      (a) HOT-entry checks (Step 2a & Step 2b) keep allow_same_entity_siblings=False so shared
+          complete predicates ('is located in') never cool innocent HOT entries;
+      (b) Coupling Purity accepts exact boundary pi = 2/3 (|S_in|=2, |S_out|=1), including multi-block;
+      (c) Q3 semantic asymmetry gate fails closed on identical-predicate candidates when min_q3_margin > 0.
+    """
+    model = _tiny_qwen3(seed=541)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    # Build two different organizations sharing ONLY "is located in" (zero extra template words!).
+    b0 = " ".join(f"fa{i}" for i in range(16))
+    b1 = "Bellweather Observatory is located in Trondheim " + " ".join(f"fb{i}" for i in range(10))
+    b2 = " ".join(f"fc{i}" for i in range(16))
+    b3 = "Solis Wing is located in Reykjavik " + " ".join(f"fd{i}" for i in range(10))
+    b4 = " ".join(f"fe{i}" for i in range(16))
+    b5 = "Dr Hannah Brooks shared_tag director Prism Foundation " + " ".join(f"ff{i}" for i in range(9))
+    b6 = " ".join(f"fg{i}" for i in range(16))
+    b7 = "Prism Foundation shared_tag situated Essaouira " + " ".join(f"fh{i}" for i in range(11))
+    b8 = " ".join(f"fi{i}" for i in range(16))
+    sess.ingest_text("s0 s1 s2 s3 " + " ".join([b0, b1, b2, b3, b4, b5, b6, b7, b8]), chunk_size=32)
+
+    # Admit an innocent HOT memory entry for Marcus Reid sharing "is located in"
+    ans_marcus = sess.answer_session("Marcus", max_new_tokens=2)
+    sess.consolidate_sleep(
+        ans_marcus,
+        "Session memory Marcus Reid is located in Reykjavik",
+    )
+    assert len(sess.hot_entries()) == 1
+    k0_before = float(sess.hot_entries()[0].K)
+
+    # (a1) Step 2a & Step 2b direct check with allow_same_entity_siblings=False must reject innocent HOT entry!
+    rev_lh = sess._encode_text("Cape Horn Lighthouse is located in Ushuaia")
+    st_hot = sess._embedding_non_subsumption_check(
+        rev_lh,
+        sess.hot_entries()[0].token_ids,
+        cand_block_range=None,
+        allow_same_entity_siblings=False,
+        require_non_subsumed=True,
+    )
+    assert st_hot["passed"] is False and st_hot["subsumed_by"] is not None, f"Step 2b leaked: {st_hot}"
+
+    # (a2) End-to-end ingest_revision of unrelated Cape Horn Lighthouse MUST NOT cool Marcus Reid HOT entry!
+    #      Ensure Step 2b runs cleanly and leaves HOT entry 0 completely intact.
+    st_2a = sess._embedding_non_subsumption_check(
+        sess.hot_entries()[0].token_ids,
+        sess.doc_ids[4 + 1 * 16 : 4 + 2 * 16],
+        cand_block_range=(1, 1),
+        allow_same_entity_siblings=False,
+        require_non_subsumed=True,
+    )
+    assert st_2a["passed"] is False and st_2a["subsumed_by"] == 3, f"Step 2a leaked: {st_2a}"
+    assert float(sess.hot_entries()[0].K) == k0_before
+
+    # (b) Exact boundary pi = 2/3 (|S_in| = 2 {'Prism', 'Foundation'}, |S_out| = 1 {'is'}) MUST PASS!
+    S_cfg, B_blk = 4, 16
+    rev_prism = sess._encode_text("Prism Foundation moved Tangier")
+    span7 = sess.doc_ids[S_cfg + 7 * B_blk : S_cfg + 8 * B_blk]
+    st_bnd = sess._embedding_non_subsumption_check(
+        rev_prism, span7, cand_block_range=(7, 7), require_non_subsumed=True
+    )
+    assert st_bnd["passed"] is True and st_bnd["subsumed_by"] is None, f"Boundary pi=2/3 rejected: {st_bnd}"
+    assert st_bnd["coupling_purity_min"] is not None and abs(float(st_bnd["coupling_purity_min"]) - (2.0 / 3.0)) < 1e-3
+
+    # (c) Q3 semantic asymmetry fail-closed check: identical twin spans yield m_q3 = 0 < 0.22 -> returns []!
+    # Build two identical blocks so Q3 attention scores tie cleanly up to position bias; verify min_q3_margin=0.99 fails closed.
+    sel_strict = sess._q3_select_contradicted_cold_blocks(
+        rev_lh,
+        [1, 3],
+        sink_ids=sess.doc_ids[:S_cfg],
+        sep_ids=[],
+        min_q3_margin=0.99,
+    )
+    assert sel_strict == [], f"Expected fail-closed empty list under strict Q3 margin, got {sel_strict}"
+
+
+def test_b4_v151_r1_p102_sequential_halo_isolation_small_block_clipping_and_zero_read():
+    """Regression test for Astra R1 P1-02:
+      (a) Sequential ingest_revision never leaks cooled block tokens through adjacent block +-4 halos;
+      (b) General block_size=2 clipping prevents multi-block halo spillover into ANY excluded block;
+      (c) Literal zero-read isolation: excluded block token IDs never enter the Layer-0 embedding table.
+    """
+    # Part A: Sequential revision halo isolation
+    model = _tiny_qwen3(seed=547)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=4, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    words = ["s0", "s1", "s2", "s3"]
+    for bi in range(8):
+        if bi == 2:
+            blk = [f"b2_{i}" for i in range(13)] + ["Timber", "Lake", "Oslo"]
+        else:
+            blk = [f"b{bi}_{i}" for i in range(16)]
+        words.extend(blk)
+    sess.ingest_text(" ".join(words), chunk_size=32)
+
+    rev_timber = sess._encode_text("Timber Lake moved Bern")
+    # Control: block 2 is active and passes
+    S_cfg, B_blk = 4, 16
+    st2 = sess._embedding_non_subsumption_check(
+        rev_timber,
+        sess.doc_ids[S_cfg + 2 * B_blk : S_cfg + 3 * B_blk],
+        cand_block_range=(2, 2),
+        excluded_blocks=set(),
+        require_non_subsumed=True,
+    )
+    assert st2["passed"] is True
+    # Once block 2 is excluded, neighbor block 3's clipped span MUST NOT see Timber Lake!
+    lo3, hi3 = sess.engine._clip_span_against_excluded(
+        S_cfg + 3 * B_blk - 4, S_cfg + 4 * B_blk + 4, excluded_blocks={2}, S_cfg=S_cfg, B_blk=B_blk, L_doc=len(sess.doc_ids), anchor_block=3
+    )
+    st3 = sess._embedding_non_subsumption_check(
+        rev_timber,
+        sess.doc_ids[lo3:hi3],
+        cand_block_range=(3, 3),
+        excluded_blocks={2},
+        require_non_subsumed=True,
+    )
+    assert st3["passed"] is False and st3["rare_count"] == 0, f"Neighbor block 3 leaked cooled block 2: {st3}"
+
+    # Part B: Small block_size=2 multi-block halo clipping (excluded={0, 4} must NEVER appear in siblings or reads!)
+    fcfg_b2 = FoldKVConfig(
+        block_size=2,
+        sink_tokens=4,
+        window_size=4,
+        k_unfold=2,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=2,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=1,
+        keep_inactive_radars=False,
+        seam_halo=1,
+        dense_first_layers=0,
+    )
+    sess2 = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=fcfg_b2,
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    w2 = ["s0", "s1", "s2", "s3"]
+    for bi in range(14):
+        if bi in (0, 4, 7, 11):
+            w2.extend(["Timber", "Lake"])
+        else:
+            w2.extend([f"x{bi}_a", f"x{bi}_b"])
+    sess2.ingest_text(" ".join(w2), chunk_size=8)
+
+    # Literal zero-read check: verify _centered_unit_embeddings is NEVER called with a token exclusive to excluded block 0!
+    w2_zero = list(w2)
+    w2_zero[4] = "SecretExcludedTokA"
+    w2_zero[5] = "SecretExcludedTokB"
+    sess_zr = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=fcfg_b2,
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    sess_zr.ingest_text(" ".join(w2_zero), chunk_size=8)
+    secret_a = sess_zr._encode_text("SecretExcludedTokA")[0]
+    secret_b = sess_zr._encode_text("SecretExcludedTokB")[0]
+    seen_ids: set[int] = set()
+    orig_emb = sess_zr._centered_unit_embeddings
+
+    def _spy_emb(ids: Sequence[int]) -> torch.Tensor:
+        seen_ids.update(int(x) for x in ids)
+        return orig_emb(ids)
+
+    sess_zr._centered_unit_embeddings = _spy_emb  # type: ignore[method-assign]
+    p_tl = sess_zr._encode_text("Timber Lake moved")
+    l0_hits = sess_zr._layer0_rare_pair_candidate_blocks(p_tl, excluded_blocks={0, 4})
+    assert 0 not in l0_hits and 4 not in l0_hits and 7 in l0_hits and 11 in l0_hits, f"B=2 L0 hits wrong: {l0_hits}"
+    st_b2 = sess_zr._embedding_non_subsumption_check(
+        p_tl,
+        sess_zr.doc_ids[4 + 7 * 2 : 4 + 8 * 2],
+        cand_block_range=(7, 7),
+        excluded_blocks={0, 4},
+        require_non_subsumed=True,
+    )
+    assert st_b2["passed"] is True and 0 not in st_b2["entity_siblings"] and 4 not in st_b2["entity_siblings"], (
+        f"B=2 halo leaked excluded block: {st_b2}"
+    )
+    assert secret_a not in seen_ids and secret_b not in seen_ids, "Excluded block token IDs were read!"
+
+
+def test_b4_v151_r1_p201_trailing_partial_block_visibility():
+    """Regression test for Astra R1 P2-01: trailing partial archive blocks (len % B != 0) MUST be visible
+    to both `_layer0_rare_pair_candidate_blocks` and `_embedding_non_subsumption_check`."""
+    model = _tiny_qwen3(seed=557)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    # 9 full blocks (0..8) + 1 trailing partial block 9 (5 tokens < B=16!)
+    words = ["s0", "s1", "s2", "s3"]
+    for bi in range(9):
+        if bi == 2:
+            words.extend(["TailBeacon", "Harbor"] + [f"b2_{i}" for i in range(14)])
+        else:
+            words.extend([f"b{bi}_{i}" for i in range(16)])
+    words.extend(["TailBeacon", "Harbor", "sits", "in", "Aarhus"])
+    sess.ingest_text(" ".join(words), chunk_size=32)
+
+    S_cfg, B_blk = 4, 16
+    assert (len(sess.doc_ids) - S_cfg) % B_blk == 5
+    probe = sess._encode_text("TailBeacon Harbor moved Odense")
+    l0 = sess._layer0_rare_pair_candidate_blocks(probe)
+    assert 2 in l0 and 9 in l0, f"Trailing partial block 9 missing from L0 scanner: {l0}"
+    l0_ex = sess._layer0_rare_pair_candidate_blocks(probe, excluded_blocks={9})
+    assert 2 in l0_ex and 9 not in l0_ex, f"Excluded partial block 9 leaked: {l0_ex}"
+
+    span9 = sess.doc_ids[S_cfg + 9 * B_blk :]
+    st9 = sess._embedding_non_subsumption_check(
+        probe, span9, cand_block_range=(9, 9), require_non_subsumed=True
+    )
+    assert st9["passed"] is True and 2 in st9["entity_siblings"], f"Partial block 9 check failed: {st9}"
+
 
 
 

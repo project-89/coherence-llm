@@ -623,14 +623,22 @@ mechanisms:
     formal_backing:
       status: PROVEN_ALGEBRAIC_AND_CLR_LAWS
       notes: >
-        Lean 4 proves BOTH v1.5 failure modes (1/B coarse centroid dilution inversion & two-mention
-        unicity collapse; symmetric pairwise rare-set mutual-subsumption deadlock & indistinguishability)
-        AND BOTH v1.5.1 pure-geometry recovery laws (dilution-free token-level max scoring + PR=2
-        two-mention basin concentration 1 - 8/N > 0; Cross-Block Coupling Purity pi = |S_in|/(|S_in|+|S_out|)
-        breaking same-entity deadlock while rejecting twin-template distractors & absent entities,
-        coupled directly to Foundation.Rung0.clrDrift living dK/dt != 0 cooling isolation).
+        Lean 4 proves BOTH idealized v1.5 failure modes: (1) finite-dim 1/B coarse centroid dilution
+        inversion and unpadded (erase b_1) two-mention unicity collapse (runtime compute_block_unicity
+        uses pad=1, suppressing adjacent blocks only, not distant co-mentions); (2) strict pairwise
+        rare-set mutual-subsumption deadlock plus exact token-bijection (sigma : U equiv U) invariance
+        of couplingPurity and PassesPurityLaw (showing S_out = empty complete-predicate ties require
+        semantic/surprisal asymmetry). Lean 4 then proves BOTH idealized v1.5.1 recovery laws:
+        (3) dilution-free token-max scoring, set-union membership retention for any hit b* (runtime
+        top-k truncation is governed separately by candidate budget), and PR=2 two-mention basin
+        concentration 1 - 8/N > 0 for N >= 9; (4) Cross-Block Coupling Purity pi = |S_in|/(|S_in|+|S_out|)
+        at boundary tau = 2/3 paired with Q3 semantic asymmetry & Shannon surprisal tie-breakers and
+        Foundation.Rung0.clrDrift equilibrium zero-drift + c = 0 Euler contraction (witnessed in
+        Theorem 5 with literal runtime CLR parameters eta = 0.65, r = 6.92, attainable c_keep = 1
+        fixed point via scha_fixed_point_exists, and c = 0 step 12/5 -> 3372/1730).
         Empirical LLM retrieval accuracy, BPE tokenization statistics, and GPU latency are established
-        separately by audited benchmark receipts, never rounded up to Lean-proven.
+        separately by audited benchmark receipts (distinguishing regression re-evaluation on matched
+        16K/65K worlds from fresh extreme-length 131K checks), never rounded up to Lean-proven.
       theorems:
         - decl: Foundation.Rung0.PersistentMemoryRevisionAndCoMentionLaws.coarse_centroid_dilution_and_two_mention_unicity_failure
           file: Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean
@@ -662,3 +670,6 @@ mechanisms:
       - tests/test_persistent_memory.py::test_b4_r3_p201_cooled_block_contrast_halo_never_rereads_excluded_tokens
       - tests/test_persistent_memory.py::test_b4_v151_coupling_purity_breaks_two_mention_deadlock_while_rejecting_twin_templates
       - tests/test_persistent_memory.py::test_b4_v151_compound_rare_pair_recovery_stopword_immunity_and_l0_scanner
+      - tests/test_persistent_memory.py::test_b4_v151_r1_p101_hot_immunity_boundary_purity_and_q3_margin_tiebreaker
+      - tests/test_persistent_memory.py::test_b4_v151_r1_p102_sequential_halo_isolation_small_block_clipping_and_zero_read
+      - tests/test_persistent_memory.py::test_b4_v151_r1_p201_trailing_partial_block_visibility

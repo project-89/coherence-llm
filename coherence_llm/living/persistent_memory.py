@@ -982,25 +982,58 @@ class LivingFoldSession:
     ) -> float:
         """Exact seam-safe neutral background similarity of adjacent pair ``(i, i+1)`` across non-excluded blocks.
 
-        Computes ``max_t min(sim_i(t), sim_{i+1}(t+1))`` per block (strictly masking excluded blocks and
-        excluded-crossing seams) so single-token near-synonyms like ``'Os'`` in ``'Oscar'`` never inflate
-        the neutral bath of an unrelated compound pair like ``(' Os', 'pre')`` at 65K-131K context.
+        Computes ``max_t min(sim_i(t), sim_{i+1}(t+1))`` strictly over valid non-excluded token positions
+        (``inv_full >= 0`` on both endpoints; zero excluded token reads) so single-token near-synonyms like
+        ``'Os'`` in ``'Oscar'`` never inflate the neutral bath of an unrelated compound pair at 65K-131K.
         """
         if not bath_cols or n_tot <= 0 or inv_full.size < 2:
             return 0.50
-        p_sim = np.minimum(sim_row0[inv_full[:-1]], sim_row1[inv_full[1:]])
-        L_m1 = p_sim.size
+        L_m1 = inv_full.size - 1
         pos_b0 = np.arange(L_m1, dtype=np.int32) // block_size
         pos_b1 = (np.arange(L_m1, dtype=np.int32) + 1) // block_size
-        valid_pos = valid_blk_mask[pos_b0] & valid_blk_mask[pos_b1]
+        valid_pos = (
+            (inv_full[:-1] >= 0)
+            & (inv_full[1:] >= 0)
+            & valid_blk_mask[pos_b0]
+            & valid_blk_mask[pos_b1]
+        )
         p_blk = np.full((1, n_tot), -1.0, dtype=np.float64)
         if np.any(valid_pos):
             vp = np.flatnonzero(valid_pos)
-            np.maximum.at(p_blk[0], pos_b0[vp], p_sim[vp])
+            p_sim = np.minimum(sim_row0[inv_full[vp]], sim_row1[inv_full[vp + 1]])
+            np.maximum.at(p_blk[0], pos_b0[vp], p_sim)
             seam_vp = vp[pos_b1[vp] != pos_b0[vp]]
             if seam_vp.size > 0:
-                np.maximum.at(p_blk[0], pos_b1[seam_vp], p_sim[seam_vp])
+                p_sim_s = np.minimum(sim_row0[inv_full[seam_vp]], sim_row1[inv_full[seam_vp + 1]])
+                np.maximum.at(p_blk[0], pos_b1[seam_vp], p_sim_s)
         return float(cls._seam_safe_bath_baseline(p_blk, bath_cols)[0])
+
+    @torch.no_grad()
+    def _probe_token_surprisal(self, probe_ids: Sequence[int]) -> np.ndarray | None:
+        """Return unconditional per-token Shannon surprisal ``-log p(t_i | t_{<i})`` via ``cache.bypass()``.
+
+        Returns ``None`` on tiny synthetic test vocabularies (``vocab_size < 1024``) where weights are
+        untrained random noise; on real pretrained LLMs, distinguishes genuine entity-bearing rare pairs
+        (``>= 4.5`` nats) from low-information shared predicates like ``'is located in'`` (``1.8`` nats).
+        """
+        p_ids = [int(x) for x in probe_ids]
+        if not p_ids:
+            return None
+        emb_mod = self.model.get_input_embeddings()
+        vocab_n = int(emb_mod.weight.shape[0])
+        if vocab_n < 1024:
+            return None
+        bos = self._encode_text("\n")[:1]
+        if not bos:
+            bos = [0]
+        dev = self.device
+        inp = torch.tensor([list(bos) + p_ids], dtype=torch.long, device=dev)
+        with self.cache.bypass():
+            logits = self.model(input_ids=inp, use_cache=False).logits[0, :-1].float()
+        logp = F.log_softmax(logits, dim=-1)
+        idx_t = torch.tensor(p_ids, dtype=torch.long, device=dev)
+        nll = -logp[torch.arange(len(p_ids), device=dev), idx_t]
+        return nll.detach().cpu().numpy().astype(np.float64, copy=False)
 
     @torch.no_grad()
     def _layer0_rare_pair_candidate_blocks(
@@ -1015,20 +1048,19 @@ class LivingFoldSession:
     ) -> list[int]:
         """Archive-wide O(1)-VRAM Layer-0 rare adjacent-pair scanner bypassing 1/B coarse centroid dilution.
 
-        Scans all non-excluded archive blocks on the centered Layer-0 embedding manifold (zero strings/regex,
-        strictly zero reads into ``excluded_blocks``), identifying blocks that contain at least one rare
-        coherent adjacent pair matching ``probe_ids`` (at least one rare anchor token with ``df_tok <= 2``
-        below the neutral bath ceiling, both pair tokens below the low content-frequency cap, and pair
-        document frequency ``df_pair <= 2``). Returns up to ``max_candidates`` block IDs ranked by peak
-        rare-pair excess so Stage-1.5 exact token scoring & Stage-2 ``Q2`` never lose short entities at
-        65K-131K context.
+        Scans all non-excluded archive blocks (including any trailing partial block, matching ``FoldKVLayer``)
+        on the centered Layer-0 embedding manifold with literal zero-read isolation on ``excluded_blocks``
+        (excluded token IDs are masked before constructing the embedding table!). Returns up to
+        ``max_candidates`` block IDs ranked by peak rare-pair excess so Stage-1.5 exact token scoring &
+        Stage-2 ``Q2`` never lose short entities at 65K-131K context.
         """
         p_ids = [int(x) for x in probe_ids]
         S_cfg = min(int(self.cache.fold_config.sink_tokens), len(self.doc_ids))
         B_blk = max(1, int(self.cache.fold_config.block_size))
         L_doc = len(self.doc_ids)
-        n_tot = max(0, (L_doc - S_cfg) // B_blk)
-        if len(p_ids) < 2 or n_tot < 2 or L_doc <= S_cfg:
+        L_body = max(0, L_doc - S_cfg)
+        n_tot = (L_body + B_blk - 1) // B_blk if L_body > 0 else 0
+        if len(p_ids) < 2 or n_tot < 2 or L_body < 2:
             return []
 
         ex_set = set(int(b) for b in excluded_blocks) if excluded_blocks else set()
@@ -1037,23 +1069,32 @@ class LivingFoldSession:
         if non_ex_blks < 2:
             return []
 
-        ep = self._centered_unit_embeddings(p_ids)
+        # Build embedding table strictly over non-excluded tokens (literal zero-read on excluded_blocks!)
         doc_body = np.asarray(self.doc_ids[S_cfg:], dtype=np.int64)
-        uniq_ids, inv_idx = np.unique(doc_body, return_inverse=True)
+        valid_blk_mask = np.zeros(n_tot, dtype=bool)
+        for bi in valid_cols:
+            valid_blk_mask[bi] = True
+        tok_blks = np.arange(L_body, dtype=np.int32) // B_blk
+        valid_tok_mask = valid_blk_mask[tok_blks]
+        if not np.any(valid_tok_mask):
+            return []
+
+        ep = self._centered_unit_embeddings(p_ids)
+        uniq_ids, inv_valid = np.unique(doc_body[valid_tok_mask], return_inverse=True)
+        inv_idx = np.full(L_body, -1, dtype=np.int64)
+        inv_idx[valid_tok_mask] = inv_valid
         sim_parts: list[np.ndarray] = []
         for u0 in range(0, len(uniq_ids), 4096):
             eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
             sim_parts.append(torch.matmul(ep, eu.T).cpu().numpy())
         sim_uniq = np.concatenate(sim_parts, axis=1)
 
-        L_full = n_tot * B_blk
-        blk_sim_all = np.zeros((len(p_ids), n_tot), dtype=np.float64)
-        valid_blk_mask = np.zeros(n_tot, dtype=bool)
+        blk_sim_all = np.full((len(p_ids), n_tot), -1.0, dtype=np.float64)
         for bi in valid_cols:
             b_lo = bi * B_blk
-            b_hi = b_lo + B_blk
-            blk_sim_all[:, bi] = sim_uniq[:, inv_idx[b_lo:b_hi]].max(axis=-1)
-            valid_blk_mask[bi] = True
+            b_hi = min(L_body, (bi + 1) * B_blk)
+            if b_hi > b_lo:
+                blk_sim_all[:, bi] = sim_uniq[:, inv_idx[b_lo:b_hi]].max(axis=-1)
 
         hit_mat = (blk_sim_all >= float(sim_thresh)) & valid_blk_mask[None, :]
         df_non_adj = np.array([self._count_non_adj_blocks(hit_mat[i]) for i in range(len(p_ids))], dtype=np.int32)
@@ -1063,14 +1104,18 @@ class LivingFoldSession:
         pair_partner_df_cap = max(2, min(48, int(0.03 * non_ex_blks)))
         rare_tok = (df_non_adj >= 1) & (df_non_adj <= max_rare_df) & (bm_bath < float(bath_ceil_thresh))
 
-        # Vectorized adjacent-pair hits across non-excluded archive tokens (including non-excluded block seams)
-        hit_tok = sim_uniq[:, inv_idx[:L_full]] >= float(sim_thresh)  # [Lp, L_full] bool
-        pair_tok = hit_tok[:-1, :-1] & hit_tok[1:, 1:]  # [Lp - 1, L_full - 1]
-        pos_b0 = np.arange(L_full - 1, dtype=np.int32) // B_blk
-        pos_b1 = (np.arange(L_full - 1, dtype=np.int32) + 1) // B_blk
-        pair_valid_pos = valid_blk_mask[pos_b0] & valid_blk_mask[pos_b1]
+        # Vectorized adjacent-pair hits strictly over non-excluded token positions (zero excluded reads!)
+        pos_b0 = tok_blks[:-1]
+        pos_b1 = tok_blks[1:]
+        pair_valid_pos = valid_tok_mask[:-1] & valid_tok_mask[1:]
         if not np.any(pair_valid_pos):
             return []
+        vp_all = np.flatnonzero(pair_valid_pos)
+        hit_u = sim_uniq >= float(sim_thresh)  # [Lp, U_valid] bool
+        inv_v0 = inv_idx[vp_all]
+        inv_v1 = inv_idx[vp_all + 1]
+        pb0_v = pos_b0[vp_all]
+        pb1_v = pos_b1[vp_all]
 
         blk_peak = np.zeros(n_tot, dtype=np.float64)
         blk_sum = np.zeros(n_tot, dtype=np.float64)
@@ -1079,12 +1124,12 @@ class LivingFoldSession:
                 continue
             if int(df_non_adj[i]) > pair_partner_df_cap or int(df_non_adj[i + 1]) > pair_partner_df_cap:
                 continue
-            hits_t = np.flatnonzero(pair_tok[i] & pair_valid_pos)
-            if hits_t.size == 0:
+            hit_p = hit_u[i, inv_v0] & hit_u[i + 1, inv_v1]
+            if not np.any(hit_p):
                 continue
             pair_blk_mask = np.zeros(n_tot, dtype=bool)
-            pair_blk_mask[pos_b0[hits_t]] = True
-            pair_blk_mask[pos_b1[hits_t]] = True
+            pair_blk_mask[pb0_v[hit_p]] = True
+            pair_blk_mask[pb1_v[hit_p]] = True
             df_pair_i = self._count_non_adj_blocks(pair_blk_mask)
             if df_pair_i > max_rare_df:
                 continue
@@ -1094,7 +1139,7 @@ class LivingFoldSession:
                 pair_bath = self._exact_pair_bath_baseline(
                     sim_uniq[i],
                     sim_uniq[i + 1],
-                    inv_idx[:L_full],
+                    inv_idx,
                     n_tot=n_tot,
                     block_size=B_blk,
                     valid_blk_mask=valid_blk_mask,
@@ -1125,7 +1170,8 @@ class LivingFoldSession:
         sim_thresh: float = 0.96,
         bath_ceil_thresh: float = 0.85,
         min_pair_excess: float = 0.25,
-        purity_thresh: float = 0.70,
+        purity_thresh: float = (2.0 / 3.0) - 1e-6,
+        allow_same_entity_siblings: bool = True,
         require_non_subsumed: bool = True,
     ) -> dict[str, Any]:
         """Layer-0 embedding-manifold pair-rarity & Cross-Block Coupling Purity Law (zero strings/regex, O(1) VRAM).
@@ -1133,22 +1179,19 @@ class LivingFoldSession:
         Implements the exact ``v1.5.1`` geometric grounding & disambiguation laws kernel-proven in
         ``Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean``:
           1. Computes exact non-excluded archive block frequencies ``df_non_adj`` (tokens) and ``df_pair``
-             (adjacent pairs) with zero halo reads into ``excluded_blocks`` (`Astra R3 P2-01`) and a
-             seam-safe neutral bath baseline ``bm_bath`` (masking up to 2 non-adjacent peak clusters).
+             (adjacent pairs) over ALL non-excluded blocks (including any partial trailing block) with
+             literal zero-read isolation on ``excluded_blocks`` (excluded tokens are masked BEFORE embedding
+             table construction, and all candidate/contrast/purity halos clip strictly via
+             ``FoldReasoningEngine._clip_span_against_excluded``).
           2. Verifies at least one coherent adjacent rare pair ``(i, i+1)`` matching consecutive positions
-             in ``cand_toks``: either both tokens are strictly rare, OR the adjacent pair itself is rare
-             (``df_pair <= max_rare_df``) with at least one rare anchor token and both tokens below the
-             low content-frequency cap (recovering compound BPE names like ``"Kestrel Archive"`` while
-             blocking stopword pairs like ``" the"`` / ``" by"``).
-          3. **Cross-Block Coupling Purity Law (Theorem 4):** for every non-adjacent, non-excluded archive
-             block ``b`` (halos strictly clipped against ``excluded_blocks``) that covers ``c``'s matched
-             rare tokens and rare pairs, computes
-                 ``pi(c, b; P) = |S_in| / (|S_in| + |S_out|)``
-             where ``S_in = (R(c) ∩ R(b)) ∩ P`` and ``S_out = (R(c) ∩ R(b)) \\ P`` over archive-rare
-             Layer-0 tokens ``R``. Rejects ``c`` iff ANY block ``b`` is a twin-template subsumer with
-             ``pi(c, b; P) < purity_thresh`` (killing unrelated-template collisions like Lighthouse
-             ``pi = 0.333`` and absent queries ``pi = 0.429``), while allowing pure same-entity
-             co-mentions (``pi = 1.000``, ``S_out = empty``) to break the ``v1.5`` mutual-subsumption deadlock!
+             in ``cand_toks`` using exact adjacent-pair background bath ``_exact_pair_bath_baseline``.
+          3. **Cross-Block Coupling Purity Law (Theorem 4):** when ``allow_same_entity_siblings=True``
+             (cold-block lookup & query-desk grounding; kept strictly ``False`` for HOT-entry checks in
+             Step 2a/2b), computes ``pi(c, b; P) = |S_in| / (|S_in| + |S_out|)`` over archive-rare Layer-0
+             tokens ``R``; rejects ``c`` iff ANY block ``b`` covers ``c``'s rare signature with
+             ``pi(c, b; P) < 2/3``. When ``c`` survives ONLY via pure same-entity sibling(s) on a pretrained
+             vocabulary, additionally verifies entity-level unconditional Shannon surprisal (``>= 3.5`` nats
+             and ``>= 0.25`` of peak probe surprisal) to break ``S_out = empty`` generic-predicate ties.
         """
         p_ids = [int(x) for x in probe_ids]
         c_ids = [int(x) for x in cand_toks]
@@ -1169,7 +1212,8 @@ class LivingFoldSession:
         S_cfg = min(int(self.cache.fold_config.sink_tokens), len(self.doc_ids))
         B_blk = max(1, int(self.cache.fold_config.block_size))
         L_doc = len(self.doc_ids)
-        n_tot = max(0, (L_doc - S_cfg) // B_blk)
+        L_body = max(0, L_doc - S_cfg)
+        n_tot = (L_body + B_blk - 1) // B_blk if L_body > 0 else 0
 
         ep = self._centered_unit_embeddings(p_ids)  # [Lp, d]
         ec = self._centered_unit_embeddings(c_ids)  # [Lc, d]
@@ -1181,62 +1225,85 @@ class LivingFoldSession:
             else np.zeros(0, dtype=np.float64)
         )
 
-        # Unique-token deduplicated embedding similarity against all archive tokens doc_ids[S_cfg:]
-        # Keeps peak VRAM O(|vocab_in_doc| * d) < 20 MB even at 131K context!
+        # Build unique-token deduplicated embedding similarity strictly over NON-EXCLUDED archive tokens!
+        # Keeps peak VRAM O(|vocab_in_doc| * d) < 20 MB even at 131K context AND guarantees literal zero reads
+        # into `excluded_blocks` (`Astra R1 P1-02`).
         sim_uniq: np.ndarray | None = None
         inv_idx: np.ndarray | None = None
         uniq_ids: np.ndarray | None = None
         doc_body: np.ndarray | None = None
-        if L_doc > S_cfg:
+        valid_blk_mask = np.zeros(n_tot, dtype=bool)
+        valid_tok_mask = np.zeros(L_body, dtype=bool)
+        non_ex_blks = 0
+        if L_body > 0 and n_tot > 0:
             doc_body = np.asarray(self.doc_ids[S_cfg:], dtype=np.int64)
-            uniq_ids, inv_idx = np.unique(doc_body, return_inverse=True)
-            sim_parts: list[np.ndarray] = []
-            for u0 in range(0, len(uniq_ids), 4096):
-                eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
-                sim_parts.append(torch.matmul(ep, eu.T).cpu().numpy())
-            sim_uniq = np.concatenate(sim_parts, axis=1) if sim_parts else None
+            for bi in range(n_tot):
+                if bi not in ex_set:
+                    valid_blk_mask[bi] = True
+                    non_ex_blks += 1
+            tok_blks = np.arange(L_body, dtype=np.int32) // B_blk
+            valid_tok_mask = valid_blk_mask[tok_blks]
+            if np.any(valid_tok_mask):
+                uniq_ids, inv_valid = np.unique(doc_body[valid_tok_mask], return_inverse=True)
+                inv_idx = np.full(L_body, -1, dtype=np.int64)
+                inv_idx[valid_tok_mask] = inv_valid
+                sim_parts: list[np.ndarray] = []
+                for u0 in range(0, len(uniq_ids), 4096):
+                    eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
+                    sim_parts.append(torch.matmul(ep, eu.T).cpu().numpy())
+                sim_uniq = np.concatenate(sim_parts, axis=1) if sim_parts else None
 
         def _is_near_cand(bi: int) -> bool:
             if cand_block_range is None:
                 return False
             return (cand_block_range[0] - 1) <= bi <= (cand_block_range[1] + 1)
 
+        def _clip_body_span(lo_b: int, hi_b: int, anchor_block: int | None = None) -> tuple[int, int]:
+            lo_a, hi_a = self.engine._clip_span_against_excluded(
+                S_cfg + max(0, int(lo_b)),
+                S_cfg + min(L_body, int(hi_b)),
+                excluded_blocks=ex_set or None,
+                S_cfg=S_cfg,
+                B_blk=B_blk,
+                L_doc=L_doc,
+                anchor_block=anchor_block,
+            )
+            return max(0, lo_a - S_cfg), max(0, hi_a - S_cfg)
+
         # 1. Exact non-excluded archive block-frequency (tokens + pairs) & seam-safe neutral bath baseline
-        # (Zero neighbor halo into excluded blocks -> closes Astra R3 P2-01!)
         bm_bath = np.full(len(p_ids), 0.50, dtype=np.float64)
         df_non_adj = np.zeros(len(p_ids), dtype=np.int32)
         df_pair = np.zeros(max(0, len(p_ids) - 1), dtype=np.int32)
-        valid_blk_mask = np.zeros(n_tot, dtype=bool)
-        non_ex_blks = 0
         if sim_uniq is not None and inv_idx is not None and n_tot > 0:
-            blk_sim_all = np.zeros((len(p_ids), n_tot), dtype=np.float64)
+            blk_sim_all = np.full((len(p_ids), n_tot), -1.0, dtype=np.float64)
             for bi in range(n_tot):
-                if bi in ex_set:
+                if not valid_blk_mask[bi]:
                     continue
                 b_lo = bi * B_blk
-                b_hi = min(L_doc - S_cfg, (bi + 1) * B_blk)
+                b_hi = min(L_body, (bi + 1) * B_blk)
                 if b_hi > b_lo:
                     blk_sim_all[:, bi] = sim_uniq[:, inv_idx[b_lo:b_hi]].max(axis=-1)
-                    valid_blk_mask[bi] = True
-                    non_ex_blks += 1
             hit_mat = (blk_sim_all >= float(sim_thresh)) & valid_blk_mask[None, :]
             for i in range(len(p_ids)):
                 df_non_adj[i] = self._count_non_adj_blocks(hit_mat[i])
-            if len(p_ids) >= 2 and non_ex_blks > 0:
-                L_full = n_tot * B_blk
-                hit_tok = sim_uniq[:, inv_idx[:L_full]] >= float(sim_thresh)
-                pair_tok = hit_tok[:-1, :-1] & hit_tok[1:, 1:]
-                pos_b0 = np.arange(L_full - 1, dtype=np.int32) // B_blk
-                pos_b1 = (np.arange(L_full - 1, dtype=np.int32) + 1) // B_blk
-                pair_valid_pos = valid_blk_mask[pos_b0] & valid_blk_mask[pos_b1]
-                for i in range(len(p_ids) - 1):
-                    hits_t = np.flatnonzero(pair_tok[i] & pair_valid_pos)
-                    if hits_t.size == 0:
-                        continue
-                    pm = np.zeros(n_tot, dtype=bool)
-                    pm[pos_b0[hits_t]] = True
-                    pm[pos_b1[hits_t]] = True
-                    df_pair[i] = self._count_non_adj_blocks(pm)
+            if len(p_ids) >= 2 and non_ex_blks > 0 and L_body >= 2:
+                tok_blks_p = np.arange(L_body, dtype=np.int32) // B_blk
+                pair_valid_pos = valid_tok_mask[:-1] & valid_tok_mask[1:]
+                if np.any(pair_valid_pos):
+                    vp = np.flatnonzero(pair_valid_pos)
+                    hit_u = sim_uniq >= float(sim_thresh)
+                    inv_v0 = inv_idx[vp]
+                    inv_v1 = inv_idx[vp + 1]
+                    pb0_v = tok_blks_p[vp]
+                    pb1_v = tok_blks_p[vp + 1]
+                    for i in range(len(p_ids) - 1):
+                        hp = hit_u[i, inv_v0] & hit_u[i + 1, inv_v1]
+                        if not np.any(hp):
+                            continue
+                        pm = np.zeros(n_tot, dtype=bool)
+                        pm[pb0_v[hp]] = True
+                        pm[pb1_v[hp]] = True
+                        df_pair[i] = self._count_non_adj_blocks(pm)
             bath_cols = [bi for bi in range(n_tot) if valid_blk_mask[bi] and not _is_near_cand(bi)]
             if bath_cols:
                 bm_bath = self._seam_safe_bath_baseline(blk_sim_all, bath_cols)
@@ -1296,7 +1363,7 @@ class LivingFoldSession:
                     pb_arch = self._exact_pair_bath_baseline(
                         sim_uniq[i],
                         sim_uniq[i + 1],
-                        inv_idx[: n_tot * B_blk],
+                        inv_idx,
                         n_tot=n_tot,
                         block_size=B_blk,
                         valid_blk_mask=valid_blk_mask,
@@ -1315,38 +1382,29 @@ class LivingFoldSession:
         has_rare_pair = bool(pair_peak >= float(min_pair_excess))
 
         # 2. Cross-Block Coupling Purity Law (Theorem 4):
-        #    Rejects `c` iff an extra_contrast_span covers `c`'s rare signature OR ANY non-adjacent,
-        #    non-excluded archive block `bi` covers `c`'s rare signature with twin-template purity
-        #    `pi(c, bi; P) = |S_in| / (|S_in| + |S_out|) < purity_thresh`!
         m_rare_c = {int(i) for i in range(len(p_ids)) if rare_mask[i]}
         subsumed_by: int | str | None = None
         min_unique_vs_any = len(m_rare_c)
         coupling_purity_min: float | None = None
         entity_siblings: list[int] = []
 
-        # Lazily computed candidate archive-rare token table R(c) for Coupling Purity pi(c, bi; P).
-        # When `cand_block_range` is known, expands R(c) to the full non-excluded owner block(s) of
-        # `cand_toks` (including an adjacent non-excluded block if a matched rare token came from a +-4
-        # seam halo!) plus a +-B/2 sentence halo clipped strictly against `ex_set`. This prevents a
-        # 4-token seam fragment (e.g. neighbor block 43 peeking ONLY at "city of" from Solis block 42)
-        # from hiding its parent sentence's twin-template context `S_out`!
+        # Lazily computed candidate archive-rare token table R(c) for Coupling Purity pi(c, bi; P),
+        # with ALL halos bounded by B_blk // 2 (so non-adjacent blocks never jump across a neighbor into c)
+        # and strictly clipped via `_clip_body_span` against EVERY excluded block (`P1-02`).
         cand_rare_ready = False
         cand_rare_sim_uniq: np.ndarray | None = None
         cand_rare_in_probe: np.ndarray | None = None
-        ctx_halo = max(4, B_blk // 2)
+        cand_ctx_bounds: tuple[int, int] | None = None
+        seam_h = min(4, max(1, B_blk // 2))
+        ctx_halo = max(1, B_blk // 2)
 
-        def _clipped_purity_bounds(b_start: int, b_end: int) -> tuple[int, int]:
+        def _clipped_purity_bounds(b_start: int, b_end: int, anchor: int | None = None) -> tuple[int, int]:
             lo_raw = max(0, b_start * B_blk - ctx_halo)
-            hi_raw = min(L_doc - S_cfg, (b_end + 1) * B_blk + ctx_halo)
-            # Strictly clip against EVERY excluded block in ex_set (`Astra R3 P2-01`)
-            if (b_start - 1) in ex_set:
-                lo_raw = max(lo_raw, b_start * B_blk)
-            if (b_end + 1) in ex_set:
-                hi_raw = min(hi_raw, (b_end + 1) * B_blk)
-            return lo_raw, hi_raw
+            hi_raw = min(L_body, (b_end + 1) * B_blk + ctx_halo)
+            return _clip_body_span(lo_raw, hi_raw, anchor_block=anchor)
 
         def _ensure_cand_rare_table() -> None:
-            nonlocal cand_rare_ready, cand_rare_sim_uniq, cand_rare_in_probe
+            nonlocal cand_rare_ready, cand_rare_sim_uniq, cand_rare_in_probe, cand_ctx_bounds
             if cand_rare_ready:
                 return
             cand_rare_ready = True
@@ -1355,32 +1413,43 @@ class LivingFoldSession:
             c_ctx_ids = list(c_ids)
             if cand_block_range is not None:
                 b0_c, b1_c = int(cand_block_range[0]), int(cand_block_range[1])
-                # If a matched rare token in `cand_toks` sits inside the left/right halo block, include
-                # that full non-excluded owner block so its sentence template is never truncated!
+                lo_raw = max(0, b0_c * B_blk - ctx_halo)
+                hi_raw = min(L_body, (b1_c + 1) * B_blk + ctx_halo)
+                anchor_c = b0_c if b0_c == b1_c else None
                 if m_rare_c:
                     rare_idx_t = torch.tensor(sorted(m_rare_c), dtype=torch.long, device=sc.device)
                     hit_pos_c = (sc[rare_idx_t].amax(dim=0) >= float(sim_thresh)).cpu().numpy()
-                    if b0_c - 1 >= 0 and (b0_c - 1) not in ex_set and bool(np.any(hit_pos_c[:4])):
-                        b0_c -= 1
-                    if b1_c + 1 < n_tot and (b1_c + 1) not in ex_set and bool(np.any(hit_pos_c[-4:])):
-                        b1_c += 1
-                clo, chi = _clipped_purity_bounds(b0_c, b1_c)
+                    if b0_c - 1 >= 0 and (b0_c - 1) not in ex_set and bool(np.any(hit_pos_c[:seam_h])):
+                        lo_raw = min(lo_raw, (b0_c - 1) * B_blk)
+                        anchor_c = None
+                    if b1_c + 1 < n_tot and (b1_c + 1) not in ex_set and bool(np.any(hit_pos_c[-seam_h:])):
+                        hi_raw = max(hi_raw, min(L_body, (b1_c + 2) * B_blk))
+                        anchor_c = None
+                clo, chi = _clip_body_span(lo_raw, hi_raw, anchor_block=anchor_c)
                 if chi > clo:
-                    c_ctx_ids = doc_body[clo:chi].tolist()
+                    cand_ctx_bounds = (clo, chi)
+                    # Keep ONLY non-excluded positions even for multi-block candidate ranges
+                    sub_v = valid_tok_mask[clo:chi]
+                    if np.any(sub_v):
+                        c_ctx_ids = doc_body[clo:chi][sub_v].tolist()
             c_uniq = np.unique(np.asarray(c_ctx_ids, dtype=np.int64))
             if c_uniq.size == 0:
                 return
             ecu = self._centered_unit_embeddings(c_uniq.tolist())  # [Cu, d]
-            # Similarity of unique candidate tokens to all unique archive tokens
             sim_cu_parts: list[np.ndarray] = []
             for u0 in range(0, len(uniq_ids), 4096):
                 eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
                 sim_cu_parts.append(torch.matmul(ecu, eu.T).cpu().numpy())
-            sim_cu = np.concatenate(sim_cu_parts, axis=1)  # [Cu, U_doc]
-            # Exact non-excluded archive block frequency of each candidate token (zero excluded halo!)
-            L_full_c = n_tot * B_blk
-            hit_cu = sim_cu[:, inv_idx[:L_full_c]] >= float(sim_thresh)  # [Cu, L_full_c]
-            hit_cu_blk = hit_cu.reshape(int(c_uniq.size), n_tot, B_blk).any(axis=-1) & valid_blk_mask[None, :]
+            sim_cu = np.concatenate(sim_cu_parts, axis=1)  # [Cu, U_valid]
+            # Exact non-excluded archive block frequency (including partial trailing block; zero excluded reads!)
+            hit_cu_blk = np.zeros((int(c_uniq.size), n_tot), dtype=bool)
+            for bi_k in range(n_tot):
+                if not valid_blk_mask[bi_k]:
+                    continue
+                bl = bi_k * B_blk
+                bh = min(L_body, (bi_k + 1) * B_blk)
+                if bh > bl:
+                    hit_cu_blk[:, bi_k] = (sim_cu[:, inv_idx[bl:bh]] >= float(sim_thresh)).any(axis=-1)
             keep_rows = [
                 r
                 for r in range(int(c_uniq.size))
@@ -1389,8 +1458,7 @@ class LivingFoldSession:
             if not keep_rows:
                 return
             keep_arr = np.asarray(keep_rows, dtype=np.int64)
-            cand_rare_sim_uniq = sim_cu[keep_arr]  # [Kr, U_doc]
-            # Partition R(c) into in-probe (S_in candidates) vs outside-probe (S_out candidates)
+            cand_rare_sim_uniq = sim_cu[keep_arr]  # [Kr, U_valid]
             sim_cp = torch.matmul(ecu[torch.tensor(keep_rows, dtype=torch.long, device=ecu.device)], ep.T)
             cand_rare_in_probe = (sim_cp.amax(dim=-1).cpu().numpy() >= float(sim_thresh))
 
@@ -1408,16 +1476,15 @@ class LivingFoldSession:
                 for bi in range(n_tot):
                     if _is_near_cand(bi) or bi in ex_set:
                         continue
-                    # Strictly clip 4-token seam halo against excluded blocks (`Astra R3 P2-01`)!
-                    b_lo = bi * B_blk if (bi - 1) in ex_set else max(0, bi * B_blk - 4)
-                    b_hi = (
-                        min(L_doc - S_cfg, (bi + 1) * B_blk)
-                        if (bi + 1) in ex_set
-                        else min(L_doc - S_cfg, (bi + 1) * B_blk + 4)
-                    )
+                    # Strictly clip seam halo against ALL excluded blocks (`P1-02`, works for any block_size!)
+                    b_lo, b_hi = _clip_body_span(bi * B_blk - seam_h, (bi + 1) * B_blk + seam_h, anchor_block=bi)
                     if b_hi <= b_lo:
                         continue
                     span_inv = inv_idx[b_lo:b_hi]
+                    if np.any(span_inv < 0):
+                        span_inv = span_inv[span_inv >= 0]
+                    if span_inv.size == 0:
+                        continue
                     sim_bi = sim_uniq[:, span_inv]  # [Lp, span_len]
                     bm_i = sim_bi.max(axis=-1)
                     m_b = {int(i) for i in range(len(p_ids)) if bm_i[i] >= float(sim_thresh)}
@@ -1437,16 +1504,35 @@ class LivingFoldSession:
                         continue
 
                     # Block `bi` covers `m_rare_c` and `m_rare_pairs_c`!
+                    if not allow_same_entity_siblings:
+                        min_unique_vs_any = 0
+                        subsumed_by = int(bi)
+                        break
+
                     # Apply Cross-Block Coupling Purity Law pi(c, bi; P) = |S_in| / (|S_in| + |S_out|)
                     # over sentence-complete, excluded-clipped spans:
                     _ensure_cand_rare_table()
                     if cand_rare_sim_uniq is not None and cand_rare_in_probe is not None:
-                        p_lo, p_hi = _clipped_purity_bounds(bi, bi)
+                        p_lo, p_hi = _clipped_purity_bounds(bi, bi, anchor=bi)
+                        if cand_ctx_bounds is not None and p_hi > p_lo:
+                            # Never count the same physical positions inside `cand_ctx_bounds` as cross-block sharing!
+                            c_lo, c_hi = cand_ctx_bounds
+                            if p_lo < c_lo:
+                                p_hi = min(p_hi, c_lo)
+                            elif p_hi > c_hi:
+                                p_lo = max(p_lo, c_hi)
+                            else:
+                                p_lo = p_hi
                         p_span_inv = inv_idx[p_lo:p_hi] if p_hi > p_lo else span_inv
-                        shared_bi = cand_rare_sim_uniq[:, p_span_inv].max(axis=-1) >= float(sim_thresh)
-                        s_in = int(np.sum(shared_bi & cand_rare_in_probe))
-                        s_out = int(np.sum(shared_bi & (~cand_rare_in_probe)))
-                        purity_bi = float(s_in / (s_in + s_out)) if (s_in + s_out) > 0 else 0.0
+                        if np.any(p_span_inv < 0):
+                            p_span_inv = p_span_inv[p_span_inv >= 0]
+                        if p_span_inv.size == 0:
+                            purity_bi = 0.0
+                        else:
+                            shared_bi = cand_rare_sim_uniq[:, p_span_inv].max(axis=-1) >= float(sim_thresh)
+                            s_in = int(np.sum(shared_bi & cand_rare_in_probe))
+                            s_out = int(np.sum(shared_bi & (~cand_rare_in_probe)))
+                            purity_bi = float(s_in / (s_in + s_out)) if (s_in + s_out) > 0 else 0.0
                     else:
                         purity_bi = 0.0
                     if coupling_purity_min is None or purity_bi < coupling_purity_min:
@@ -1457,6 +1543,19 @@ class LivingFoldSession:
                         break
                     # Pure same-entity co-mention sibling (pi >= purity_thresh): record & keep scanning!
                     entity_siblings.append(int(bi))
+
+        # On pretrained LLMs, if a candidate survived ONLY via the two-mention sibling exception
+        # (entity_siblings non-empty), verify entity-level unconditional Shannon surprisal on the
+        # matched rare pair(s) so complete generic predicates like 'is located in' (1.8 nats, ratio 0.14)
+        # cannot masquerade as repeated entities (`Astra R1 P1-01`).
+        if subsumed_by is None and has_rare_pair and entity_siblings and m_rare_pairs_c:
+            nll_p = self._probe_token_surprisal(p_ids)
+            if nll_p is not None and nll_p.size >= 2:
+                mx_pair_nll = max(0.5 * (float(nll_p[pi]) + float(nll_p[pi + 1])) for pi in m_rare_pairs_c)
+                mx_probe_nll = max(float(nll_p.max()), 1e-6)
+                if mx_pair_nll < 3.5 or (mx_pair_nll / mx_probe_nll) < 0.25:
+                    min_unique_vs_any = 0
+                    subsumed_by = int(entity_siblings[0])
 
         passed = bool(has_rare_pair and (subsumed_by is None) and (len(m_rare_c) >= 1))
         return {
@@ -1490,7 +1589,7 @@ class LivingFoldSession:
         S_cfg = min(int(self.cache.fold_config.sink_tokens), len(self.doc_ids))
         B_blk = max(1, int(self.cache.fold_config.block_size))
         L_doc = len(self.doc_ids)
-        n_blks = max(0, (L_doc - S_cfg) // B_blk)
+        n_blks = (L_doc - S_cfg + B_blk - 1) // B_blk if L_doc > S_cfg else 0
         if len(q_ids) < 2:
             return 0.0
         if n_blks <= 2:
@@ -1549,75 +1648,106 @@ class LivingFoldSession:
         *,
         sink_ids: list[int],
         sep_ids: list[int],
+        excluded_blocks: set[int] | None = None,
+        min_q3_margin: float = 0.0,
     ) -> list[int]:
         """Distinguish the semantically contradicted cold block from valid structural bridge blocks via ``Q3``.
 
-        ``Q2`` induction locks onto ALL cold blocks sharing the entity (e.g. both "Dr. Vance directs
-        Bellweather Observatory" and "Bellweather Observatory is located in Trondheim"). Scoring those
-        few ``Q2`` entity candidates in semantic ``Q3`` layers against the revision ("Bellweather
-        Observatory relocated to Bergen") isolates ONLY the contradicted predicate block, sparing valid
-        structural bridge links so multi-hop composition survives intact!
+        Strictly clips every candidate block's seam halo against ``excluded_blocks`` (``Astra R1 P1-02``).
+        When ``min_q3_margin > 0.0`` (applied to sibling-rescued candidates on pretrained LLMs), requires
+        clear ``Q3`` semantic predicate asymmetry ``(top1 - second) / top1 >= min_q3_margin`` so symmetric
+        complete-predicate twins (e.g. two unrelated ``'is located in'`` or ``'regional headquarters'``
+        blocks) fail closed instead of cooling an innocent block (``Astra R1 P1-01``).
         """
-        cands = [int(b) for b in cand_blocks]
+        cands = sorted(set(int(b) for b in cand_blocks if not (excluded_blocks and int(b) in excluded_blocks)))
         if len(cands) <= 1 or not self.engine.q3_layers:
             return cands[: max(1, int(self.config.revision_max_cold_blocks))]
         S_cfg = len(sink_ids)
         B_blk = int(self.cache.fold_config.block_size)
         L_doc = len(self.doc_ids)
         halo = max(0, int(self.engine.config.seam_halo))
-        sub_ids: list[int] = list(sink_ids)
-        sub_spans: list[tuple[int, int]] = []
-        valid_b: list[int] = []
+        valid_spans: list[tuple[int, list[int]]] = []
         for bi in cands:
             lo = max(S_cfg, S_cfg + bi * B_blk - halo)
             hi = min(L_doc, S_cfg + (bi + 1) * B_blk + halo)
+            lo, hi = self.engine._clip_span_against_excluded(
+                lo,
+                hi,
+                excluded_blocks=excluded_blocks,
+                S_cfg=S_cfg,
+                B_blk=B_blk,
+                L_doc=L_doc,
+                anchor_block=bi,
+            )
             if hi <= lo:
                 continue
-            if valid_b and sep_ids:
-                sub_ids.extend(sep_ids)
-            ns = len(sub_ids)
-            sub_ids.extend(self.doc_ids[lo:hi])
-            sub_spans.append((ns, len(sub_ids)))
-            valid_b.append(bi)
-        nb = len(valid_b)
+            valid_spans.append((bi, list(self.doc_ids[lo:hi])))
+        nb = len(valid_spans)
         if nb <= 1:
-            return valid_b
-        pre_cut = len(sub_ids)
-        sub_ids.extend(int(x) for x in rev_toks)
+            return [b for b, _ in valid_spans]
+        valid_b = [b for b, _ in valid_spans]
         dev = self.device
-        t2b = torch.zeros((1, pre_cut), dtype=torch.long, device=dev)
-        for idx_s, (s, e) in enumerate(sub_spans):
-            t2b[0, s:e] = idx_s + 1
-        q3_scores = np.zeros(nb, dtype=np.float64)
-        n_obs = 0
-        with self.cache.bypass():
-            with attach_living_reasoning(self.model):
-                st = LIVING_SDPA_STATE
-                reset_living_sdpa_state()
-                st.active = True
-                st.kv_pre_len = pre_cut
-                st.num_blocks = nb
-                st.tok_to_block = t2b
-                st.radar_q_offset = pre_cut
-                st.radar_layers = set(self.engine.q3_layers)
-                st.bias_tensor = None
-                st.mask_radar_with_bias = False
-                st.capture_tok_peak = False
-                try:
-                    self.model(input_ids=torch.tensor([sub_ids], dtype=torch.long, device=dev), use_cache=False)
-                    for li in self.engine.q3_layers:
-                        if li in st.radar_obs:
-                            obs3 = st.radar_obs[li][0].cpu().numpy().astype(np.float64, copy=False)
-                            obs3 = np.nan_to_num(obs3, nan=0.0, posinf=0.0, neginf=0.0)
-                            # Mean attention over the second half of the revision tokens (predicate + new value)
-                            q_half = max(1, int(obs3.shape[1]) // 2)
-                            q3_scores += obs3[:, -q_half:, :].mean(axis=(0, 1))
-                            n_obs += 1
-                finally:
+
+        def _score_order(order_idx: list[int]) -> np.ndarray:
+            sub_ids: list[int] = list(sink_ids)
+            sub_spans: list[tuple[int, int]] = []
+            for pos_o, orig_i in enumerate(order_idx):
+                if pos_o > 0 and sep_ids:
+                    sub_ids.extend(sep_ids)
+                ns = len(sub_ids)
+                sub_ids.extend(valid_spans[orig_i][1])
+                sub_spans.append((ns, len(sub_ids)))
+            pre_cut = len(sub_ids)
+            sub_ids.extend(int(x) for x in rev_toks)
+            t2b = torch.zeros((1, pre_cut), dtype=torch.long, device=dev)
+            for idx_s, (s, e) in enumerate(sub_spans):
+                t2b[0, s:e] = idx_s + 1
+            sc_ord = np.zeros(nb, dtype=np.float64)
+            n_obs = 0
+            with self.cache.bypass():
+                with attach_living_reasoning(self.model):
+                    st = LIVING_SDPA_STATE
                     reset_living_sdpa_state()
-        if n_obs > 0:
-            q3_scores /= float(n_obs)
+                    st.active = True
+                    st.kv_pre_len = pre_cut
+                    st.num_blocks = nb
+                    st.tok_to_block = t2b
+                    st.radar_q_offset = pre_cut
+                    st.radar_layers = set(self.engine.q3_layers)
+                    st.bias_tensor = None
+                    st.mask_radar_with_bias = False
+                    st.capture_tok_peak = False
+                    try:
+                        self.model(input_ids=torch.tensor([sub_ids], dtype=torch.long, device=dev), use_cache=False)
+                        for li in self.engine.q3_layers:
+                            if li in st.radar_obs:
+                                obs3 = st.radar_obs[li][0].cpu().numpy().astype(np.float64, copy=False)
+                                obs3 = np.nan_to_num(obs3, nan=0.0, posinf=0.0, neginf=0.0)
+                                q_half = max(1, int(obs3.shape[1]) // 2)
+                                sc_ord += obs3[:, -q_half:, :].mean(axis=(0, 1))
+                                n_obs += 1
+                    finally:
+                        reset_living_sdpa_state()
+            if n_obs > 0:
+                sc_ord /= float(n_obs)
+            out = np.zeros(nb, dtype=np.float64)
+            for pos_o, orig_i in enumerate(order_idx):
+                out[orig_i] = sc_ord[pos_o]
+            return out
+
+        fwd_idx = list(range(nb))
+        q3_scores = _score_order(fwd_idx)
+        if float(min_q3_margin) > 0.0 and nb >= 2:
+            # Symmetrize forward + reversed mini-desk orders so causal recency/position bias
+            # cancels out identically (α·(i + (nb - 1 - i))/2 = const) on symmetric twin predicates!
+            q3_scores = 0.5 * (q3_scores + _score_order(fwd_idx[::-1]))
         ord_q3 = np.argsort(-q3_scores, kind="mergesort").tolist()
+        if float(min_q3_margin) > 0.0 and nb >= 2:
+            top1 = float(q3_scores[ord_q3[0]])
+            sec = float(q3_scores[ord_q3[1]])
+            m_q3 = (top1 - sec) / (top1 + 1e-12) if top1 > 1e-12 else 0.0
+            if m_q3 < float(min_q3_margin):
+                return []
         # Cool ONLY the top Q3 semantic-predicate match (preserving structurally valid entity bridges!)
         return [valid_b[ord_q3[0]]]
 
@@ -1728,6 +1858,15 @@ class LivingFoldSession:
         def _block_span_tokens(bi: int, halo_n: int = 4) -> list[int]:
             lo = max(S_cfg, S_cfg + int(bi) * B_blk - halo_n)
             hi = min(L_doc, S_cfg + (int(bi) + 1) * B_blk + halo_n)
+            lo, hi = self.engine._clip_span_against_excluded(
+                lo,
+                hi,
+                excluded_blocks=excl_now or None,
+                S_cfg=S_cfg,
+                B_blk=B_blk,
+                L_doc=L_doc,
+                anchor_block=int(bi),
+            )
             return self.doc_ids[lo:hi] if hi > lo else []
 
         # 1. Pure-geometry localization of superseded cold archive block(s) in FoldKVCache (`v1.5.1`):
@@ -1792,13 +1931,17 @@ class LivingFoldSession:
                                 if idx_ci == 0 or float(e2[loc_i]) >= 0.45 * mx_e2:
                                     q2_entity_blks.append(int(blk_id))
                             cand_cold_pick = self._q3_select_contradicted_cold_blocks(
-                                rev_toks, q2_entity_blks, sink_ids=sink_ids, sep_ids=sep_ids
+                                rev_toks,
+                                q2_entity_blks,
+                                sink_ids=sink_ids,
+                                sep_ids=sep_ids,
+                                excluded_blocks=excl_now or None,
                             )
                         else:
                             # Apply Purity-Gated subject verification across ALL Q2 desk blocks FIRST
                             # (eliminating unrelated distractors & twin-template ties before any relative
                             # Q2 cutoff!), then run Q3 semantic predicate isolation across surviving blocks!
-                            verified_scored: list[tuple[int, float]] = []
+                            verified_meta: list[tuple[int, float, list[int]]] = []
                             for blk_id in ord_c2:
                                 loc_i = c2.index(blk_id)
                                 st_u = self._embedding_non_subsumption_check(
@@ -1810,16 +1953,33 @@ class LivingFoldSession:
                                     require_non_subsumed=True,
                                 )
                                 if st_u["passed"]:
-                                    verified_scored.append((int(blk_id), float(e2[loc_i])))
-                            if verified_scored:
-                                mx_v = max(sc_v for _, sc_v in verified_scored)
-                                verified_blks = [
-                                    bi_v
-                                    for idx_v, (bi_v, sc_v) in enumerate(verified_scored[:6])
+                                    verified_meta.append((int(blk_id), float(e2[loc_i]), list(st_u["entity_siblings"])))
+                            if verified_meta:
+                                mx_v = max(sc_v for _, sc_v, _ in verified_meta)
+                                kept = [
+                                    (bi_v, sibs_v)
+                                    for idx_v, (bi_v, sc_v, sibs_v) in enumerate(verified_meta[:6])
                                     if idx_v == 0 or sc_v >= 0.20 * mx_v
                                 ]
+                                verified_blks = [bi_v for bi_v, _ in kept]
+                                all_sib_rescued = all(bool(sibs_v) for _, sibs_v in kept)
+                                q3_cands = list(verified_blks)
+                                if all_sib_rescued:
+                                    # Ensure sibling blocks enter Q3 together so symmetric twin-predicate
+                                    # ties fail closed via Q3 semantic asymmetry (`Astra R1 P1-01`).
+                                    for _, sibs_v in kept:
+                                        for sb in sibs_v:
+                                            if sb not in excl_now and sb not in q3_cands and len(q3_cands) < 6:
+                                                q3_cands.append(int(sb))
+                                vocab_n = int(self.model.get_input_embeddings().weight.shape[0])
+                                req_q3_margin = 0.22 if (all_sib_rescued and vocab_n >= 1024) else 0.0
                                 cand_cold_pick = self._q3_select_contradicted_cold_blocks(
-                                    rev_toks, verified_blks, sink_ids=sink_ids, sep_ids=sep_ids
+                                    rev_toks,
+                                    q3_cands,
+                                    sink_ids=sink_ids,
+                                    sep_ids=sep_ids,
+                                    excluded_blocks=excl_now or None,
+                                    min_q3_margin=req_q3_margin,
                                 )
                 elif cands_c:
                     # Single-block fallback guarded by real Layer-0 embedding rarity (`P2-03` — never blindly cool!)
@@ -1870,9 +2030,10 @@ class LivingFoldSession:
                                 and (blk_c not in o.source_blocks)
                                 and (e.entry_id not in o.source_entries)
                             ]
-                            # Ask the universal non-subsumption law: does cooled cold block `blk_c` carry
-                            # rare evidence for HOT entry `e` (e.g. superseded city "Trondheim") that is NOT
-                            # subsumed by any other cold block (e.g. Solis block 93 subsuming E2's "located in")?
+                            # Ask the strict non-subsumption law (allow_same_entity_siblings=False):
+                            # does cooled block `blk_c` carry a UNIQUE superseded value for HOT entry `e`
+                            # (e.g. old city `Trondheim`, df=1) NOT covered by any other cold block?
+                            # Strict subsumption preserves 100% bystander immunity (`Astra R1 P1-01`).
                             st_p = self._embedding_non_subsumption_check(
                                 e.token_ids,
                                 blk_toks,
@@ -1880,6 +2041,7 @@ class LivingFoldSession:
                                 excluded_blocks=excl_now,
                                 extra_contrast_spans=non_blk_hots,
                                 min_pair_excess=0.20,
+                                allow_same_entity_siblings=False,
                                 require_non_subsumed=True,
                             )
                             # Single-token superseded values (e.g. "Oulu"/"Bergen") yield subsumed_by=None, rare_count>=1 & sum_rare_excess>=0.35
@@ -1891,7 +2053,8 @@ class LivingFoldSession:
                                 direct_conflicts.add(e.entry_id)
 
             # (b) Direct entity-unique Layer-0 embedding match across HOT entries against neutral bath + sibling HOTs
-            # (Cancels shared template words like "Session 1 memory: ... is located in ..." to 0.000!)
+            # Strictly disables two-mention sibling override (`allow_same_entity_siblings=False`) so an unrelated
+            # revision sharing a complete predicate with two archive blocks can NEVER cool a HOT entry (`Astra R1 P1-01`).
             if unicity_thresh > 0.0:
                 for e in existing_hot:
                     sib_hots = [o.token_ids for o in existing_hot if o.entry_id != e.entry_id]
@@ -1902,6 +2065,7 @@ class LivingFoldSession:
                         excluded_blocks=excl_now,
                         extra_contrast_spans=sib_hots,
                         min_pair_excess=max(0.40, unicity_thresh),
+                        allow_same_entity_siblings=False,
                         require_non_subsumed=True,
                     )
                     if st_h["passed"]:
