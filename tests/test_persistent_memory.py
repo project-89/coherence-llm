@@ -678,15 +678,22 @@ def test_b4_r3_p201_cooled_block_contrast_halo_never_rereads_excluded_tokens():
         fold_config=_make_fold_cfg(),
         config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
     )
-    # Place AlphaMarker BetaMarker right at BOTH edges of block 2 (within +-4 halo of blocks 1 and 3!)
-    # and once more in block 6.
+    # Place twin-template tokens (`AlphaMarker BetaMarker` + 4 outside-probe boilerplate tokens)
+    # right at BOTH edges of block 2 (within +-4 halo of blocks 1 and 3!) and once more in block 6.
     S_cfg, B_blk = 4, 16
     words = ["s0", "s1", "s2", "s3"]
     for bi in range(8):
         if bi == 2:
-            blk_w = ["AlphaMarker", "BetaMarker"] + [f"m2_{i}" for i in range(12)] + ["AlphaMarker", "BetaMarker"]
+            blk_w = (
+                ["AlphaMarker", "BetaMarker", "tmpl0", "tmpl1", "tmpl2", "tmpl3"]
+                + [f"m2_{i}" for i in range(4)]
+                + ["tmpl0", "tmpl1", "tmpl2", "tmpl3", "AlphaMarker", "BetaMarker"]
+            )
         elif bi == 6:
-            blk_w = [f"m6_{i}" for i in range(6)] + ["AlphaMarker", "BetaMarker"] + [f"m6t_{i}" for i in range(8)]
+            blk_w = (
+                ["tmpl0", "tmpl1", "tmpl2", "tmpl3", "AlphaMarker", "BetaMarker"]
+                + [f"m6t_{i}" for i in range(10)]
+            )
         else:
             blk_w = [f"b{bi}_{i}" for i in range(16)]
         words.extend(blk_w)
@@ -695,7 +702,7 @@ def test_b4_r3_p201_cooled_block_contrast_halo_never_rereads_excluded_tokens():
     probe = sess._encode_text("AlphaMarker BetaMarker")
     cand_span = sess.doc_ids[S_cfg + 6 * B_blk : S_cfg + 7 * B_blk]
 
-    # Control: with block 2 active, block 2 (or neighbor 1's seam halo into active block 2) subsumes block 6!
+    # Control: with block 2 active, twin-template block 2 (pi = 2/6 = 1/3 < 0.70) subsumes block 6!
     st_active = sess._embedding_non_subsumption_check(
         probe, cand_span, cand_block_range=(6, 6), excluded_blocks=set(), require_non_subsumed=True
     )
@@ -706,6 +713,170 @@ def test_b4_r3_p201_cooled_block_contrast_halo_never_rereads_excluded_tokens():
         probe, cand_span, cand_block_range=(6, 6), excluded_blocks={2}, require_non_subsumed=True
     )
     assert st_excl["passed"] is True and st_excl["subsumed_by"] is None, f"Neighbor halo leaked excluded block 2: {st_excl}"
+    assert st_excl["entity_siblings"] == [] and st_excl["coupling_purity_min"] is None, f"Halo saw excluded sibling: {st_excl}"
+
+
+def test_b4_v151_coupling_purity_breaks_two_mention_deadlock_while_rejecting_twin_templates():
+    """Regression test for v1.5.1 Lean Theorems 2 & 4: pure same-entity two-mention (pi = 1.0, S_out = empty)
+    breaks v1.5's mutual-subsumption deadlock on BOTH blocks, while twin-template distractors (pi < 0.70)
+    remain strictly rejected."""
+    model = _tiny_qwen3(seed=509)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    # Two-mention entity Prism Foundation appears in BOTH block 1 (dossier) and block 3 (registry),
+    # while generic prose words ('the', 'city', 'of') appear across >= 5 blocks so ONLY {'Prism', 'Foundation'}
+    # are rare for the Prism revision (exact v1.5 mutual-subsumption deadlock regime!).
+    # Meanwhile Solis Annex shares the exact Registry template ('Registry note ... located in') with block 3.
+    b0 = "the city of " + " ".join(f"fa{i}" for i in range(13))
+    b1 = "Archival dossier Dr Hannah Brooks directs Prism Foundation " + " ".join(f"fb{i}" for i in range(7))
+    b2 = "the city of " + " ".join(f"fc{i}" for i in range(13))
+    b3 = "Registry note Prism Foundation is located in the city of Essaouira " + " ".join(f"fd{i}" for i in range(5))
+    b4 = "the city of " + " ".join(f"fe{i}" for i in range(13))
+    b5 = "Archival dossier Dr Owen Patel directs Solis Annex " + " ".join(f"ff{i}" for i in range(7))
+    b6 = "the city of " + " ".join(f"fg{i}" for i in range(13))
+    b7 = "Registry note Solis Annex is located in the city of Malaga " + " ".join(f"fh{i}" for i in range(5))
+    b8 = "the city of " + " ".join(f"fi{i}" for i in range(13))
+    sess.ingest_text("s0 s1 s2 s3 " + " ".join([b0, b1, b2, b3, b4, b5, b6, b7, b8]), chunk_size=32)
+
+    S_cfg, B_blk = 4, 16
+    n_blks = (len(sess.doc_ids) - S_cfg) // B_blk
+    txts = {bi: sess._decode_ids(sess.doc_ids[S_cfg + bi * B_blk : S_cfg + (bi + 1) * B_blk]) for bi in range(n_blks)}
+    prism_dir = next(bi for bi, t in txts.items() if "Hannah" in t)
+    prism_loc = next(bi for bi, t in txts.items() if "Essaouira" in t)
+    solis_dir = next(bi for bi, t in txts.items() if "Owen" in t)
+    solis_loc = next(bi for bi, t in txts.items() if "Malaga" in t)
+
+    def _span(bi: int) -> list[int]:
+        return sess.doc_ids[max(S_cfg, S_cfg + bi * B_blk - 4) : min(len(sess.doc_ids), S_cfg + (bi + 1) * B_blk + 4)]
+
+    # 1. Genuine Prism Foundation revision: BOTH blocks have M_rare = {'Prism', 'Foundation'}, S_out = empty -> pi = 1.0 -> BOTH PASS!
+    rev_prism = sess._encode_text("Official Revision Prism Foundation relocated to the city of Tangier")
+    st_loc = sess._embedding_non_subsumption_check(
+        rev_prism, _span(prism_loc), cand_block_range=(prism_loc, prism_loc), require_non_subsumed=True
+    )
+    st_dir = sess._embedding_non_subsumption_check(
+        rev_prism, _span(prism_dir), cand_block_range=(prism_dir, prism_dir), require_non_subsumed=True
+    )
+    assert st_loc["passed"] is True and st_loc["subsumed_by"] is None, f"Prism loc deadlocked: {st_loc}"
+    assert st_dir["passed"] is True and st_dir["subsumed_by"] is None, f"Prism dir deadlocked: {st_dir}"
+    assert prism_dir in st_loc["entity_siblings"] and st_loc["coupling_purity_min"] == 1.0, f"Expected pure sibling: {st_loc}"
+
+    # 2. Twin-template unrelated revision sharing ONLY 'located in' with Registry note (S_out = {'Registry', 'note', 'is'}):
+    #    pi = 2/5 = 0.40 < 0.70 -> STRICTLY REJECTED!
+    rev_unrel = sess._encode_text("Official Revision Cape Horn Lighthouse located in the city of Ushuaia")
+    st_unrel = sess._embedding_non_subsumption_check(
+        rev_unrel, _span(prism_loc), cand_block_range=(prism_loc, prism_loc), require_non_subsumed=True
+    )
+    assert st_unrel["passed"] is False and st_unrel["subsumed_by"] == solis_loc, f"Twin-template unrel passed: {st_unrel}"
+    assert st_unrel["coupling_purity_min"] is not None and st_unrel["coupling_purity_min"] < 0.70
+
+    # 3. Twin-template absent query sharing ONLY 'Dr directs' with Archival dossier (S_out = {'Archival', 'dossier'}):
+    #    pi = 2/4 = 0.50 < 0.70 -> STRICTLY REJECTED!
+    q_abs = sess._encode_text("Which city directs Dr Zephryn Kael")
+    st_abs = sess._embedding_non_subsumption_check(
+        q_abs, _span(prism_dir), cand_block_range=(prism_dir, prism_dir), require_non_subsumed=True
+    )
+    assert st_abs["passed"] is False and st_abs["subsumed_by"] == solis_dir, f"Twin-template absent passed: {st_abs}"
+    assert st_abs["coupling_purity_min"] is not None and st_abs["coupling_purity_min"] < 0.70
+
+
+def test_b4_v151_compound_rare_pair_recovery_stopword_immunity_and_l0_scanner():
+    """Regression test for v1.5.1 compound pair-rarity (`Kestrel Archive`), stopword pair immunity,
+    and archive-wide Layer-0 rare-pair scanner + Stage-1.5 union (`extra_stage15_blocks`)."""
+    model = _tiny_qwen3(seed=521)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(
+            max_hops=2,
+            max_selected_blocks=4,
+            use_stage15_token_refine=True,
+            seam_halo=2,
+            probe_seam=0,
+        ),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    # Build 100 blocks so 3% content-frequency cap = 3:
+    # - 'the' appears in 50 blocks (ubiquitous stopword -> blocked from pair-rare rescue!)
+    # - 'Kestrel' appears in 3 blocks (<= 3% cap -> valid compound partner!)
+    # - 'Archive' appears in 2 blocks (strictly rare df=2), paired with 'Kestrel' ONLY in blocks 10 & 70 (df_pair=2)!
+    words = ["s0", "s1", "s2", "s3"]
+    for bi in range(100):
+        if bi == 10:
+            blk = ["DossierA", "Kestrel", "Archive", "directs", "Amara", "Osei"] + [f"b10_{i}" for i in range(10)]
+        elif bi == 70:
+            blk = ["RegistryB", "Kestrel", "Archive", "sits", "in", "Kanazawa"] + [f"b70_{i}" for i in range(10)]
+        elif bi == 30:
+            blk = ["StrayC", "Kestrel", "bird", "flew", "over", "the"] + [f"b30_{i}" for i in range(10)]
+        else:
+            prefix = ["the"] if (bi % 2 == 0) else [f"u{bi}"]
+            blk = prefix + [f"p{bi % 17}_{i}" for i in range(15)]
+        words.extend(blk)
+    sess.ingest_text(" ".join(words), chunk_size=64)
+    snap_before = _snapshot_cache(sess.cache)
+
+    S_cfg, B_blk = 4, 16
+    rev_kestrel = sess._encode_text("Revision Kestrel Archive relocated to Sapporo")
+    span70 = sess.doc_ids[max(S_cfg, S_cfg + 70 * B_blk - 4) : min(len(sess.doc_ids), S_cfg + 71 * B_blk + 4)]
+    st_k = sess._embedding_non_subsumption_check(
+        rev_kestrel, span70, cand_block_range=(70, 70), require_non_subsumed=True
+    )
+    assert st_k["passed"] is True and st_k["has_rare_pair"] is True, f"Compound Kestrel Archive failed: {st_k}"
+    assert 10 in st_k["entity_siblings"], f"Expected pure co-mention sibling 10: {st_k}"
+
+    # Stopword pair ('the Archive') MUST NOT pass when 'the' has df = 50 >> 3% cap!
+    rev_stop = sess._encode_text("Revision the Archive relocated to Sapporo")
+    st_stop = sess._embedding_non_subsumption_check(
+        rev_stop, span70, cand_block_range=(70, 70), require_non_subsumed=True
+    )
+    assert st_stop["passed"] is False, f"Stopword pair 'the Archive' falsely passed: {st_stop}"
+
+    # Archive-wide Layer-0 scanner must find BOTH [10, 70], respect excluded_blocks={70}, and union cleanly into probe_archive!
+    hits_all = sess._layer0_rare_pair_candidate_blocks(rev_kestrel)
+    assert 10 in hits_all and 70 in hits_all, f"L0 scanner missed Kestrel Archive blocks: {hits_all}"
+    hits_ex = sess._layer0_rare_pair_candidate_blocks(rev_kestrel, excluded_blocks={70})
+    assert 10 in hits_ex and 70 not in hits_ex, f"L0 scanner leaked excluded block 70: {hits_ex}"
+
+    u_r, b_r, n_tot = sess.engine.probe_archive(
+        sess.cache,
+        sess.doc_ids[:S_cfg],
+        rev_kestrel,
+        probe_layers=(1, 2, 3),
+        extra_stage15_blocks=hits_all,
+    )
+    assert n_tot >= 98 and len(u_r) == n_tot and len(b_r) == n_tot
+    # Strictly zero cache mutation
+    for ly, (tt, nb, kw, vw) in zip(sess.cache.layers, snap_before):
+        assert ly.total_tokens == tt and ly.num_archived_blocks == nb
+        if kw is not None:
+            assert torch.equal(ly.k_window_pre, kw)
+        if vw is not None:
+            assert torch.equal(ly.v_window, vw)
+
 
 
 

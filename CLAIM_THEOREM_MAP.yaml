@@ -611,3 +611,54 @@ mechanisms:
       - tests/test_foldcore_archive_organism.py::test_atomic_rejection_and_read_only
       - tests/test_foldcore_archive_organism.py::test_sensor_checkpoint_is_independent_and_lossy_wake_explicit
       - tests/test_foldcore_archive_organism_receipts.py::test_locked_organism_summary_and_disjoint_histories
+
+  - id: persistent-working-memory-v15
+    name: Persistent Multi-Session Working Memory, Fine-Grained Revision Lookup & Cross-Block Coupling Purity Law (v1.5 / v1.5.1)
+    status: PRELIMINARY / EXPLORATORY
+    symbols:
+      - coherence_llm.living.LivingFoldSession
+      - coherence_llm.living.PersistentMemoryConfig
+      - coherence_llm.living.ConsolidatedMemoryEntry
+      - coherence_llm.living.steer_reasoning_config
+    formal_backing:
+      status: PROVEN_ALGEBRAIC_AND_CLR_LAWS
+      notes: >
+        Lean 4 proves BOTH v1.5 failure modes (1/B coarse centroid dilution inversion & two-mention
+        unicity collapse; symmetric pairwise rare-set mutual-subsumption deadlock & indistinguishability)
+        AND BOTH v1.5.1 pure-geometry recovery laws (dilution-free token-level max scoring + PR=2
+        two-mention basin concentration 1 - 8/N > 0; Cross-Block Coupling Purity pi = |S_in|/(|S_in|+|S_out|)
+        breaking same-entity deadlock while rejecting twin-template distractors & absent entities,
+        coupled directly to Foundation.Rung0.clrDrift living dK/dt != 0 cooling isolation).
+        Empirical LLM retrieval accuracy, BPE tokenization statistics, and GPU latency are established
+        separately by audited benchmark receipts, never rounded up to Lean-proven.
+      theorems:
+        - decl: Foundation.Rung0.PersistentMemoryRevisionAndCoMentionLaws.coarse_centroid_dilution_and_two_mention_unicity_failure
+          file: Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryRevisionAndCoMentionLaws.symmetric_rare_subsumption_deadlock_and_indistinguishability_failure
+          file: Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryRevisionAndCoMentionLaws.fine_grained_token_and_basin_recovery_law
+          file: Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryRevisionAndCoMentionLaws.coupling_purity_disambiguation_and_immunity_law
+          file: Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryRevisionAndCoMentionLaws.persistent_memory_v151_concrete_nonvacuity_witness
+          file: Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.clrDrift_eq_neg_grad_vonMisesPotential
+          file: Foundation/Rung0_Substrate/CLR.lean
+          kind: proven
+    empirical_receipts:
+      - results/bench_v15_b4_persistent_memory_qwen25_3b_16k_packed_role_dev_t4.json
+      - results/bench_v15_b4_persistent_memory_qwen25_3b_16k_packed_role_conf_t4.json
+      - results/bench_v15_b4_persistent_memory_qwen25_3b_65k_packed_role_conf_t4.json
+    tests:
+      - tests/test_persistent_memory.py::test_b4_sleep_consolidation_write_gate_and_zero_cache_mutation
+      - tests/test_persistent_memory.py::test_b4_living_cache_save_load_zero_drift_and_tamper_fail_closed
+      - tests/test_persistent_memory.py::test_b4_live_revision_transitive_clr_cooling_and_immutable_audit_unfold
+      - tests/test_persistent_memory.py::test_b4_r3_p101_p102_strict_rare_subsumption_and_bystander_entry_isolation
+      - tests/test_persistent_memory.py::test_b4_r3_p201_cooled_block_contrast_halo_never_rereads_excluded_tokens
+      - tests/test_persistent_memory.py::test_b4_v151_coupling_purity_breaks_two_mention_deadlock_while_rejecting_twin_templates
+      - tests/test_persistent_memory.py::test_b4_v151_compound_rare_pair_recovery_stopword_immunity_and_l0_scanner

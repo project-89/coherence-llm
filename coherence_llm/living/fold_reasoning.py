@@ -1177,6 +1177,7 @@ class FoldReasoningEngine:
         *,
         probe_layers: Sequence[int],
         excluded: set[int] | None = None,
+        extra_stage15_blocks: Sequence[int] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, int]:
         """Run ONE read-only ``Q·K + K·K`` Pre-RoPE IR Boltzmann radar probe (+ Stage-1.5 cold-token refinement).
 
@@ -1287,12 +1288,21 @@ class FoldReasoningEngine:
                     comb_u[ex] = 0.0
                     comb_b[ex] = 0.0
 
-        # Stage 1.5: O(1) exact single-token Pre-RoPE IR refinement over scale-aware top-M_coarse blocks!
-        # Reuses the exact same (q_map, k_map) forward pass with K-only cold unpack (eliminates 8-tok dilution).
+        # Stage 1.5: O(1) exact single-token Pre-RoPE IR refinement over scale-aware top-M_coarse blocks
+        # (plus any caller-supplied extra_stage15_blocks, e.g., archive-wide Layer-0 rare-pair hits).
+        # Reuses the exact same (q_map, k_map) forward pass with K-only cold unpack (eliminates 1/B dilution).
+        extra_valid: list[int] = []
+        if extra_stage15_blocks:
+            extra_seen: set[int] = set()
+            for bi in extra_stage15_blocks:
+                bi_i = int(bi)
+                if 0 <= bi_i < n_tot and bi_i not in ex_set and bi_i not in extra_seen:
+                    extra_seen.add(bi_i)
+                    extra_valid.append(bi_i)
         n_avail = n_tot - sum(1 for ex in ex_set if 0 <= ex < n_tot)
         if (
             self.config.use_stage15_token_refine
-            and n_tot > int(self.config.stage1_top_m)
+            and (n_tot > int(self.config.stage1_top_m) or bool(extra_valid))
             and n_avail >= 4
             and float(self.config.stage15_blend_weight) > 0.0
         ):
@@ -1316,6 +1326,15 @@ class FoldReasoningEngine:
                     cand_ids.append(bi_i)
                 if len(cand_ids) >= m_coarse:
                     break
+            # Union caller-supplied archive-wide hits without evicting coarse top-M candidates
+            if extra_valid:
+                cap_tot = min(n_avail, m_coarse + 32)
+                for bi_i in extra_valid:
+                    if len(cand_ids) >= cap_tot:
+                        break
+                    if bi_i not in cand_seen:
+                        cand_seen.add(bi_i)
+                        cand_ids.append(bi_i)
 
             m_act = len(cand_ids)
             if m_act >= 2:
@@ -1394,6 +1413,8 @@ class FoldReasoningEngine:
                         u_bl = (1.0 - w15_u) * (comb_u / u_max)
                         u_bl[cand_arr] += w15_u * _norm_pos(u15_c)
                         comb_u = u_bl * u_max
+                    elif extra_valid and u_max <= 1e-12 and float(u15_c.max()) > 1e-12:
+                        comb_u[cand_arr] = _norm_pos(u15_c)
 
                     b_max = float(comb_b.max())
                     if b_max > 1e-12 and float(b15_c.max()) > 1e-12:
@@ -1401,6 +1422,8 @@ class FoldReasoningEngine:
                         b_bl = (1.0 - w15_b) * (comb_b / b_max)
                         b_bl[cand_arr] += w15_b * _norm_pos(b15_c)
                         comb_b = b_bl * b_max
+                    elif extra_valid and b_max <= 1e-12 and float(b15_c.max()) > 1e-12:
+                        comb_b[cand_arr] = _norm_pos(b15_c)
 
                     if ex_set:
                         for ex in ex_set:
