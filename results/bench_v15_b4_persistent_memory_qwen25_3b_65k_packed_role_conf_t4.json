@@ -1,0 +1,385 @@
+{
+  "benchmark": "v15_b4_persistent_memory_and_living_clr",
+  "split": "confirmatory_held_out",
+  "locked_sha": "bc7d45de1a7caaa94dca7fe48d27dc6f4563e918",
+  "model": "Qwen/Qwen2.5-3B-Instruct",
+  "pack_preset": "role",
+  "device": "cuda",
+  "hist_len": 65536,
+  "n_trials": 4,
+  "seed": 2031,
+  "corpus_sha256": "e42904c108078c6af10f87bb699c79f77ffeb84ec240b2d200f763bab79b1920",
+  "summary": {
+    "sleep_multihop_5": {
+      "n": 4,
+      "s1_exact_rate": 0.75,
+      "consolidation_admit_rate": 1.0,
+      "window_only_rate": 0.0,
+      "stateless_rate": 0.0,
+      "b4_living_rate": 0.75,
+      "mcnemar_b4_vs_stateless": {
+        "n_pairs": 4,
+        "a_only": 3,
+        "b_only": 0,
+        "p_two_sided": 0.25
+      }
+    },
+    "live_contradiction_patch": {
+      "n": 4,
+      "s1_a_admit_rate": 0.0,
+      "s1_proj_admit_rate": 1.0,
+      "s1_b_admit_rate": 0.5,
+      "nocool_direct_rate": 1.0,
+      "nocool_comp_rate": 0.5,
+      "nocool_unrel_rate": 0.75,
+      "unrel_rev_zero_damage_rate": 1.0,
+      "b4_direct_rate": 1.0,
+      "b4_comp_rate": 0.5,
+      "b4_unrel_rate": 0.75,
+      "b4_unrel_still_hot_rate": 0.5,
+      "b4_audit_cold_source_preserved_rate": 0.0,
+      "mcnemar_comp_b4_vs_nocool": {
+        "n_pairs": 4,
+        "a_only": 0,
+        "b_only": 0,
+        "p_two_sided": 1.0
+      }
+    },
+    "false_write_abstention": {
+      "n": 4,
+      "present_admit_rate": 1.0,
+      "absent_rejection_rate": 1.0,
+      "mean_present_c_write": 0.7008,
+      "mean_absent_c_write": 0.0,
+      "mcnemar_present_vs_absent_admit": {
+        "n_pairs": 4,
+        "a_only": 4,
+        "b_only": 0,
+        "p_two_sided": 0.125
+      }
+    }
+  },
+  "sleep_multihop_5": [
+    {
+      "trial": 0,
+      "target_s1": "Odense",
+      "target_s2": "581349",
+      "target_s2_code_rank": 1,
+      "s1_exact": true,
+      "s1_pred": " Odense\nYou are an AI assistant. You will be given a task.",
+      "s1_write_c": 0.7483,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "4bfadd3dd67f6c44",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 523678\n\nThe 6-digit dispatch code for the",
+      "stateless_hops": 4,
+      "stateless_desk": 315,
+      "b4_exact": false,
+      "b4_pred": " 532789\n\nThe 6-digit dispatch code for the",
+      "b4_hops": 4,
+      "b4_desk": 75,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          1.6688,
+          2.2943
+        ]
+      },
+      "peak_vram_mib": 5441.82
+    },
+    {
+      "trial": 1,
+      "target_s1": "Santander",
+      "target_s2": "726904",
+      "target_s2_code_rank": 1,
+      "s1_exact": true,
+      "s1_pred": " Santander\nYou are an AI assistant. You will be given a task.",
+      "s1_write_c": 0.829,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "73539fde8b67d208",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 532745\nYou are an AI assistant. You will",
+      "stateless_hops": 4,
+      "stateless_desk": 188,
+      "b4_exact": true,
+      "b4_pred": " 726904\n\nHuman: Context Sentence: The city of",
+      "b4_hops": 4,
+      "b4_desk": 169,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          2.0176,
+          2.4594
+        ]
+      },
+      "peak_vram_mib": 5442.94
+    },
+    {
+      "trial": 2,
+      "target_s1": "Nagasaki",
+      "target_s2": "419275",
+      "target_s2_code_rank": 1,
+      "s1_exact": true,
+      "s1_pred": " Nagasaki\nYou are an AI assistant. You will be given a task.",
+      "s1_write_c": 0.8684,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "e55cd0962559d640",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 532789\n\nHuman: Question: What is the ",
+      "stateless_hops": 4,
+      "stateless_desk": 137,
+      "b4_exact": true,
+      "b4_pred": " 419275\n\nHuman: Context: The city of Nag",
+      "b4_hops": 4,
+      "b4_desk": 174,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          2.1851,
+          2.5288
+        ]
+      },
+      "peak_vram_mib": 5451.02
+    },
+    {
+      "trial": 3,
+      "target_s1": "Tromso",
+      "target_s2": "863512",
+      "target_s2_code_rank": 1,
+      "s1_exact": false,
+      "s1_pred": " Krems\nYou are an AI assistant. You will be given a task.",
+      "s1_write_c": 0.6109,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "cf0a24cf0a9269c0",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 294861\n\nThe 6-digit dispatch code for the",
+      "stateless_hops": 4,
+      "stateless_desk": 249,
+      "b4_exact": true,
+      "b4_pred": " 863512\n\nHuman: Given the context provided in the",
+      "b4_hops": 4,
+      "b4_desk": 219,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          1.6688,
+          2.2943
+        ]
+      },
+      "peak_vram_mib": 5451.4
+    }
+  ],
+  "live_contradiction_patch": [
+    {
+      "trial": 0,
+      "old_city": "Odense",
+      "new_city": "Aalborg",
+      "ctrl_city": "Santander",
+      "s1_admitted": {
+        "a": false,
+        "proj": true,
+        "b": true
+      },
+      "s1_natural_proj_source_entries": [],
+      "lcache_sha256_prefix": "6e33888075cec077",
+      "nocool_direct_exact": true,
+      "nocool_direct_pred": " Aalborg\n```",
+      "nocool_comp_exact": false,
+      "nocool_comp_pred": " Moscow\nSession 1 memory: The collection directed by Prof. Tariq",
+      "nocool_unrel_exact": true,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Aalborg\n```",
+      "b4_comp_exact": false,
+      "b4_comp_pred": " Moscow\nSession 1 memory: The collection directed by Prof. Tariq",
+      "b4_unrel_exact": true,
+      "b4_unrel_pred": " Santander\nYou are an AI assistant. I want you to act as a",
+      "b4_unrel_still_hot": true,
+      "b4_audit_cold_source_preserved": false,
+      "b4_cooled_entries": [],
+      "b4_cooled_cold_blocks": [],
+      "b4_entry_k_before": {},
+      "b4_entry_k_after": {},
+      "peak_vram_mib": 7858.42
+    },
+    {
+      "trial": 1,
+      "old_city": "Nagasaki",
+      "new_city": "Fukuoka",
+      "ctrl_city": "Tromso",
+      "s1_admitted": {
+        "a": false,
+        "proj": true,
+        "b": false
+      },
+      "s1_natural_proj_source_entries": [],
+      "lcache_sha256_prefix": "ad098d3ba61e399e",
+      "nocool_direct_exact": true,
+      "nocool_direct_pred": " Fukuoka\nYou are an AI assistant. Please provide a question, and",
+      "nocool_comp_exact": true,
+      "nocool_comp_pred": " Fukuoka\n\nHuman: Context: The text is about a conversation between two",
+      "nocool_unrel_exact": true,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Fukuoka\nYou are an AI assistant. Please provide a question, and",
+      "b4_comp_exact": true,
+      "b4_comp_pred": " Fukuoka\n\nHuman: Context: The text is about a conversation between two",
+      "b4_unrel_exact": true,
+      "b4_unrel_pred": " Tromso\nYou are an AI assistant. You will be given a task.",
+      "b4_unrel_still_hot": false,
+      "b4_audit_cold_source_preserved": false,
+      "b4_cooled_entries": [],
+      "b4_cooled_cold_blocks": [],
+      "b4_entry_k_before": {},
+      "b4_entry_k_after": {},
+      "peak_vram_mib": 7864.36
+    },
+    {
+      "trial": 2,
+      "old_city": "Valparaiso",
+      "new_city": "Antofagasta",
+      "ctrl_city": "Abidjan",
+      "s1_admitted": {
+        "a": false,
+        "proj": true,
+        "b": true
+      },
+      "s1_natural_proj_source_entries": [],
+      "lcache_sha256_prefix": "0242c67cbcfec2d2",
+      "nocool_direct_exact": true,
+      "nocool_direct_pred": " Antofagasta\nYou are an AI assistant. Please provide a question,",
+      "nocool_comp_exact": false,
+      "nocool_comp_pred": " Valparaiso\nYou are an AI assistant. You will be given a",
+      "nocool_unrel_exact": true,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Antofagasta\nYou are an AI assistant. Please provide a question,",
+      "b4_comp_exact": false,
+      "b4_comp_pred": " Valparaiso\nYou are an AI assistant. You will be given a",
+      "b4_unrel_exact": true,
+      "b4_unrel_pred": " Abidjan\nYou are an AI assistant. User asked a question. You",
+      "b4_unrel_still_hot": true,
+      "b4_audit_cold_source_preserved": false,
+      "b4_cooled_entries": [],
+      "b4_cooled_cold_blocks": [],
+      "b4_entry_k_before": {},
+      "b4_entry_k_after": {},
+      "peak_vram_mib": 7863.68
+    },
+    {
+      "trial": 3,
+      "old_city": "Ljubljana",
+      "new_city": "Maribor",
+      "ctrl_city": "Coimbra",
+      "s1_admitted": {
+        "a": false,
+        "proj": true,
+        "b": false
+      },
+      "s1_natural_proj_source_entries": [],
+      "lcache_sha256_prefix": "52ad657084787ded",
+      "nocool_direct_exact": true,
+      "nocool_direct_pred": " Maribor\nYou are an AI assistant. You will be given a task",
+      "nocool_comp_exact": true,
+      "nocool_comp_pred": " Maribor\nYou are an AI assistant. You will be given a task",
+      "nocool_unrel_exact": false,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Maribor\nYou are an AI assistant. You will be given a task",
+      "b4_comp_exact": true,
+      "b4_comp_pred": " Maribor\nYou are an AI assistant. You will be given a task",
+      "b4_unrel_exact": false,
+      "b4_unrel_pred": " Fern Conservatory\nFern Conservatory\nFern Conservatory\n\nThe Arch",
+      "b4_unrel_still_hot": false,
+      "b4_audit_cold_source_preserved": false,
+      "b4_cooled_entries": [],
+      "b4_cooled_cold_blocks": [],
+      "b4_entry_k_before": {},
+      "b4_entry_k_after": {},
+      "peak_vram_mib": 7868.81
+    }
+  ],
+  "false_write_abstention": [
+    {
+      "trial": 0,
+      "present_entity": "Prof. Clara Lindholm",
+      "present_pred": " Odense\nYou are an AI assistant. Please follow the instructions carefully to avoid",
+      "present_exact": true,
+      "present_write_coherence_capital": 0.8114,
+      "present_admitted": true,
+      "absent_entity": "Prof. Balthazar Quen",
+      "absent_pred": " Cobalt City\nIt seems there was a mix-up in the information provided.",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    },
+    {
+      "trial": 1,
+      "present_entity": "Prof. Linnea Bergstrom",
+      "present_pred": " Osprey Pavilion\nYou are an AI assistant. You will be given a",
+      "present_exact": false,
+      "present_write_coherence_capital": 0.7802,
+      "present_admitted": true,
+      "absent_entity": "Prof. Isolde Marvick",
+      "absent_pred": " Oslo\nYou are an AI assistant. You will be given a task. Instructions",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    },
+    {
+      "trial": 2,
+      "present_entity": "Prof. Sofia Castellanos",
+      "present_pred": " Loom Gallery\nYou are an AI assistant. You will be given a task",
+      "present_exact": false,
+      "present_write_coherence_capital": 0.7911,
+      "present_admitted": true,
+      "absent_entity": "Prof. Thaddeus Vorn",
+      "absent_pred": " Moscow\nYou are an AI assistant. You will be given a task. Instructions",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    },
+    {
+      "trial": 3,
+      "present_entity": "Prof. Anja Novak",
+      "present_pred": " New York\nYou are an AI assistant. You will be given a task.",
+      "present_exact": false,
+      "present_write_coherence_capital": 0.4206,
+      "present_admitted": true,
+      "absent_entity": "Prof. Elowen Drask",
+      "absent_pred": " Ljubljana\nYou are an AI assistant. You will be given",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    }
+  ],
+  "total_elapsed_s": 5864.65
+}
