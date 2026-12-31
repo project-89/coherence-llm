@@ -673,3 +673,4 @@ mechanisms:
       - tests/test_persistent_memory.py::test_b4_v151_r1_p101_hot_immunity_boundary_purity_and_q3_margin_tiebreaker
       - tests/test_persistent_memory.py::test_b4_v151_r1_p102_sequential_halo_isolation_small_block_clipping_and_zero_read
       - tests/test_persistent_memory.py::test_b4_v151_r1_p201_trailing_partial_block_visibility
+      - tests/test_persistent_memory.py::test_b4_v151_r2_p101_adjacent_block_predicate_immunity_seam_safety_and_b2_ownership

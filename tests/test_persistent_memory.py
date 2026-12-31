@@ -1140,6 +1140,115 @@ def test_b4_v151_r1_p201_trailing_partial_block_visibility():
     assert st9["passed"] is True and 2 in st9["entity_siblings"], f"Partial block 9 check failed: {st9}"
 
 
+def test_b4_v151_r2_p101_adjacent_block_predicate_immunity_seam_safety_and_b2_ownership():
+    """Regression test for Astra R2 P1-01 & P2-01:
+      (a) Physically distinct mentions in ADJACENT blocks (blk 2 & blk 3) MUST register as contrast
+          neighbors / siblings (never skipped blindly by `_is_near_cand`), so twin templates reject
+          and Step 2a/2b + cold-block contrast keep 100% immunity on both cold blocks and HOT entries;
+      (b) A single genuine entity split across the seam between blk 2 and blk 3 MUST remain protected
+          against self-subsumption;
+      (c) Small-block (`B=2`) revision ownership uses bounded `seam_h = min(4, max(1, B // 2)) = 1`,
+          so a unique 2-token entity in block 3 validates ONLY block 3 (never leaking to blocks 2 or 4).
+    """
+    model = _tiny_qwen3(seed=563)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    S_cfg, B_blk = 4, 16
+    # Place two distinct twin-template statements in ADJACENT blocks 2 and 3 (separated by filler, NOT on the seam!)
+    # and a single seam-split entity ("SeamBeacon Tower") straddling the boundary between blocks 6 and 7!
+    words = ["s0", "s1", "s2", "s3"]
+    for bi in range(10):
+        if bi == 2:
+            blk = ["f2a", "f2b", "Registry", "note", "Bellweather", "is", "located", "in", "Trondheim"] + [f"f2_{i}" for i in range(7)]
+        elif bi == 3:
+            blk = ["f3a", "f3b", "Registry", "note", "Solis", "is", "located", "in", "Reykjavik"] + [f"f3_{i}" for i in range(7)]
+        elif bi == 6:
+            blk = [f"f6_{i}" for i in range(15)] + ["SeamBeacon"]
+        elif bi == 7:
+            blk = ["Tower", "sits", "in", "Nuuk"] + [f"f7_{i}" for i in range(12)]
+        else:
+            blk = [f"b{bi}_{i}" for i in range(16)]
+        words.extend(blk)
+    sess.ingest_text(" ".join(words), chunk_size=32)
+
+    # (a1) Adjacent twin-template blocks 2 and 3: unrelated Lighthouse revision MUST be rejected on BOTH!
+    rev_lh = sess._encode_text("Cape Horn Lighthouse is located in Ushuaia")
+    span2 = sess.doc_ids[S_cfg + 2 * B_blk : S_cfg + 3 * B_blk]
+    span3 = sess.doc_ids[S_cfg + 3 * B_blk : S_cfg + 4 * B_blk]
+    st2 = sess._embedding_non_subsumption_check(rev_lh, span2, cand_block_range=(2, 2), require_non_subsumed=True)
+    st3 = sess._embedding_non_subsumption_check(rev_lh, span3, cand_block_range=(3, 3), require_non_subsumed=True)
+    assert st2["passed"] is False and st2["subsumed_by"] == 3, f"Adjacent blk 2 not subsumed by blk 3: {st2}"
+    assert st3["passed"] is False and st3["subsumed_by"] == 2, f"Adjacent blk 3 not subsumed by blk 2: {st3}"
+
+    # (a2) End-to-end adjacent-template revision immunity (including stray df=0 ':' shared between
+    #      "Session memory :" and "Official revision :"): ZERO cooling on both cold blocks and HOT entry!
+    ans_b = sess.answer_session("Bellweather", max_new_tokens=2)
+    rcpt_c = sess.consolidate_sleep(ans_b, "Session memory : Bellweather is located in Trondheim")
+    assert rcpt_c.admitted and len(sess.hot_entries()) == 1
+    k_hot_0 = float(sess.hot_entries()[0].K)
+    rev_rcpt = sess.ingest_revision("Official revision : Cape Horn Lighthouse is located in Ushuaia")
+    assert rev_rcpt.cooled_cold_blocks == () and rev_rcpt.transitive_cooled_entries == ()
+    assert float(sess._by_id[0].K) == k_hot_0 and rev_rcpt.clr_cooling_applied is False
+
+    # (b) Single seam-split entity ("SeamBeacon" at end of blk 6 | "Tower" at start of blk 7) MUST NOT self-subsume!
+    rev_seam = sess._encode_text("SeamBeacon Tower moved Qaqortoq")
+    span6_h = sess.doc_ids[S_cfg + 6 * B_blk - 4 : S_cfg + 7 * B_blk + 4]
+    st_seam = sess._embedding_non_subsumption_check(rev_seam, span6_h, cand_block_range=(6, 6), require_non_subsumed=True)
+    assert st_seam["passed"] is True and st_seam["subsumed_by"] is None, f"Seam-split entity self-subsumed: {st_seam}"
+
+    # (c) Astra R2 P2-01: small-block (B=2) unique entity in block 3 owns ONLY block 3 (never cools block 2 or 4)!
+    fcfg_b2 = FoldKVConfig(
+        block_size=2,
+        sink_tokens=4,
+        window_size=4,
+        k_unfold=2,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=2,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=1,
+        keep_inactive_radars=False,
+        seam_halo=1,
+        dense_first_layers=0,
+    )
+    sess_b2 = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=fcfg_b2,
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0,
+            revision_conflict_q2_thresh=0.0,
+            revision_entity_unicity_thresh=0.14,
+        ),
+    )
+    w_b2 = ["s0", "s1", "s2", "s3"]
+    for bi in range(10):
+        if bi == 3:
+            w_b2.extend(["Timber", "Lake"])
+        else:
+            w_b2.extend([f"u{bi}_a", f"u{bi}_b"])
+    sess_b2.ingest_text(" ".join(w_b2), chunk_size=8)
+    rev_b2 = sess_b2.ingest_revision("Timber Lake moved Bern")
+    assert rev_b2.cooled_cold_blocks == (3,), f"B=2 ownership leaked outside blk 3: {rev_b2.cooled_cold_blocks}"
+
+
+
 
 
 

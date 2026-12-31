@@ -1173,6 +1173,7 @@ class LivingFoldSession:
         purity_thresh: float = (2.0 / 3.0) - 1e-6,
         allow_same_entity_siblings: bool = True,
         require_non_subsumed: bool = True,
+        subsumption_pairs_only: bool = False,
     ) -> dict[str, Any]:
         """Layer-0 embedding-manifold pair-rarity & Cross-Block Coupling Purity Law (zero strings/regex, O(1) VRAM).
 
@@ -1463,8 +1464,9 @@ class LivingFoldSession:
             cand_rare_in_probe = (sim_cp.amax(dim=-1).cpu().numpy() >= float(sim_thresh))
 
         if require_non_subsumed and m_rare_c:
+            pairs_sub = bool(subsumption_pairs_only and m_rare_pairs_c)
             for ex_idx, (m_ex, mp_ex) in enumerate(zip(extra_match_sets, extra_pair_sets)):
-                rem_tok = len(m_rare_c - m_ex)
+                rem_tok = 0 if pairs_sub else len(m_rare_c - m_ex)
                 rem_pair = len(m_rare_pairs_c - mp_ex)
                 rem_tot = rem_tok + rem_pair
                 if rem_tot < min_unique_vs_any:
@@ -1473,11 +1475,43 @@ class LivingFoldSession:
                     subsumed_by = f"extra_{ex_idx}"
                     break
             if subsumed_by is None and sim_uniq is not None and inv_idx is not None and n_tot > 1:
+                # Determine candidate core bounds and whether a rare probe match actually sits on either
+                # block seam edge (preserving 100% seam-split entity protection while allowing physically
+                # distinct mentions in immediate neighbor blocks `b0_c - 1` / `b1_c + 1` to participate in
+                # predicate subsumption, purity, surprisal, and symmetrized Q3 — `Astra R2 P1-01`!).
+                c_b0 = int(cand_block_range[0]) if cand_block_range is not None else None
+                c_b1 = int(cand_block_range[1]) if cand_block_range is not None else None
+                cand_hits_left_seam = False
+                cand_hits_right_seam = False
+                if c_b0 is not None and c_b1 is not None and m_rare_c:
+                    rare_arr = np.asarray(sorted(m_rare_c), dtype=np.int64)
+                    c_core_lo = max(0, c_b0 * B_blk)
+                    c_core_hi = min(L_body, (c_b1 + 1) * B_blk)
+                    l_inv = inv_idx[c_core_lo : min(c_core_hi, c_core_lo + seam_h)]
+                    l_inv = l_inv[l_inv >= 0]
+                    if l_inv.size > 0:
+                        cand_hits_left_seam = bool(np.any(sim_uniq[rare_arr][:, l_inv] >= float(sim_thresh)))
+                    r_inv = inv_idx[max(c_core_lo, c_core_hi - seam_h) : c_core_hi]
+                    r_inv = r_inv[r_inv >= 0]
+                    if r_inv.size > 0:
+                        cand_hits_right_seam = bool(np.any(sim_uniq[rare_arr][:, r_inv] >= float(sim_thresh)))
+
                 for bi in range(n_tot):
-                    if _is_near_cand(bi) or bi in ex_set:
+                    if bi in ex_set:
+                        continue
+                    if c_b0 is not None and c_b1 is not None and (c_b0 <= bi <= c_b1):
                         continue
                     # Strictly clip seam halo against ALL excluded blocks (`P1-02`, works for any block_size!)
                     b_lo, b_hi = _clip_body_span(bi * B_blk - seam_h, (bi + 1) * B_blk + seam_h, anchor_block=bi)
+                    adj_cut_l: int | None = None
+                    adj_cut_r: int | None = None
+                    if c_b0 is not None and c_b1 is not None:
+                        if bi == c_b0 - 1:
+                            adj_cut_l = max(0, c_b0 * B_blk - (seam_h if cand_hits_left_seam else 0))
+                            b_hi = min(b_hi, adj_cut_l)
+                        elif bi == c_b1 + 1:
+                            adj_cut_r = min(L_body, (c_b1 + 1) * B_blk + (seam_h if cand_hits_right_seam else 0))
+                            b_lo = max(b_lo, adj_cut_r)
                     if b_hi <= b_lo:
                         continue
                     span_inv = inv_idx[b_lo:b_hi]
@@ -1488,7 +1522,7 @@ class LivingFoldSession:
                     sim_bi = sim_uniq[:, span_inv]  # [Lp, span_len]
                     bm_i = sim_bi.max(axis=-1)
                     m_b = {int(i) for i in range(len(p_ids)) if bm_i[i] >= float(sim_thresh)}
-                    rem_tok = len(m_rare_c - m_b)
+                    rem_tok = 0 if pairs_sub else len(m_rare_c - m_b)
                     rem_pair = 0
                     if m_rare_pairs_c and span_inv.size >= 2:
                         hit_bi = sim_bi >= float(sim_thresh)
@@ -1510,12 +1544,35 @@ class LivingFoldSession:
                         break
 
                     # Apply Cross-Block Coupling Purity Law pi(c, bi; P) = |S_in| / (|S_in| + |S_out|)
-                    # over sentence-complete, excluded-clipped spans:
+                    # over physically disjoint, excluded-clipped spans:
                     _ensure_cand_rare_table()
                     if cand_rare_sim_uniq is not None and cand_rare_in_probe is not None:
                         p_lo, p_hi = _clipped_purity_bounds(bi, bi, anchor=bi)
-                        if cand_ctx_bounds is not None and p_hi > p_lo:
-                            # Never count the same physical positions inside `cand_ctx_bounds` as cross-block sharing!
+                        in_c_side: np.ndarray | None = None
+                        if adj_cut_l is not None:
+                            # Immediate left neighbor: strictly separate `bi` (< adj_cut_l) from `c` (>= adj_cut_l)
+                            p_hi = min(p_hi, adj_cut_l)
+                            if cand_ctx_bounds is not None:
+                                c_s_lo = max(cand_ctx_bounds[0], adj_cut_l)
+                                c_s_hi = cand_ctx_bounds[1]
+                                if c_s_hi > c_s_lo:
+                                    cs_inv = inv_idx[c_s_lo:c_s_hi]
+                                    cs_inv = cs_inv[cs_inv >= 0]
+                                    if cs_inv.size > 0:
+                                        in_c_side = cand_rare_sim_uniq[:, cs_inv].max(axis=-1) >= float(sim_thresh)
+                        elif adj_cut_r is not None:
+                            # Immediate right neighbor: strictly separate `c` (< adj_cut_r) from `bi` (>= adj_cut_r)
+                            p_lo = max(p_lo, adj_cut_r)
+                            if cand_ctx_bounds is not None:
+                                c_s_lo = cand_ctx_bounds[0]
+                                c_s_hi = min(cand_ctx_bounds[1], adj_cut_r)
+                                if c_s_hi > c_s_lo:
+                                    cs_inv = inv_idx[c_s_lo:c_s_hi]
+                                    cs_inv = cs_inv[cs_inv >= 0]
+                                    if cs_inv.size > 0:
+                                        in_c_side = cand_rare_sim_uniq[:, cs_inv].max(axis=-1) >= float(sim_thresh)
+                        elif cand_ctx_bounds is not None and p_hi > p_lo:
+                            # Non-adjacent neighbor: never count physical positions inside `cand_ctx_bounds`!
                             c_lo, c_hi = cand_ctx_bounds
                             if p_lo < c_lo:
                                 p_hi = min(p_hi, c_lo)
@@ -1530,6 +1587,8 @@ class LivingFoldSession:
                             purity_bi = 0.0
                         else:
                             shared_bi = cand_rare_sim_uniq[:, p_span_inv].max(axis=-1) >= float(sim_thresh)
+                            if in_c_side is not None:
+                                shared_bi = shared_bi & in_c_side
                             s_in = int(np.sum(shared_bi & cand_rare_in_probe))
                             s_out = int(np.sum(shared_bi & (~cand_rare_in_probe)))
                             purity_bi = float(s_in / (s_in + s_out)) if (s_in + s_out) > 0 else 0.0
@@ -1662,14 +1721,15 @@ class LivingFoldSession:
         cands = sorted(set(int(b) for b in cand_blocks if not (excluded_blocks and int(b) in excluded_blocks)))
         if len(cands) <= 1 or not self.engine.q3_layers:
             return cands[: max(1, int(self.config.revision_max_cold_blocks))]
+        cand_set = set(cands)
         S_cfg = len(sink_ids)
         B_blk = int(self.cache.fold_config.block_size)
         L_doc = len(self.doc_ids)
         halo = max(0, int(self.engine.config.seam_halo))
         valid_spans: list[tuple[int, list[int]]] = []
         for bi in cands:
-            lo = max(S_cfg, S_cfg + bi * B_blk - halo)
-            hi = min(L_doc, S_cfg + (bi + 1) * B_blk + halo)
+            lo = max(S_cfg, S_cfg + bi * B_blk - (0 if (bi - 1) in cand_set else halo))
+            hi = min(L_doc, S_cfg + (bi + 1) * B_blk + (0 if (bi + 1) in cand_set else halo))
             lo, hi = self.engine._clip_span_against_excluded(
                 lo,
                 hi,
@@ -1855,9 +1915,12 @@ class LivingFoldSession:
         excl_now = self.cooled_cold_blocks()
         unicity_thresh = float(self.config.revision_entity_unicity_thresh)
 
-        def _block_span_tokens(bi: int, halo_n: int = 4) -> list[int]:
-            lo = max(S_cfg, S_cfg + int(bi) * B_blk - halo_n)
-            hi = min(L_doc, S_cfg + (int(bi) + 1) * B_blk + halo_n)
+        rev_seam_h = min(4, max(1, B_blk // 2))
+
+        def _block_span_tokens(bi: int, halo_n: int | None = None) -> list[int]:
+            h = rev_seam_h if halo_n is None else min(int(halo_n), rev_seam_h)
+            lo = max(S_cfg, S_cfg + int(bi) * B_blk - h)
+            hi = min(L_doc, S_cfg + (int(bi) + 1) * B_blk + h)
             lo, hi = self.engine._clip_span_against_excluded(
                 lo,
                 hi,
@@ -1946,11 +2009,12 @@ class LivingFoldSession:
                                 loc_i = c2.index(blk_id)
                                 st_u = self._embedding_non_subsumption_check(
                                     rev_toks,
-                                    _block_span_tokens(blk_id, halo_n=4),
+                                    _block_span_tokens(blk_id),
                                     cand_block_range=(blk_id, blk_id),
                                     excluded_blocks=excl_now,
                                     min_pair_excess=max(0.25, unicity_thresh),
                                     require_non_subsumed=True,
+                                    subsumption_pairs_only=True,
                                 )
                                 if st_u["passed"]:
                                     verified_meta.append((int(blk_id), float(e2[loc_i]), list(st_u["entity_siblings"])))
@@ -1990,11 +2054,12 @@ class LivingFoldSession:
                         else:
                             st_u0 = self._embedding_non_subsumption_check(
                                 rev_toks,
-                                _block_span_tokens(bi0, halo_n=4),
+                                _block_span_tokens(bi0),
                                 cand_block_range=(bi0, bi0),
                                 excluded_blocks=excl_now,
                                 min_pair_excess=max(0.25, unicity_thresh),
                                 require_non_subsumed=True,
+                                subsumption_pairs_only=True,
                             )
                             if st_u0["passed"]:
                                 cand_cold_pick = [bi0]
@@ -2067,6 +2132,7 @@ class LivingFoldSession:
                         min_pair_excess=max(0.40, unicity_thresh),
                         allow_same_entity_siblings=False,
                         require_non_subsumed=True,
+                        subsumption_pairs_only=True,
                     )
                     if st_h["passed"]:
                         direct_conflicts.add(e.entry_id)
