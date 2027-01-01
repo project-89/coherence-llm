@@ -613,7 +613,7 @@ mechanisms:
       - tests/test_foldcore_archive_organism_receipts.py::test_locked_organism_summary_and_disjoint_histories
 
   - id: persistent-working-memory-v15
-    name: Persistent Multi-Session Working Memory, Fine-Grained Revision Lookup & Cross-Block Coupling Purity Law (v1.5 / v1.5.1)
+    name: Persistent Multi-Session Working Memory, Fine-Grained Revision Lookup, Subject Isolation & Living CLR Cavity Bifurcation (v1.5 / v1.5.1 / v1.5.2)
     status: PRELIMINARY / EXPLORATORY
     symbols:
       - coherence_llm.living.LivingFoldSession
@@ -623,19 +623,19 @@ mechanisms:
     formal_backing:
       status: PROVEN_ALGEBRAIC_AND_CLR_LAWS
       notes: >
-        Lean 4 proves BOTH idealized v1.5 failure modes: (1) finite-dim 1/B coarse centroid dilution
-        inversion and unpadded (erase b_1) two-mention unicity collapse (runtime compute_block_unicity
-        uses pad=1, suppressing adjacent blocks only, not distant co-mentions); (2) strict pairwise
-        rare-set mutual-subsumption deadlock plus exact token-bijection (sigma : U equiv U) invariance
-        of couplingPurity and PassesPurityLaw (showing S_out = empty complete-predicate ties require
-        semantic/surprisal asymmetry). Lean 4 then proves BOTH idealized v1.5.1 recovery laws:
-        (3) dilution-free token-max scoring, set-union membership retention for any hit b* (runtime
-        top-k truncation is governed separately by candidate budget), and PR=2 two-mention basin
-        concentration 1 - 8/N > 0 for N >= 9; (4) Cross-Block Coupling Purity pi = |S_in|/(|S_in|+|S_out|)
-        at boundary tau = 2/3 paired with Q3 semantic asymmetry & Shannon surprisal tie-breakers and
-        Foundation.Rung0.clrDrift equilibrium zero-drift + c = 0 Euler contraction (witnessed in
-        Theorem 5 with literal runtime CLR parameters eta = 0.65, r = 6.92, attainable c_keep = 1
-        fixed point via scha_fixed_point_exists, and c = 0 step 12/5 -> 3372/1730).
+        Lean 4 proves both v1.5 and v1.5.1 failure modes and their corresponding v1.5.1/v1.5.2
+        recovery laws: (1) finite-dim 1/B coarse centroid dilution inversion and unpadded (erase b_1)
+        two-mention unicity collapse; (2) strict pairwise rare-set mutual-subsumption deadlock plus
+        exact token-bijection (sigma : U equiv U) invariance of couplingPurity and PassesPurityLaw;
+        (3) dilution-free token-max scoring, set-union membership retention, and PR=2 two-mention
+        basin concentration 1 - 8/N > 0 for N >= 9; (4) Cross-Block Coupling Purity pi = |S_in|/(|S_in|+|S_out|)
+        at boundary tau = 2/3 paired with Q3 semantic asymmetry, Shannon surprisal tie-breakers, and
+        Foundation.Rung0.clrDrift equilibrium zero-drift + c = 0 Euler contraction; (5) v1.5.2 failure
+        and recovery laws proving seam-halo shadow Q3 self-margin collapse & mis-selection vs
+        core-ownership shadow elimination, trailing new-value echo & partial-entity sub-span hijack vs
+        antecedent-subject partition and contiguous high-surprisal boundary completeness, and unclamped
+        focus-window spillover & twin-template Q2 capture vs coherence-clamped focus windows and
+        unconditional living CLR cavity bifurcation at c* = 4/r via R0(K)/K < 1/2 (Bessel.scha_sharp).
         Empirical LLM retrieval accuracy, BPE tokenization statistics, and GPU latency are established
         separately by audited benchmark receipts (distinguishing regression re-evaluation on matched
         16K/65K worlds from fresh extreme-length 131K checks), never rounded up to Lean-proven.
@@ -654,6 +654,21 @@ mechanisms:
           kind: proven
         - decl: Foundation.Rung0.PersistentMemoryRevisionAndCoMentionLaws.persistent_memory_v151_concrete_nonvacuity_witness
           file: Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryShadowSubjectAndWavefrontLaws.seam_halo_shadow_injection_and_q3_margin_collapse_failure
+          file: Foundation/Rung0_Substrate/PersistentMemoryShadowSubjectAndWavefrontLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryShadowSubjectAndWavefrontLaws.trailing_value_echo_and_partial_entity_hijack_failure
+          file: Foundation/Rung0_Substrate/PersistentMemoryShadowSubjectAndWavefrontLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryShadowSubjectAndWavefrontLaws.unclamped_focus_spillover_and_template_capture_failure
+          file: Foundation/Rung0_Substrate/PersistentMemoryShadowSubjectAndWavefrontLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryShadowSubjectAndWavefrontLaws.core_owned_shadow_free_subject_isolated_wavefront_recovery_law
+          file: Foundation/Rung0_Substrate/PersistentMemoryShadowSubjectAndWavefrontLaws.lean
+          kind: proven
+        - decl: Foundation.Rung0.PersistentMemoryShadowSubjectAndWavefrontLaws.persistent_memory_v152_concrete_nonvacuity_witness
+          file: Foundation/Rung0_Substrate/PersistentMemoryShadowSubjectAndWavefrontLaws.lean
           kind: proven
         - decl: Foundation.Rung0.clrDrift_eq_neg_grad_vonMisesPotential
           file: Foundation/Rung0_Substrate/CLR.lean
@@ -677,3 +692,4 @@ mechanisms:
       - tests/test_persistent_memory.py::test_b4_v151_r1_p102_sequential_halo_isolation_small_block_clipping_and_zero_read
       - tests/test_persistent_memory.py::test_b4_v151_r1_p201_trailing_partial_block_visibility
       - tests/test_persistent_memory.py::test_b4_v151_r2_p101_adjacent_block_predicate_immunity_seam_safety_and_b2_ownership
+      - tests/test_persistent_memory.py::test_b4_v152_core_ownership_shadow_dedup_value_echo_partial_hijack_and_clamped_focus

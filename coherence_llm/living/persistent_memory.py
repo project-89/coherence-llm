@@ -1045,6 +1045,7 @@ class LivingFoldSession:
         bath_ceil_thresh: float = 0.85,
         min_pair_excess: float = 0.25,
         max_candidates: int = 16,
+        is_revision_probe: bool = False,
     ) -> list[int]:
         """Archive-wide O(1)-VRAM Layer-0 rare adjacent-pair scanner bypassing 1/B coarse centroid dilution.
 
@@ -1124,6 +1125,17 @@ class LivingFoldSession:
                 continue
             if int(df_non_adj[i]) > pair_partner_df_cap or int(df_non_adj[i + 1]) > pair_partner_df_cap:
                 continue
+            # On declarative revisions (`v1.5.2`, Theorem 4(b)), skip terminal-tail pairs sitting
+            # after an unmatched archive-absent subject separated by common predicate tokens
+            # so literary echoes of the newly asserted value never crowd the Layer-0 shortlist.
+            if is_revision_probe and len(p_ids) >= 4 and (i + 1) >= (len(p_ids) - 2):
+                has_absent_before = any(
+                    int(df_non_adj[j]) == 0
+                    and any(int(df_non_adj[k]) > max_rare_df for k in range(j + 1, i))
+                    for j in range(max(0, i - 1))
+                )
+                if has_absent_before:
+                    continue
             hit_p = hit_u[i, inv_v0] & hit_u[i + 1, inv_v1]
             if not np.any(hit_p):
                 continue
@@ -1174,6 +1186,7 @@ class LivingFoldSession:
         allow_same_entity_siblings: bool = True,
         require_non_subsumed: bool = True,
         subsumption_pairs_only: bool = False,
+        is_revision_probe: bool = False,
     ) -> dict[str, Any]:
         """Layer-0 embedding-manifold pair-rarity & Cross-Block Coupling Purity Law (zero strings/regex, O(1) VRAM).
 
@@ -1380,10 +1393,126 @@ class LivingFoldSession:
                 pair_peak = p_ex
             if p_ex >= float(min_pair_excess):
                 m_rare_pairs_c.add(int(i))
-        has_rare_pair = bool(pair_peak >= float(min_pair_excess))
+
+        # 1b. v1.5.2 Subject-Isolated Completeness & Core-Ownership Laws (`Theorem 4(a)-(b)`):
+        #     (i) When checking a candidate cold block range, verify its OWN un-haloed core contains
+        #         at least one matched rare token (eliminating pure seam-halo shadows like blk 170/368!);
+        #     (ii) On revision probes (`is_revision_probe=True`), exclude trailing-value-only echoes
+        #          (`Orkney -> Cadiz`) and partial-entity sub-span hijacks (`Shetland` when adjacent
+        #          `' Radio'` is unmatched, archive-rare/absent, and >= 7.5 nats!).
+        nll_p_cached: np.ndarray | None = None
+        nll_p_computed = False
+
+        def _get_probe_nll() -> np.ndarray | None:
+            nonlocal nll_p_cached, nll_p_computed
+            if not nll_p_computed:
+                nll_p_computed = True
+                nll_p_cached = self._probe_token_surprisal(p_ids)
+            return nll_p_cached
+
+        m_rare_c = {int(i) for i in range(len(p_ids)) if rare_mask[i]}
+        if is_revision_probe and m_rare_pairs_c:
+            nll_p = _get_probe_nll()
+            kept_pairs: set[int] = set()
+            for pi in sorted(m_rare_pairs_c):
+                # Maximal truly contiguous matched span [a, b] in candidate via adjacent pair_m
+                # (prevents stray unrelated prose tokens like ' has' elsewhere in the block from
+                # bridging `[a, b]` past the real entity boundary onto an unrelated verb/adverb!).
+                a = int(pi)
+                while a > 0 and float(pair_m[a - 1]) >= float(sim_thresh):
+                    a -= 1
+                b = int(pi) + 1
+                while b < len(pair_m) and float(pair_m[b]) >= float(sim_thresh):
+                    b += 1
+                # (a) Trailing new-value echo exclusion (`P_val` slot at terminal tail with unmatched
+                #     archive-absent subject strictly before `a` separated by common predicate tokens)
+                if len(p_ids) >= 4 and b >= (len(p_ids) - 2):
+                    has_unmatched_subj = False
+                    for j in range(max(0, a - 1)):
+                        if int(df_non_adj[j]) == 0 and float(cm[j]) < float(sim_thresh):
+                            if nll_p is None or float(nll_p[j]) >= 7.5:
+                                if any(int(df_non_adj[k]) > max_rare_df for k in range(j + 1, a)):
+                                    has_unmatched_subj = True
+                                    break
+                    if has_unmatched_subj:
+                        continue
+                # (b) Contiguous subject-span completeness (`v1.5.2`, Theorem 4(b)): reject partial-entity
+                #     or predicate-only hijacks if an immediately adjacent unmatched rare/absent token
+                #     (`a - 1` or `b + 1`) carries entity-level surprisal (`>= 7.5` nats), or if a low-entropy
+                #     BPE suffix (`nll < 4.0`, `df == 0`, e.g. `'ighthouse'` in `'Cape Horn Lighthouse'`)
+                #     extends across contiguous `df == 0` unmatched tokens to an entity root (`>= 7.5` nats)!
+                if nll_p is not None and nll_p.size == len(p_ids):
+                    partial_hijack = False
+                    # Right boundary `b + 1` (e.g. 'Shetland' followed by unmatched ' Radio' at 9.65 nats)
+                    if (b + 1) < len(p_ids):
+                        rk = b + 1
+                        if (
+                            float(cm[rk]) < float(sim_thresh)
+                            and int(df_non_adj[rk]) <= max_rare_df
+                            and float(nll_p[rk]) >= 7.5
+                        ):
+                            partial_hijack = True
+                    # Left boundary `a - 1` (direct entity token >= 7.5 nats, OR low-entropy BPE suffix
+                    # `nll < 4.0, df == 0` walked left across contiguous unmatched `df == 0` tokens!)
+                    if (not partial_hijack) and (a - 1) >= 0:
+                        lk = a - 1
+                        if float(cm[lk]) < float(sim_thresh) and int(df_non_adj[lk]) <= max_rare_df:
+                            if float(nll_p[lk]) >= 7.5:
+                                partial_hijack = True
+                            elif int(df_non_adj[lk]) == 0 and float(nll_p[lk]) < 4.0:
+                                step_l = 0
+                                k_cur = lk - 1
+                                while (
+                                    k_cur >= 0
+                                    and step_l < 3
+                                    and float(cm[k_cur]) < float(sim_thresh)
+                                    and int(df_non_adj[k_cur]) == 0
+                                ):
+                                    if float(nll_p[k_cur]) >= 7.5:
+                                        partial_hijack = True
+                                        break
+                                    k_cur -= 1
+                                    step_l += 1
+                    if partial_hijack:
+                        continue
+                kept_pairs.add(int(pi))
+            m_rare_pairs_c = kept_pairs
+            if not m_rare_pairs_c:
+                pair_peak = 0.0
+
+        # Core-ownership target token set: strictly the rare token(s) belonging to the verified
+        # matched rare pair(s) (never a higher-df partner like 'Archive' or stray header token!).
+        pair_rare_toks = {int(t) for pi in m_rare_pairs_c for t in (pi, pi + 1) if int(t) in m_rare_c}
+        core_check_toks = (
+            pair_rare_toks
+            if pair_rare_toks
+            else ({int(t) for pi in m_rare_pairs_c for t in (pi, pi + 1)} if m_rare_pairs_c else set(m_rare_c))
+        )
+        if (
+            cand_block_range is not None
+            and core_check_toks
+            and sim_uniq is not None
+            and inv_idx is not None
+            and n_tot > 0
+        ):
+            c_b0_own = max(0, int(cand_block_range[0]))
+            c_b1_own = min(n_tot - 1, int(cand_block_range[1]))
+            own_lo = c_b0_own * B_blk
+            own_hi = min(L_body, (c_b1_own + 1) * B_blk)
+            own_inv = inv_idx[own_lo:own_hi] if own_hi > own_lo else np.zeros(0, dtype=np.int64)
+            if np.any(own_inv < 0):
+                own_inv = own_inv[own_inv >= 0]
+            rare_arr_own = np.asarray(sorted(core_check_toks), dtype=np.int64)
+            if own_inv.size == 0 or not bool(np.any(sim_uniq[rare_arr_own][:, own_inv] >= float(sim_thresh))):
+                # Pure seam-halo shadow (`R_core(c) ∩ P_subj = ∅`) — never an independent owner!
+                m_rare_c = set()
+                m_rare_pairs_c = set()
+                core_check_toks = set()
+                pair_peak = 0.0
+
+        has_rare_pair = bool(m_rare_pairs_c and pair_peak >= float(min_pair_excess))
 
         # 2. Cross-Block Coupling Purity Law (Theorem 4):
-        m_rare_c = {int(i) for i in range(len(p_ids)) if rare_mask[i]}
         subsumed_by: int | str | None = None
         min_unique_vs_any = len(m_rare_c)
         coupling_purity_min: float | None = None
@@ -1537,6 +1666,19 @@ class LivingFoldSession:
                             min_unique_vs_any = rem_tot
                         continue
 
+                    # Core-Ownership Law (`v1.5.2`, Theorem 4(a)): a contrast block `bi` may subsume
+                    # or register as an independent sibling ONLY if `bi`'s OWN un-haloed core contains
+                    # at least one matched rare-pair token (`R_core(bi) ∩ P_subj != empty`), eliminating
+                    # phantom halo shadows (`blk 170` next to `171`, `blk 368` next to `367`)!
+                    bi_core_lo = bi * B_blk
+                    bi_core_hi = min(L_body, (bi + 1) * B_blk)
+                    bi_core_inv = inv_idx[bi_core_lo:bi_core_hi] if bi_core_hi > bi_core_lo else np.zeros(0, dtype=np.int64)
+                    if np.any(bi_core_inv < 0):
+                        bi_core_inv = bi_core_inv[bi_core_inv >= 0]
+                    rare_arr_bi = np.asarray(sorted(core_check_toks), dtype=np.int64)
+                    if bi_core_inv.size == 0 or not bool(np.any(sim_uniq[rare_arr_bi][:, bi_core_inv] >= float(sim_thresh))):
+                        continue
+
                     # Block `bi` covers `m_rare_c` and `m_rare_pairs_c`!
                     if not allow_same_entity_siblings:
                         min_unique_vs_any = 0
@@ -1608,7 +1750,7 @@ class LivingFoldSession:
         # matched rare pair(s) so complete generic predicates like 'is located in' (1.8 nats, ratio 0.14)
         # cannot masquerade as repeated entities (`Astra R1 P1-01`).
         if subsumed_by is None and has_rare_pair and entity_siblings and m_rare_pairs_c:
-            nll_p = self._probe_token_surprisal(p_ids)
+            nll_p = _get_probe_nll()
             if nll_p is not None and nll_p.size >= 2:
                 mx_pair_nll = max(0.5 * (float(nll_p[pi]) + float(nll_p[pi + 1])) for pi in m_rare_pairs_c)
                 mx_probe_nll = max(float(nll_p.max()), 1e-6)
@@ -1946,6 +2088,7 @@ class LivingFoldSession:
                     excluded_blocks=excl_now or None,
                     min_pair_excess=max(0.25, unicity_thresh),
                     max_candidates=16,
+                    is_revision_probe=True,
                 )
                 if unicity_thresh > 0.0
                 else []
@@ -2015,6 +2158,7 @@ class LivingFoldSession:
                                     min_pair_excess=max(0.25, unicity_thresh),
                                     require_non_subsumed=True,
                                     subsumption_pairs_only=True,
+                                    is_revision_probe=True,
                                 )
                                 if st_u["passed"]:
                                     verified_meta.append((int(blk_id), float(e2[loc_i]), list(st_u["entity_siblings"])))
@@ -2026,17 +2170,37 @@ class LivingFoldSession:
                                     if idx_v == 0 or sc_v >= 0.20 * mx_v
                                 ]
                                 verified_blks = [bi_v for bi_v, _ in kept]
+                                sib_map = {bi_v: set(sibs_v) for bi_v, sibs_v in kept}
                                 all_sib_rescued = all(bool(sibs_v) for _, sibs_v in kept)
-                                q3_cands = list(verified_blks)
+                                q3_cands: list[int] = []
+                                for bi_v in verified_blks:
+                                    # Deduplicate adjacent non-sibling halves of a single seam-split mention
+                                    # while keeping genuine adjacent distinct mentions (`Astra R2 P1-01`).
+                                    if any(
+                                        abs(bi_v - prev_b) == 1
+                                        and (bi_v not in sib_map.get(prev_b, set()))
+                                        and (prev_b not in sib_map.get(bi_v, set()))
+                                        for prev_b in q3_cands
+                                    ):
+                                        continue
+                                    q3_cands.append(int(bi_v))
                                 if all_sib_rescued:
-                                    # Ensure sibling blocks enter Q3 together so symmetric twin-predicate
+                                    # Ensure core-owned sibling blocks enter Q3 together so symmetric twin-predicate
                                     # ties fail closed via Q3 semantic asymmetry (`Astra R1 P1-01`).
-                                    for _, sibs_v in kept:
+                                    for bi_v, sibs_v in kept:
                                         for sb in sibs_v:
-                                            if sb not in excl_now and sb not in q3_cands and len(q3_cands) < 6:
-                                                q3_cands.append(int(sb))
+                                            if sb in excl_now or sb in q3_cands or len(q3_cands) >= 6:
+                                                continue
+                                            # Never inject an adjacent shadow of an already-listed Q3 block
+                                            # unless `sb` is explicitly that block's distinct sibling (`Astra R2`).
+                                            if any(
+                                                abs(int(sb) - prev_b) == 1 and int(sb) not in sib_map.get(prev_b, set())
+                                                for prev_b in q3_cands
+                                            ):
+                                                continue
+                                            q3_cands.append(int(sb))
                                 vocab_n = int(self.model.get_input_embeddings().weight.shape[0])
-                                req_q3_margin = 0.22 if (all_sib_rescued and vocab_n >= 1024) else 0.0
+                                req_q3_margin = 0.12 if (all_sib_rescued and vocab_n >= 1024) else 0.0
                                 cand_cold_pick = self._q3_select_contradicted_cold_blocks(
                                     rev_toks,
                                     q3_cands,
@@ -2060,6 +2224,7 @@ class LivingFoldSession:
                                 min_pair_excess=max(0.25, unicity_thresh),
                                 require_non_subsumed=True,
                                 subsumption_pairs_only=True,
+                                is_revision_probe=True,
                             )
                             if st_u0["passed"]:
                                 cand_cold_pick = [bi0]
@@ -2133,6 +2298,7 @@ class LivingFoldSession:
                         allow_same_entity_siblings=False,
                         require_non_subsumed=True,
                         subsumption_pairs_only=True,
+                        is_revision_probe=True,
                     )
                     if st_h["passed"]:
                         direct_conflicts.add(e.entry_id)

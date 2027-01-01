@@ -2291,21 +2291,30 @@ class FoldReasoningEngine:
                                     src_wake.add(sb + 1)
                         local_ex = base_excluded | src_wake | {v for v in visited if v >= 0} | {v for v in delib_rejected if v >= 0}
                     else:
-                        if src in peak_pos_by_blk and (self.config.focus_probe_left > 0 or self.config.focus_probe_right > 0):
-                            # Pure-geometry Q2 attention-focused bridge clause window (eliminates surrounding filler prose!)
+                        s_b, e_b = self._block_token_span(
+                            cache,
+                            src,
+                            L_doc,
+                            probe_layers=probe_layers,
+                            for_probe=True,
+                            peak_doc_pos=peak_pos_by_blk.get(src),
+                            snap_cache=snap_cache,
+                        )
+                        if (
+                            src in peak_pos_by_blk
+                            and (self.config.focus_probe_left > 0 or self.config.focus_probe_right > 0)
+                            and e_b > s_b
+                        ):
+                            # Coherence-clamped Q2 focus window (`v1.5.2`, Theorem 4(c)): focuses around
+                            # peak `pk_p` without EVER crossing Phase-B3 coherence boundaries `[s_b, e_b)`!
                             pk_p = int(peak_pos_by_blk[src])
-                            s_p = max(S_cfg, pk_p - int(self.config.focus_probe_left))
-                            e_p = min(L_doc, pk_p + int(self.config.focus_probe_right))
+                            if s_b <= pk_p < e_b:
+                                s_p = max(s_b, pk_p - int(self.config.focus_probe_left))
+                                e_p = min(e_b, pk_p + int(self.config.focus_probe_right))
+                            else:
+                                s_p, e_p = s_b, e_b
                         else:
-                            s_p, e_p = self._block_token_span(
-                                cache,
-                                src,
-                                L_doc,
-                                probe_layers=probe_layers,
-                                for_probe=True,
-                                peak_doc_pos=peak_pos_by_blk.get(src),
-                                snap_cache=snap_cache,
-                            )
+                            s_p, e_p = s_b, e_b
                         s_p, e_p = self._clip_span_against_excluded(
                             s_p, e_p, excluded_blocks=base_excluded, S_cfg=S_cfg, B_blk=B_blk, L_doc=L_doc, anchor_block=src
                         )
@@ -2341,7 +2350,8 @@ class FoldReasoningEngine:
                         cache, sink_ids, probe_toks, probe_layers=probe_layers, excluded=local_ex
                     )
                     ord_uh = [int(i) for i in np.argsort(-uh, kind="mergesort").tolist() if int(i) not in local_ex and uh[int(i)] > 0.0]
-                    if not ord_uh:
+                    ord_bh = [int(i) for i in np.argsort(-bh, kind="mergesort").tolist() if int(i) not in local_ex and bh[int(i)] > 0.0]
+                    if not ord_uh and not ord_bh:
                         telemetry.append(
                             WaveStepTelemetry(
                                 wave=wave_idx, source_block=src, picked_blocks=(), pr=1.0, margin=0.0, peak=0.0, raw_peak=0.0, halted_leaf=True
@@ -2349,8 +2359,17 @@ class FoldReasoningEngine:
                         )
                         continue
 
-                    top_m_h = min(int(self.config.stage1_top_m), len(ord_uh))
-                    cands_h_in = ord_uh[:top_m_h]
+                    n_cand_pool = len(set(ord_uh) | set(ord_bh))
+                    top_m_h = min(int(self.config.stage1_top_m), n_cand_pool)
+                    half_mh = max(1, (top_m_h + 1) // 2)
+                    cands_h_in: list[int] = []
+                    seen_h: set[int] = set()
+                    for bi_h in ord_uh[:half_mh] + ord_bh[:top_m_h] + ord_uh[:top_m_h]:
+                        if bi_h not in seen_h:
+                            seen_h.add(bi_h)
+                            cands_h_in.append(bi_h)
+                        if len(cands_h_in) >= top_m_h:
+                            break
                     unvisited_hot = [
                         (vid, toks_h, kv)
                         for vid, toks_h, kv in hot_virtual_entries
@@ -2409,10 +2428,13 @@ class FoldReasoningEngine:
                         )
                         continue
 
-                    # Adaptive branching: 1 crisp pick when margin is sharp, 2 when unsettled on intermediate hops
+                    # Adaptive branching (`v1.5.2`, Theorem 4(c)): when living CLR distillation is active,
+                    # admit secondary Q2 bridges within margin < 0.55 (`e2[1] > 0.45 * e2[0]`) so twin-template
+                    # siblings cannot drop outgoing entity bridges; living CLR (`c* = 4/r`) melts dead ends!
+                    branch_m_thresh = 0.55 if self.config.use_clr_desk_distill else 0.35
                     k_pick = (
                         min(int(self.config.wave_branch), 2)
-                        if (wave_idx <= 3 and (m_h < 0.35 or pr_h > 2.2))
+                        if (wave_idx <= 3 and (m_h < branch_m_thresh or pr_h > 2.2))
                         else 1
                     )
                     picked_h: list[int] = []

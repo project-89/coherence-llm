@@ -1248,6 +1248,203 @@ def test_b4_v151_r2_p101_adjacent_block_predicate_immunity_seam_safety_and_b2_ow
     assert rev_b2.cooled_cold_blocks == (3,), f"B=2 ownership leaked outside blk 3: {rev_b2.cooled_cold_blocks}"
 
 
+def test_b4_v152_core_ownership_shadow_dedup_value_echo_partial_hijack_and_clamped_focus(monkeypatch):
+    """Regression tests for v1.5.2 Lean-proven laws (`PersistentMemoryShadowSubjectAndWavefrontLaws.lean`):
+      (a) Core-Ownership Shadow Elimination (Theorem 4(a)): a neighbor block whose own core has zero
+          rare-pair matches (borrowing the entity strictly via its +-4 seam halo, even with a stray
+          unrelated rare word in its core) is NEVER accepted as a candidate OR injected into entity_siblings;
+      (b) Antecedent-Subject Partition (Theorem 4(b)): a literary passage matching ONLY the trailing
+          new-value cluster (`Orkney -> Cadiz`) is strictly rejected while real subjects pass;
+      (c) Contiguous Subject-Span Completeness (Theorem 4(b)): a partial-entity prefix hijack
+          (`Shetland` matched while immediately adjacent `df=0` `'Radio'` has surprisal 9.65 >= 7.5 nats)
+          is strictly rejected while complete subjects (`'has'` at 4.85 < 7.5 nats) pass;
+      (d) Coherence-Clamped Focus Window & Living-CLR Two-Branch Cavity Entry (Theorem 4(c)): Wave 2+
+          focus probe never crosses left/right coherence boundaries into foreign prose, and secondary
+          bridges with margin 0.375 in [0.35, 0.55) advance when CLR distillation is active.
+    """
+    import numpy as np
+    model = _tiny_qwen3(seed=571)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        model,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(
+            max_hops=2,
+            max_selected_blocks=4,
+            seam_halo=2,
+            probe_seam=0,
+            use_coherence_snap=False,
+            focus_probe_left=8,
+            focus_probe_right=10,
+            use_clr_desk_distill=True,
+        ),
+    )
+    sess = LivingFoldSession(
+        model,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0,
+            revision_conflict_q2_thresh=0.0,
+            revision_entity_unicity_thresh=0.14,
+        ),
+    )
+    S_cfg, B_blk = 4, 16
+    words = ["s0", "s1", "s2", "s3"]
+    for bi in range(10):
+        if bi == 2:
+            blk = ["Dossier", "Elena", "directs", "Bellweather", "Observatory", "has", "to", "the"] + [
+                f"b2_{i}" for i in range(8)
+            ]
+        elif bi == 4:
+            # Pure halo shadow of blk 5: zero Bellweather/Observatory in core, plus a stray rare word 'Session'
+            # to prove core ownership checks the actual matched pair tokens rather than stray header tokens!
+            blk = ["Session", "has", "to", "the"] + [f"b4_{i}" for i in range(11)] + ["Registry"]
+        elif bi == 5:
+            # Starts right at offset 0 with Bellweather Observatory (inside blk 4's +4 right seam halo!)
+            blk = ["Bellweather", "Observatory", "situated", "Trondheim", "has", "to", "the"] + [
+                f"b5_{i}" for i in range(9)
+            ]
+        elif bi == 7:
+            # Literary trailing-value echo matching ONLY 'Cadiz Port'
+            blk = ["has", "to", "the", "modern", "Cadiz", "Port", "city"] + [f"b7_{i}" for i in range(9)]
+        elif bi == 8:
+            # Partial-entity hijack matching ONLY 'Shetland Isle' (missing 'Radio Mast')
+            blk = ["has", "to", "the", "put", "at", "Shetland", "Isle", "crew"] + [f"b8_{i}" for i in range(8)]
+        else:
+            blk = ["has", "to", "the"] + [f"b{bi}_{i}" for i in range(13)]
+        words.extend(blk)
+    sess.ingest_text(" ".join(words), chunk_size=32)
+
+    # (a) Core-Ownership Shadow Elimination: blk 4 MUST NOT pass OR enter blk 2's entity_siblings!
+    rev_bell = sess._encode_text("Official Revision Session : Bellweather Observatory has moved to the Bergen .")
+    span2_h = sess.doc_ids[S_cfg + 2 * B_blk - 4 : S_cfg + 3 * B_blk + 4]
+    span4_h = sess.doc_ids[S_cfg + 4 * B_blk - 4 : S_cfg + 5 * B_blk + 4]
+    span5_h = sess.doc_ids[S_cfg + 5 * B_blk - 4 : S_cfg + 6 * B_blk + 4]
+    st4 = sess._embedding_non_subsumption_check(
+        rev_bell, span4_h, cand_block_range=(4, 4), require_non_subsumed=True, subsumption_pairs_only=True, is_revision_probe=True
+    )
+    assert st4["passed"] is False, f"Pure halo shadow blk 4 falsely passed: {st4}"
+    st2 = sess._embedding_non_subsumption_check(
+        rev_bell, span2_h, cand_block_range=(2, 2), require_non_subsumed=True, subsumption_pairs_only=True, is_revision_probe=True
+    )
+    assert st2["passed"] is True and 5 in st2["entity_siblings"] and 4 not in st2["entity_siblings"], (
+        f"Shadow blk 4 leaked into blk 2 entity_siblings: {st2}"
+    )
+    st5 = sess._embedding_non_subsumption_check(
+        rev_bell, span5_h, cand_block_range=(5, 5), require_non_subsumed=True, subsumption_pairs_only=True, is_revision_probe=True
+    )
+    assert st5["passed"] is True and 2 in st5["entity_siblings"] and 4 not in st5["entity_siblings"], (
+        f"Owner blk 5 sibling list corrupted: {st5}"
+    )
+
+    # (b) Antecedent-Subject Partition: trailing new-value literary echo ('Orkney -> Cadiz Port') REJECTED!
+    rev_cadiz_str = "Official Revision Session : Orkney Tide Station has moved to the Cadiz Port ."
+    rev_cadiz = sess._encode_text(rev_cadiz_str)
+    l0_cadiz = sess._layer0_rare_pair_candidate_blocks(rev_cadiz, is_revision_probe=True)
+    assert 7 not in l0_cadiz, f"Trailing value echo blk 7 leaked into L0 shortlist: {l0_cadiz}"
+    span7 = sess.doc_ids[S_cfg + 7 * B_blk : S_cfg + 8 * B_blk]
+    st_cadiz = sess._embedding_non_subsumption_check(
+        rev_cadiz, span7, cand_block_range=(7, 7), require_non_subsumed=True, subsumption_pairs_only=True, is_revision_probe=True
+    )
+    assert st_cadiz["passed"] is False, f"Trailing value echo blk 7 falsely passed: {st_cadiz}"
+    rcpt_cadiz = sess.ingest_revision(rev_cadiz_str)
+    assert rcpt_cadiz.cooled_cold_blocks == () and rcpt_cadiz.clr_cooling_applied is False
+
+    # (c) Contiguous Subject-Span Completeness: partial prefix 'Shetland Isle' followed by unmatched
+    #     high-surprisal df=0 'Radio' (9.65 nats) REJECTED; real 'Bellweather Observatory' followed by
+    #     'has' (4.85 nats) ACCEPTED!
+    rev_shet_str = "Official Revision Session : Shetland Isle Radio Mast has moved to the Faro ."
+    rev_shet = sess._encode_text(rev_shet_str)
+    span8 = sess.doc_ids[S_cfg + 8 * B_blk : S_cfg + 9 * B_blk]
+
+    def _mock_surprisal(p_ids_arg):
+        # Return empirical Qwen2.5-3B surprisal profile for both probes
+        arr = np.full(len(p_ids_arg), 3.0, dtype=np.float64)
+        if list(p_ids_arg) == list(rev_shet):
+            # [0:Off, 1:Rev, 2:Sess, 3::, 4:Shetland, 5:Isle, 6:Radio, 7:Mast, 8:has, ...]
+            arr[4], arr[5], arr[6], arr[7], arr[8] = 8.35, 6.35, 9.65, 9.76, 4.85
+        elif list(p_ids_arg) == list(rev_bell):
+            # [0:Off, 1:Rev, 2:Sess, 3::, 4:Bellweather, 5:Observatory, 6:has, ...]
+            arr[3], arr[4], arr[5], arr[6] = 4.88, 10.44, 10.16, 4.85
+        return arr
+
+    monkeypatch.setattr(sess, "_probe_token_surprisal", _mock_surprisal)
+    st_shet = sess._embedding_non_subsumption_check(
+        rev_shet, span8, cand_block_range=(8, 8), require_non_subsumed=True, subsumption_pairs_only=True, is_revision_probe=True
+    )
+    assert st_shet["passed"] is False, f"Partial-entity hijack 'Shetland Isle' falsely passed: {st_shet}"
+    st_bell_real = sess._embedding_non_subsumption_check(
+        rev_bell, span5_h, cand_block_range=(5, 5), require_non_subsumed=True, subsumption_pairs_only=True, is_revision_probe=True
+    )
+    assert st_bell_real["passed"] is True, f"Complete subject 'Bellweather Observatory' falsely rejected: {st_bell_real}"
+
+    # (c2) Left low-entropy BPE-suffix predicate hijack (`Cape Horn L + ighthouse` preceding matched
+    #      predicate `Shetland Isle` -> `nll = 0.17 < 4.0` walks left to `8.80 >= 7.5` -> REJECTED!)
+    rev_left_hijack = sess._encode_text("Official Revision Session : Cape Horn L_sub ight_sfx Shetland Isle has moved to Faro .")
+
+    def _mock_surprisal_left(p_ids_arg):
+        arr = np.full(len(p_ids_arg), 3.0, dtype=np.float64)
+        if list(p_ids_arg) == list(rev_left_hijack):
+            # [4:Cape, 5:Horn, 6:L_sub, 7:ight_sfx, 8:Shetland, 9:Isle, 10:has]
+            arr[4], arr[5], arr[6], arr[7], arr[8], arr[9], arr[10] = 11.24, 8.80, 6.57, 0.17, 9.10, 5.32, 4.85
+        return arr
+
+    monkeypatch.setattr(sess, "_probe_token_surprisal", _mock_surprisal_left)
+    st_left_hj = sess._embedding_non_subsumption_check(
+        rev_left_hijack, span8, cand_block_range=(8, 8), require_non_subsumed=True, subsumption_pairs_only=True, is_revision_probe=True
+    )
+    assert st_left_hj["passed"] is False, f"Left BPE-suffix hijack falsely passed: {st_left_hj}"
+
+    # (d) Coherence-Clamped Focus Window & Living-CLR Two-Branch Cavity Entry (Theorem 4(c))
+    seen_wave2_probes: list[list[int]] = []
+    call_cnt = {"n": 0}
+    orig_probe = eng.probe_archive
+    orig_s2 = eng._stage2_q2_minidesk
+
+    def _spy_probe(_cache, _sink, probe_toks, *, probe_layers, excluded=None, extra_stage15_blocks=None):
+        call_cnt["n"] += 1
+        n_tot = 10
+        u = np.zeros(n_tot, dtype=np.float64)
+        b = np.zeros(n_tot, dtype=np.float64)
+        if call_cnt["n"] == 1:
+            u[5] = 4.0
+            b[5] = 4.0
+        else:
+            seen_wave2_probes.append(list(probe_toks))
+            u[2], u[7] = 3.0, 2.5
+            b[2], b[7] = 3.0, 2.5
+        return u, b, n_tot
+
+    def _spy_s2(_cache, _doc, _sink, _sep, cands_in, _probe, **kwargs):
+        if call_cnt["n"] == 1:
+            # Place peak right at token offset 1 of blk 5 (pk_p = S_cfg + 5*B_blk + 1 < s_b + focus_probe_left=8!)
+            pk_pos = S_cfg + 5 * B_blk + 1
+            return [5, 2], np.array([4.0, 0.2], dtype=np.float64), 1.01, 0.95, 1.0, {5: pk_pos}
+        # Wave 2: twin-template top-1 = 4.0, true entity bridge rank-2 = 2.5 -> margin = 0.375 in [0.35, 0.55)!
+        return [7, 2], np.array([4.0, 2.5], dtype=np.float64), 1.88, 0.375, 1.0, {}
+
+    monkeypatch.setattr(eng, "probe_archive", _spy_probe)
+    monkeypatch.setattr(eng, "_stage2_q2_minidesk", _spy_s2)
+    res_wf = eng.answer(sess.cache, sess.doc_ids, sess._encode_text("Bellweather"), max_new_tokens=2)
+    monkeypatch.setattr(eng, "probe_archive", orig_probe)
+    monkeypatch.setattr(eng, "_stage2_q2_minidesk", orig_s2)
+    assert len(seen_wave2_probes) == 1
+    blk4_foreign_tok = sess._encode_text("Registry")[0]
+    blk5_start_tok = sess._encode_text("Bellweather")[0]
+    assert blk4_foreign_tok not in seen_wave2_probes[0], "Clamped focus window leaked foreign token from blk 4!"
+    assert blk5_start_tok in seen_wave2_probes[0], "Clamped focus window lost blk 5 start token!"
+    # Both twin-template (7) and entity bridge (2) MUST have been picked on Wave 2 under CLR two-branch gate!
+    assert len(res_wf.wave_telemetry) >= 2 and set(res_wf.wave_telemetry[1].picked_blocks) == {7, 2}, (
+        f"Living-CLR two-branch gate failed to admit secondary bridge (margin=0.375): {res_wf.wave_telemetry}"
+    )
+
+
+
 
 
 
