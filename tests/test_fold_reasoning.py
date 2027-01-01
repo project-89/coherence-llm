@@ -1345,5 +1345,107 @@ def test_v152_astra_r1_p1_7_and_p2_1_snap_zero_excluded_unpack_and_unexpanded_fo
         )
 
 
+def test_v153_clr_distill_severs_off_graph_distractors_and_protects_wired_revision(monkeypatch):
+    """Regression test for v1.5.3 Theorem 4(a): when desk_edge_hook returns a verified bridge/revision graph,
+    off-graph boilerplate distractors melt strictly to K->0 even with Q3=1.0, while root->bridge->wired_revision locks."""
+    model = _tiny_qwen3(seed=1531, num_layers=4)
+    tok = _DummyTokenizer()
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=16,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    doc_ids = [10 + (i % 70) for i in range(220)]
+    cache = FoldKVCache.from_model(model, config=cfg)
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+
+        eng = FoldReasoningEngine(
+            model,
+            tok,
+            fold_q2_layers=(1, 2, 3),
+            q2_layers=(1, 2),
+            q3_layers=(2, 3),
+            config=FoldReasoningConfig(max_hops=3, max_selected_blocks=6, use_clr_desk_distill=True, seam_halo=2),
+        )
+
+        # Fake Q2/Q3 observation: off-graph distractor blk 6 gets Q3=1.0 while wired revision -1000 gets Q3=0.49!
+        # Without verified-graph isolation, blk 6 stays hot & steals q3_top while -1000 melts; WITH v1.5.3,
+        # blk 6 melts to K -> 0 and [2, 4, -1000] locks cleanly!
+        orig_fwd = model.forward
+
+        def _fake_q2_q3(*args, **kwargs):
+            from coherence_llm.living.sdpa import LIVING_SDPA_STATE
+
+            out = orig_fwd(*args, **kwargs)
+            if LIVING_SDPA_STATE.active:
+                nb = int(LIVING_SDPA_STATE.num_blocks)
+                # valid_blks = [2, 4, 6, -1000] -> indices [0, 1, 2, 3]
+                q2_v = torch.tensor([1.0, 0.3, 0.2, 0.2], dtype=torch.float32).view(1, 1, 1, nb).expand(1, 4, 2, nb)
+                q3_v = torch.tensor([0.2, 0.2, 1.0, 0.49], dtype=torch.float32).view(1, 1, 1, nb).expand(1, 4, 2, nb)
+                for li in eng.q2_layers:
+                    LIVING_SDPA_STATE.radar_obs[li] = q2_v.clone()
+                for li in eng.q3_layers:
+                    LIVING_SDPA_STATE.radar_obs[li] = q3_v.clone()
+            return out
+
+        monkeypatch.setattr(model, "forward", _fake_q2_q3)
+
+        b_ivs = {2: (36, 52), 4: (68, 84), 6: (100, 116)}
+        v_toks = {-1000: [20, 21, 22, 23]}
+        v_is_rev = {-1000: True}
+        noisy_edges = [(-1, 2, 1.0), (2, 4, 0.9), (4, 6, 0.9)]
+
+        def _hook(valid_blks, block_intervals, virtual_tokens, vid_is_revision, wave_edges):
+            # Sever boilerplate (4->6) and wire verified revision (4->-1000)!
+            return [(-1, 2, 1.0), (2, 4, 0.9), (4, -1000, 1.0)], True
+
+        kept, pruned, k_map, prot, _ = eng._clr_distill_clean_desk(
+            cache,
+            doc_ids,
+            doc_ids[:4],
+            [3],
+            [12, 13],
+            [2, 4, 6, -1000],
+            b_ivs,
+            noisy_edges,
+            virtual_tokens=v_toks,
+            vid_is_revision=v_is_rev,
+            desk_edge_hook=_hook,
+        )
+        assert 6 in pruned and 6 not in kept and k_map[6] < 0.40, f"Off-graph distractor 6 failed to melt: {kept} {k_map}"
+        assert set(kept) == {2, 4, -1000}, f"Wired revision chain failed to lock: {kept} {k_map}"
+        assert -1000 in prot and k_map[-1000] > 0.8
+
+        # Direct control (`desk_edge_hook=None`): without v1.5.3 wiring & boilerplate severance,
+        # off-graph distractor 6 stays hot & steals q3_top while unwired revision -1000 melts!
+        kept_nc, pruned_nc, k_map_nc, _, _ = eng._clr_distill_clean_desk(
+            cache,
+            doc_ids,
+            doc_ids[:4],
+            [3],
+            [12, 13],
+            [2, 4, 6, -1000],
+            b_ivs,
+            noisy_edges,
+            virtual_tokens=v_toks,
+            vid_is_revision=v_is_rev,
+            desk_edge_hook=None,
+        )
+        assert 6 in kept_nc and -1000 in pruned_nc and k_map_nc[-1000] < 0.40 < k_map[-1000]
+
+
+
 
 

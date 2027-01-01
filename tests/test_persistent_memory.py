@@ -1796,9 +1796,210 @@ def test_b4_v152_astra_r1_p1_1_to_p1_6_diagonal_antecedent_bpe_halo_seam_and_q3_
     assert r6.cooled_cold_blocks == () and r6.clr_cooling_applied is False
 
 
+def test_b4_v153_active_revision_wiring_twin_divergence_scale_free_q2_and_step2_recovery(monkeypatch):
+    """Regression tests for all four v1.5.3 Lean-proven recovery laws (`PersistentMemoryCavityCouplingAndDilutionLaws.lean`):
+      (a) Active Revision Subject Wiring & Twin-Template Divergence (`Theorem 4(a)`): wires `(u -> rev, 1.0)`
+          when `u` shares a verified subject with active HOT revision `rev`, severs twin-template boilerplate
+          edges (`min(word_nll_u(b+1), word_nll_v(jb+1)) >= 5.5`) and `df=0` session-header noise, and
+          never wires `rev` onto an unrelated entity's desk;
+      (b) Scale-Free / Dilution-Free Stage-2 Q2 Revision Gate (`Theorem 4(b)`): diluted `raw_pk = 0.09 < 0.16`
+          still cools the exact target block when `l0_cands` is non-empty, while unrelated revisions keep 0 damage;
+      (c) Cold-Archive-Unique Step 2a Co-Derived Recovery + Bystander Immunity (`Theorem 4(c)`): cools BOTH
+          co-derived stale HOT entries (`E0` and `E1` even when `E1` lacks `source_blocks` & `source_entries`)
+          carrying a cold-unique superseded value (`Trondheim`), while sparing bystander `E2` (including on a
+          single-fact archive via `>= 5.5` nat surprisal);
+      (d) Lineage-Safe & Cold-Verified Step 2b Recovery (`Theorem 4(c)`): breaks parent-child + cold-archive
+          mutual subsumption when `cold_conflicts` is non-empty while keeping unrelated revisions immune.
+    """
+    import numpy as np
 
+    S_cfg, B_blk = 4, 16
+    m = _tiny_qwen3(seed=611)
+    tok = _WordTokenizer()
+    eng = FoldReasoningEngine(
+        m,
+        tok,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=6, seam_halo=2, probe_seam=0),
+    )
+    sess = LivingFoldSession(
+        m,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0,
+            revision_conflict_q2_thresh=0.16,  # literal default 0.16 floor tested for dilution recovery!
+            revision_entity_unicity_thresh=0.14,
+        ),
+    )
+    words = ["s0", "s1", "s2", "s3"]
+    for bi in range(12):
+        if bi == 1:
+            blk = ["Logistics", "note", "Project", "Meridian", "ships", "to", "collection", "directed", "by", "Dr", "Elena", "Vance", "."] + [f"w1_{i}" for i in range(3)]
+        elif bi == 3:
+            blk = ["Archival", "dossier", "Dr", "Elena", "Vance", "directs", "the", "collection", "at", "Bellweather", "Observatory", "."] + [f"w3_{i}" for i in range(4)]
+        elif bi == 5:
+            blk = ["Registry", "note", "Bellweather", "Observatory", "is", "located", "in", "city", "of", "Trondheim", "."] + [f"w5_{i}" for i in range(5)]
+        elif bi == 7:
+            blk = ["Archival", "dossier", "Dr", "Marcus", "Reid", "directs", "the", "collection", "at", "Solis", "Wing", "."] + [f"w7_{i}" for i in range(4)]
+        elif bi == 9:
+            blk = ["Registry", "note", "Solis", "Wing", "is", "located", "in", "city", "of", "Reykjavik", "."] + [f"w9_{i}" for i in range(5)]
+        else:
+            blk = ["has", "to", "the", "in", "of", "."] + [f"w{bi}_{i}" for i in range(10)]
+        words.extend(blk)
+    sess.ingest_text(" ".join(words), chunk_size=32)
 
+    # (a) Active Revision Subject Wiring & Twin-Template Divergence
+    rev_txt = "Official Revision Session 2 : Bellweather Observatory has relocated to city of Bergen ."
+    e2_txt = "Session 1 memory : collection directed by Dr Marcus Reid is located in Reykjavik ."
+    rev_toks = tuple(sess._encode_text(rev_txt))
+    e2_toks = tuple(sess._encode_text(e2_txt))
+    from coherence_llm.living.persistent_memory import ConsolidatedMemoryEntry
 
+    ent_e2 = ConsolidatedMemoryEntry(entry_id=2, session=1, kind="consolidated", tier=VISIBILITY_HOT, text=e2_txt, token_ids=e2_toks, source_blocks=(7, 9))
+    ent_rev = ConsolidatedMemoryEntry(entry_id=3, session=2, kind="revision", tier=VISIBILITY_HOT, text=rev_txt, token_ids=rev_toks, source_blocks=(5,))
 
+    high_entity_words = {"Elena", "Vance", "Marcus", "Reid", "Bellweather", "Observatory", "Solis", "Wing", "Trondheim", "Reykjavik", "Bergen", "Meridian", "Project", "Archival", "dossier", "Logistics", "Session"}
 
+    def _mock_nll_v153(p_ids_arg):
+        arr = np.full(len(p_ids_arg), 2.0, dtype=np.float64)
+        for idx_p, tid in enumerate(p_ids_arg):
+            w_s = tok._inv.get(int(tid), "")
+            if w_s in high_entity_words:
+                arr[idx_p] = 8.5
+            elif w_s in ("has", "at", "by", "in", "of", "to", "the", "is", "located", ".", ":", "1", "2"):
+                arr[idx_p] = 1.5
+            else:
+                arr[idx_p] = 4.0
+        return arr
+
+    monkeypatch.setattr(sess, "_probe_token_surprisal", _mock_nll_v153)
+    hook = sess._make_desk_edge_hook([ent_e2, ent_rev], {5})
+    b_ivs = {bi: (S_cfg + bi * B_blk, S_cfg + (bi + 1) * B_blk) for bi in (1, 3, 7, 9)}
+    v_map = {-1000: list(e2_toks), -1001: list(rev_toks)}
+    v_rev = {-1000: False, -1001: True}
+    raw_edges = [(-1, 1, 1.0), (1, 3, 0.9), (1, -1000, 0.9), (3, 7, 0.9), (-1000, -1001, 0.9), (-1001, 9, 0.9)]
+    ref_edges, verified = hook([1, 3, 7, 9, -1000, -1001], b_ivs, v_map, v_rev, raw_edges)
+    ref_pairs = {(s, d) for s, d, _ in ref_edges}
+    assert verified is True
+    assert (-1, 1) in ref_pairs
+    assert (1, 3) in ref_pairs, f"Real entity bridge (1->3) dropped: {ref_edges}"
+    assert (3, -1001) in ref_pairs, f"Active revision wiring (3->Rev) missing: {ref_edges}"
+    assert (1, -1000) not in ref_pairs, f"Fake twin-template (1->E2) survived: {ref_edges}"
+    assert (3, 7) not in ref_pairs, f"Fake twin-template (3->7) survived: {ref_edges}"
+    assert (-1000, -1001) not in ref_pairs, f"Fake Session header (E2->Rev) survived: {ref_edges}"
+    assert (-1001, 9) not in ref_pairs, f"Fake city boilerplate (Rev->9) survived: {ref_edges}"
+
+    # On unrelated Entity B desk [7, 9, E2, Rev], ZERO edges may wire to Rev!
+    ref_unrel, ver_unrel = hook([7, 9, -1000, -1001], {7: b_ivs[7], 9: b_ivs[9]}, v_map, v_rev, [(-1, 7, 1.0), (7, 9, 0.9), (-1000, -1001, 0.9)])
+    unrel_pairs = {(s, d) for s, d, _ in ref_unrel}
+    assert ver_unrel is True and (7, 9) in unrel_pairs
+    assert not any(d == -1001 or s == -1001 for s, d in unrel_pairs), f"Unrelated Rev falsely wired on Entity B desk: {ref_unrel}"
+
+    # (b) Scale-free Stage-2 Q2 revision gate: diluted raw_pk=0.09 < 0.16 still cools blk 5, while unrelated stays immune!
+    orig_s2 = eng._stage2_q2_minidesk
+
+    def _diluted_s2(_cache, _doc, _sink, _sep, cands_in, _probe, **kwargs):
+        e2_arr = np.array([3.5 if b == 5 else (1.5 if b == 3 else 0.4) for b in cands_in], dtype=np.float64)
+        return list(cands_in), e2_arr, 2.1, 0.55, 0.09, {}  # raw_pk=0.09 < default 0.16!
+
+    monkeypatch.setattr(eng, "_stage2_q2_minidesk", _diluted_s2)
+    monkeypatch.setattr(sess, "_q3_select_contradicted_cold_blocks", lambda _rt, cands, **kw: [5] if 5 in cands else [])
+
+    # First check unrelated revision keeps 0 damage even with diluted raw_pk & scale-free gate
+    r_unrel = sess.ingest_revision("Official Revision : Cape Horn Lighthouse has relocated to city of Ushuaia .")
+    assert r_unrel.cooled_cold_blocks == () and r_unrel.transitive_cooled_entries == () and r_unrel.clr_cooling_applied is False
+
+    # (c) Cold-Archive-Unique Step 2a: BOTH co-derived E0 (with src=(3,5)) AND E1 (src=(), src_entries=()) cool, while E2 stays HOT!
+    ans_dum = sess.answer_session("Elena", max_new_tokens=2)
+    ans_dum.reasoning.write_coherence_capital = 1.0
+    ans_dum.reasoning.selected_blocks = [3, 5]
+    ans_dum.reasoning.clr_k_final = {}
+    ans_dum.used_hot_entries = ()
+    c_e0 = sess.consolidate_sleep(ans_dum, "Session 1 memory : collection directed by Dr Elena Vance is located in Trondheim .")
+    ans_dum.reasoning.selected_blocks = []
+    c_e1 = sess.consolidate_sleep(ans_dum, "Session 1 memory : Project Meridian ships optical instruments to Trondheim .")
+    ans_dum.reasoning.selected_blocks = [7, 9]
+    c_e2 = sess.consolidate_sleep(ans_dum, e2_txt)
+    assert c_e0.admitted and c_e1.admitted and c_e2.admitted
+    k_e2_before = float(sess._by_id[c_e2.entry_id].K)
+
+    r_real = sess.ingest_revision(rev_txt)
+    assert r_real.cooled_cold_blocks == (5,), f"Scale-free Q2 gate failed to cool blk 5 under raw_pk=0.09: {r_real}"
+    assert c_e0.entry_id in r_real.transitive_cooled_entries and c_e1.entry_id in r_real.transitive_cooled_entries, (
+        f"Cold-archive-unique Step 2a failed to cool BOTH co-derived E0 & E1: {r_real}"
+    )
+    assert c_e2.entry_id not in r_real.transitive_cooled_entries and sess._by_id[c_e2.entry_id].tier == VISIBILITY_HOT
+    assert float(sess._by_id[c_e2.entry_id].K) == k_e2_before
+
+    # (d) Lineage-Safe & Cold-Verified Step 2b: parent E0 + child E1 carrying org_a ('Solis Wing') cool when blk 9 cools!
+    monkeypatch.setattr(sess, "_q3_select_contradicted_cold_blocks", lambda _rt, cands, **kw: [9] if 9 in cands else [])
+
+    def _diluted_s2_solis(_cache, _doc, _sink, _sep, cands_in, _probe, **kwargs):
+        e2_arr = np.array([3.5 if b == 9 else (1.5 if b == 7 else 0.4) for b in cands_in], dtype=np.float64)
+        return list(cands_in), e2_arr, 2.1, 0.55, 0.09, {}
+
+    monkeypatch.setattr(eng, "_stage2_q2_minidesk", _diluted_s2_solis)
+    ans_dum.reasoning.selected_blocks = [7]
+    c_p0 = sess.consolidate_sleep(ans_dum, "Session 1 memory : collection directed by Dr Marcus Reid is located in Solis Wing .")
+    ans_dum.reasoning.selected_blocks = [7]
+    ans_dum.used_hot_entries = (c_p0.entry_id,)
+    ans_dum.reasoning.hot_memory_alignments = {c_p0.entry_id: 0.95}
+    c_p1 = sess.consolidate_sleep(ans_dum, "Session 1 memory : Initiative ships to Solis Wing .")
+    ans_dum.used_hot_entries = ()
+    c_byst = sess.consolidate_sleep(ans_dum, "Session 1 memory : Dr Elena Vance works on Project Meridian .")
+    k_byst_before = float(sess._by_id[c_byst.entry_id].K)
+
+    r_solis = sess.ingest_revision("Official Revision Session 2 : Solis Wing has relocated to city of Bergen .")
+    assert r_solis.cooled_cold_blocks == (9,)
+    assert c_p0.entry_id in r_solis.transitive_cooled_entries and c_p1.entry_id in r_solis.transitive_cooled_entries, (
+        f"Lineage-safe cold-verified Step 2b failed to cool parent+child Solis entries: {r_solis}"
+    )
+    assert c_byst.entry_id not in r_solis.transitive_cooled_entries and float(sess._by_id[c_byst.entry_id].K) == k_byst_before
+    monkeypatch.setattr(eng, "_stage2_q2_minidesk", orig_s2)
+
+    # (e) Live-calibrated edge guards: (1) _full_word_nll sums full within-word chain rule from a trailing subword
+    #     (e.g. ' O'+'ulu' = 5.58 + 0.74 = 6.32 >= 5.5 even when 'ulu' alone is 0.74); (2) require_archive_backed_pair
+    #     rejects df_pair==0 framing pairs like ('Session', ':') even when ':' has df >= 1 in the archive!
+    class _SubwordTok(_WordTokenizer):
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            out: list[int] = []
+            for p_i, part in enumerate(text.split(" ")):
+                if not part:
+                    continue
+                for s_i, sp in enumerate(part.split("|")):
+                    key = (" " + sp) if (s_i == 0 and (p_i > 0 or text.startswith(" "))) else sp
+                    if key not in self._vocab:
+                        idx = 4 + (len(self._vocab) % 240)
+                        self._vocab[key] = idx
+                        self._inv[idx] = key
+                    out.append(self._vocab[key])
+            return out or [4]
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+            return "".join(self._inv.get(int(i), "") for i in ids if not (skip_special_tokens and i in (0, 1, 2)))
+
+    tok_sw = _SubwordTok()
+    sess_sw = LivingFoldSession(m, tok_sw, eng, fold_config=_make_fold_cfg(), config=PersistentMemoryConfig())
+    sw_ids = tok_sw.encode("located in O|ulu .")
+    sw_nll = np.array([2.0, 0.5, 5.58, 0.74, 1.5], dtype=np.float64)
+    assert abs(sess_sw._full_word_nll(sw_ids, sw_nll, 3) - 6.32) < 1e-6
+    assert abs(sess_sw._slot_word_nll_left(sw_ids, sw_nll, 3) - 6.32) < 1e-6
+
+    # df_pair == 0 check: 'Session :' has df('Session')==0 and df(':')>=1 (or 'in'), MUST fail require_archive_backed_pair!
+    st_zero_pair = sess._embedding_non_subsumption_check(
+        sess._encode_text("Session in Bellweather Observatory has relocated to Bergen ."),
+        sess._encode_text("Session in Marcus Reid Reykjavik ."),
+        excluded_blocks=set(),
+        min_pair_excess=0.25,
+        allow_same_entity_siblings=True,
+        require_non_subsumed=True,
+        subsumption_pairs_only=True,
+        is_revision_probe=True,
+        require_archive_backed_pair=True,
+    )
+    assert st_zero_pair["passed"] is False, f"df_pair==0 framing pair leaked through require_archive_backed_pair: {st_zero_pair}"
 

@@ -1695,6 +1695,8 @@ class FoldReasoningEngine:
         wave_edges: list[tuple[int, int, float]],
         *,
         virtual_tokens: dict[int, list[int]] | None = None,
+        vid_is_revision: dict[int, bool] | None = None,
+        desk_edge_hook: Any | None = None,
     ) -> tuple[list[int], list[int], dict[int, float], set[int], dict[int, float]]:
         """Living Coupled-Oscillator ``CLR`` Clean-Desk Distillation (``dK/dt != 0``, ``CLR.lean``).
 
@@ -1808,7 +1810,20 @@ class FoldReasoningEngine:
         c_q3 = m_q3 * max(0.0, 1.0 - pr_q3 / max(2.0, 0.5 * float(nb)))
 
         idx_of = {bi: idx for idx, bi in enumerate(valid_blks)}
-        roots = {idx_of[dst] for src, dst, _ in wave_edges if src == -1 and dst in idx_of}
+        eff_wave_edges: list[tuple[int, int, float]] = list(wave_edges)
+        has_verified_graph = False
+        if desk_edge_hook is not None:
+            refined_edges, has_verified_graph = desk_edge_hook(
+                valid_blks,
+                block_intervals,
+                v_map,
+                vid_is_revision or {},
+                eff_wave_edges,
+            )
+            if refined_edges:
+                eff_wave_edges = list(refined_edges)
+
+        roots = {idx_of[dst] for src, dst, _ in eff_wave_edges if src == -1 and dst in idx_of}
         if not roots:
             roots = {int(np.argmax(q2_norm))}
 
@@ -1816,7 +1831,7 @@ class FoldReasoningEngine:
         children: dict[int, list[tuple[int, float]]] = {i: [] for i in range(nb)}
         parents: dict[int, list[tuple[int, float]]] = {i: [] for i in range(nb)}
         undir: dict[int, list[tuple[int, float]]] = {i: [] for i in range(nb)}
-        for src, dst, w_e in wave_edges:
+        for src, dst, w_e in eff_wave_edges:
             if src in idx_of and dst in idx_of and src != dst:
                 u, v = idx_of[src], idx_of[dst]
                 we = float(max(0.20, min(1.0, w_e)))
@@ -1842,12 +1857,26 @@ class FoldReasoningEngine:
             if not changed:
                 break
 
+        # Active entity-verified cavity regime (`v1.5.3`, Theorem 4(a)): whenever at least one
+        # verified non-root bridge or wired revision connects to a Wave-1 root, restrict low-C_Q3
+        # bwd protection and Q3 anchor locking strictly to root-reachable nodes so severed
+        # boilerplate distractors and unrelated revisions melt unconditionally to K -> 0!
+        has_verified_bridge = bool(
+            has_verified_graph and any(float(fwd[i]) > 1e-6 for i in range(nb) if i not in roots)
+        )
+
         bwd = q3_norm.copy()
+        if has_verified_bridge:
+            for i in range(nb):
+                if float(fwd[i]) <= 1e-6:
+                    bwd[i] = 0.0
         # When Q3 is diffused across multiple hops (low C_Q3), protect strong Q2-locked multi-hop
         # bridge chains above the exact CLR bifurcation threshold c* = 4/r = 0.578 while dead-end
         # distractors remain below c* and melt to K -> 0.
         if c_q3 < 0.45:
             for u in range(nb):
+                if has_verified_bridge and float(fwd[u]) <= 1e-6:
+                    continue
                 for v, we in children[u]:
                     if we >= 0.45:
                         bwd[v] = max(bwd[v], 0.85 * we)
@@ -1866,7 +1895,10 @@ class FoldReasoningEngine:
 
         # Bidirectional resonant cavity alignment c0_b = max(q3_b, sqrt(fwd_b * bwd_b))
         c_cav = np.sqrt(np.maximum(0.0, fwd * bwd))
-        c0 = np.maximum(q3_norm, c_cav)
+        if has_verified_bridge:
+            c0 = np.where(fwd > 1e-6, np.maximum(q3_norm, c_cav), 0.0)
+        else:
+            c0 = np.maximum(q3_norm, c_cav)
 
         # Evolve living couplings K_b(t) to fixed-point convergence via literal Foundation/Rung0_Substrate/CLR.lean!
         # Converging until max|dK| < 1e-3 (up to clr_desk_steps=40) enforces the exact c* = 4/r = 0.578 bifurcation.
@@ -1888,10 +1920,19 @@ class FoldReasoningEngine:
                 break
 
         thresh = float(self.config.clr_keep_thresh)
-        q3_top = int(np.argmax(q3_norm))
+        if has_verified_bridge:
+            reach_idx = [i for i in range(nb) if float(fwd[i]) > 1e-6]
+            q3_top = max(reach_idx, key=lambda i: (float(q3_norm[i]), -i))
+        else:
+            q3_top = int(np.argmax(q3_norm))
         # Always protect every Wave-1 root, the Q3 top-1 anchor, and the ancestor path back to Wave-1 roots
         must_keep = set(roots) | {q3_top}
-        stack = [q3_top]
+        # Also protect any root-reachable active HOT revision wired via a verified subject edge!
+        if has_verified_bridge and vid_is_revision:
+            for i in range(nb):
+                if float(fwd[i]) > 1e-6 and vid_is_revision.get(valid_blks[i], False):
+                    must_keep.add(i)
+        stack = list(must_keep)
         while stack:
             cur = stack.pop()
             for p_idx, _ in parents[cur]:
@@ -1968,6 +2009,7 @@ class FoldReasoningEngine:
         enable_deliberation: bool | None = None,
         excluded_blocks: set[int] | None = None,
         hot_memory_spans: Sequence[tuple[Any, ...]] | None = None,
+        desk_edge_hook: Any | None = None,
     ) -> FoldReasoningResult:
         """Answer ``question_ids`` over an already-prefilled ``FoldKVCache`` with ZERO cache mutation.
 
@@ -2567,6 +2609,8 @@ class FoldReasoningEngine:
                 block_intervals,
                 wave_edges,
                 virtual_tokens=vid_to_tokens or None,
+                vid_is_revision=vid_is_revision or None,
+                desk_edge_hook=desk_edge_hook,
             )
             # Enforce max_selected_blocks budget while strictly preserving protected Wave-1 roots & Q3 ancestor path!
             max_sel = int(self.config.max_selected_blocks)

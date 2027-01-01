@@ -626,6 +626,7 @@ class LivingFoldSession:
 
             hot_spans = [(e.entry_id, e.token_ids, e.K, e.source_blocks, e.kind == "revision") for e in active_hot]
             excl = self.cooled_cold_blocks()
+            desk_hook = self._make_desk_edge_hook(active_hot, excl)
 
             res = self.engine.answer(
                 self.cache,
@@ -636,6 +637,7 @@ class LivingFoldSession:
                 enable_deliberation=enable_deliberation,
                 excluded_blocks=excl or None,
                 hot_memory_spans=hot_spans or None,
+                desk_edge_hook=desk_hook,
             )
 
             # Pure-geometry Clean-Desk grounding Coherence Capital (zero string/regex matching!):
@@ -1206,6 +1208,7 @@ class LivingFoldSession:
         require_non_subsumed: bool = True,
         subsumption_pairs_only: bool = False,
         is_revision_probe: bool = False,
+        require_archive_backed_pair: bool = False,
     ) -> dict[str, Any]:
         """Layer-0 embedding-manifold pair-rarity & Cross-Block Coupling Purity Law (zero strings/regex, O(1) VRAM).
 
@@ -1379,6 +1382,8 @@ class LivingFoldSession:
         m_rare_pairs_c: set[int] = set()
         for i in range(len(pair_m)):
             if pair_m[i] < float(sim_thresh):
+                continue
+            if require_archive_backed_pair and sim_uniq is not None and n_tot > 0 and int(df_pair[i]) == 0:
                 continue
             both_rare = bool(rare_mask[i] and rare_mask[i + 1])
             pair_rare_ok = bool(
@@ -1919,6 +1924,7 @@ class LivingFoldSession:
             "pair_peak_excess": round(float(pair_peak), 4),
             "sum_rare_excess": round(float(sum(rare_excesses[:3])), 4),
             "rare_count": len(rare_excesses),
+            "rare_indices": sorted(int(t) for t in m_rare_c),
             "subsumed_by": subsumed_by,
             "min_unique_vs_any": int(min_unique_vs_any),
             "coupling_purity_min": None if coupling_purity_min is None else round(float(coupling_purity_min), 4),
@@ -1926,6 +1932,456 @@ class LivingFoldSession:
             "seam_cross_left": seam_cross_left_lo,
             "seam_cross_right": seam_cross_right_hi,
         }
+
+    def _full_word_nll(self, tok_ids: Sequence[int], nll: np.ndarray, pos: int) -> float:
+        """Exact chain-rule Shannon surprisal ``-log P(W) = sum_{t in W(pos)} nll[t]`` for the full word containing ``pos``."""
+        L = len(tok_ids)
+        if pos < 0 or pos >= L or nll.size != L:
+            return 0.0
+        lo = pos
+        while lo > 0 and self._is_within_word_continuation(tok_ids[lo - 1], tok_ids[lo]):
+            lo -= 1
+        hi = pos
+        while (hi + 1) < L and self._is_within_word_continuation(tok_ids[hi], tok_ids[hi + 1]):
+            hi += 1
+        return float(np.sum(nll[lo : hi + 1]))
+
+    def _slot_word_nll(self, tok_ids: Sequence[int], nll: np.ndarray, pos: int) -> float:
+        """Exact within-word chain-rule Shannon surprisal ``sum_{t in word(pos)} nll[t]`` (forward from word start)."""
+        L = len(tok_ids)
+        if pos < 0 or pos >= L or nll.size != L:
+            return 0.0
+        total = float(nll[pos])
+        j = pos + 1
+        while j < L and self._is_within_word_continuation(tok_ids[j - 1], tok_ids[j]):
+            total += float(nll[j])
+            j += 1
+        return total
+
+    def _slot_word_nll_left(self, tok_ids: Sequence[int], nll: np.ndarray, pos: int) -> float:
+        """Exact within-word chain-rule Shannon surprisal ending at ``pos`` (backward to word start)."""
+        L = len(tok_ids)
+        if pos < 0 or pos >= L or nll.size != L:
+            return 0.0
+        total = float(nll[pos])
+        j = pos - 1
+        while j >= 0 and self._is_within_word_continuation(tok_ids[j], tok_ids[j + 1]):
+            total += float(nll[j])
+            j -= 1
+        return total
+
+    def _make_desk_edge_hook(
+        self,
+        active_hot: Sequence[ConsolidatedMemoryEntry],
+        excluded_blocks: set[int],
+    ) -> Any:
+        """Build the ``v1.5.3`` pure-geometry desk-graph edge refiner & active-revision wirer.
+
+        Enforces both Lean-proven cavity laws in ``PersistentMemoryCavityCouplingAndDilutionLaws.lean``:
+          1. **Active Revision Subject Wiring:** wires ``(u -> rev, 1.0)`` whenever an active ``HOT``
+             revision shares a verified subject with any passage ``u`` on the Clean Desk (passing full
+             core-ownership, antecedent-subject, within-word chain-rule, contiguous boundary completeness,
+             and Cross-Block Coupling Purity checks).
+          2. **Symmetric Twin-Template Divergence Law (``PassesSymmetricBridgeLaw``):** severs non-root
+             boilerplate edges whose matched diagonal terminates at two mismatched high-surprisal entity
+             slots (``min(word_nll_u(b+1), word_nll_v(jb+1)) >= 5.5`` nats) or lacks archive-rare overlap.
+        """
+        hot_by_vid: dict[int, ConsolidatedMemoryEntry] = {}
+        for h_idx, ent in enumerate(active_hot):
+            if ent.token_ids:
+                hot_by_vid[-(1000 + h_idx)] = ent
+        ex_set = set(int(b) for b in excluded_blocks) if excluded_blocks else set()
+        unicity_thresh = float(self.config.revision_entity_unicity_thresh)
+
+        @torch.no_grad()
+        def _desk_edge_hook(
+            valid_blks: list[int],
+            block_intervals: dict[int, tuple[int, int]],
+            virtual_tokens: dict[int, list[int]],
+            vid_is_revision: dict[int, bool],
+            wave_edges: list[tuple[int, int, float]],
+        ) -> tuple[list[tuple[int, int, float]], bool]:
+            if unicity_thresh <= 0.0:
+                return list(wave_edges), False
+
+            S_cfg = min(int(self.cache.fold_config.sink_tokens), len(self.doc_ids))
+            B_blk = max(1, int(self.cache.fold_config.block_size))
+            L_doc = len(self.doc_ids)
+            L_body = max(0, L_doc - S_cfg)
+            n_tot = (L_body + B_blk - 1) // B_blk if L_body > 0 else 0
+            valid_cols = [bi for bi in range(n_tot) if bi not in ex_set]
+            non_ex_blks = len(valid_cols)
+            max_rare_df = 2 if non_ex_blks >= 6 else max(2, non_ex_blks)
+
+            def _node_tokens_and_start(nid: int) -> tuple[list[int], int | None]:
+                if nid in virtual_tokens:
+                    return list(virtual_tokens[nid]), None
+                iv = block_intervals.get(nid)
+                if iv is None or iv[1] <= iv[0]:
+                    return [], None
+                return list(self.doc_ids[int(iv[0]) : int(iv[1])]), int(iv[0])
+
+            # Step A: Wire every active HOT revision `r_vid` to every desk node `u` sharing its verified subject!
+            verified_rev_edges: dict[tuple[int, int], float] = {}
+            rev_vids = [b for b in valid_blks if vid_is_revision.get(b, False)]
+            for r_vid in rev_vids:
+                r_toks = tuple(virtual_tokens.get(r_vid, ()))
+                if len(r_toks) < 2:
+                    continue
+                r_ent = hot_by_vid.get(r_vid)
+                rev_variants: list[tuple[int, ...]] = [r_toks]
+                if r_ent is not None and r_ent.text and not r_ent.text[0].isspace():
+                    r_sp = tuple(self._encode_text(" " + r_ent.text))
+                    if r_sp and r_sp != r_toks:
+                        rev_variants = [r_sp, r_toks]
+
+                def _check_rev_node(
+                    cand_toks: Sequence[int],
+                    *,
+                    cand_block_range: tuple[int, int] | None,
+                    cand_doc_start: int | None,
+                    extra_spans: Sequence[Sequence[int]],
+                    min_p_ex: float,
+                    allow_sibs: bool,
+                    req_arch_pair: bool,
+                ) -> bool:
+                    st0 = self._embedding_non_subsumption_check(
+                        rev_variants[0],
+                        cand_toks,
+                        cand_block_range=cand_block_range,
+                        cand_doc_start=cand_doc_start,
+                        excluded_blocks=ex_set,
+                        extra_contrast_spans=extra_spans,
+                        min_pair_excess=min_p_ex,
+                        allow_same_entity_siblings=allow_sibs,
+                        require_non_subsumed=True,
+                        subsumption_pairs_only=True,
+                        is_revision_probe=True,
+                        require_archive_backed_pair=req_arch_pair,
+                    )
+                    if st0["passed"]:
+                        return True
+                    if len(rev_variants) == 1 or st0["subsumed_by"] is not None:
+                        return False
+                    st1 = self._embedding_non_subsumption_check(
+                        rev_variants[1],
+                        cand_toks,
+                        cand_block_range=cand_block_range,
+                        cand_doc_start=cand_doc_start,
+                        excluded_blocks=ex_set,
+                        extra_contrast_spans=extra_spans,
+                        min_pair_excess=min_p_ex,
+                        allow_same_entity_siblings=allow_sibs,
+                        require_non_subsumed=True,
+                        subsumption_pairs_only=True,
+                        is_revision_probe=True,
+                        require_archive_backed_pair=req_arch_pair,
+                    )
+                    return bool(st1["passed"])
+
+                rev_matched_cold = False
+                for u in valid_blks:
+                    if u < 0 or u == r_vid:
+                        continue
+                    u_toks, u_lo = _node_tokens_and_start(u)
+                    if not u_toks:
+                        continue
+                    # Use the actual coherence-snapped (and excluded-clipped) desk interval's block span
+                    # so entities straddling a 32-token block seam wire cleanly to the active revision!
+                    if u_lo is not None and n_tot > 0:
+                        u_hi = u_lo + len(u_toks)
+                        b_lo_u = max(0, min(n_tot - 1, (u_lo - S_cfg) // B_blk))
+                        b_hi_u = max(b_lo_u, min(n_tot - 1, (max(u_lo, u_hi - 1) - S_cfg) // B_blk))
+                        u_blk_rng = (int(b_lo_u), int(b_hi_u))
+                    else:
+                        u_blk_rng = (int(u), int(u))
+                    if _check_rev_node(
+                        u_toks,
+                        cand_block_range=u_blk_rng,
+                        cand_doc_start=u_lo,
+                        extra_spans=(),
+                        min_p_ex=max(0.25, unicity_thresh),
+                        allow_sibs=True,
+                        req_arch_pair=False,
+                    ):
+                        verified_rev_edges[(int(u), int(r_vid))] = 1.0
+                        rev_matched_cold = True
+
+                rev_had_cold_conflict = bool(
+                    r_ent is not None and (r_ent.source_blocks or r_ent.metadata.get("detected_conflict_blocks"))
+                )
+                req_arch_for_hot = bool(n_tot >= 6 and (rev_matched_cold or rev_had_cold_conflict or non_ex_blks >= 6))
+                for u in valid_blks:
+                    if u >= 0 or u == r_vid or vid_is_revision.get(u, False):
+                        continue
+                    u_toks, _ = _node_tokens_and_start(u)
+                    if not u_toks:
+                        continue
+                    other_hots = [
+                        virtual_tokens[o]
+                        for o in valid_blks
+                        if o < 0 and o != u and o != r_vid and not vid_is_revision.get(o, False) and virtual_tokens.get(o)
+                    ]
+                    if _check_rev_node(
+                        u_toks,
+                        cand_block_range=None,
+                        cand_doc_start=None,
+                        extra_spans=other_hots,
+                        min_p_ex=max(0.40, unicity_thresh),
+                        allow_sibs=bool(rev_matched_cold or rev_had_cold_conflict),
+                        req_arch_pair=req_arch_for_hot,
+                    ):
+                        verified_rev_edges[(int(u), int(r_vid))] = 1.0
+
+            # Step B: Build lightweight non-excluded archive frequency table ONCE over desk tokens for bridge filtering
+            nonroot_cands = [
+                (int(s), int(d), float(w))
+                for s, d, w in wave_edges
+                if s != -1 and s != d and s in valid_blks and d in valid_blks
+            ]
+            # Cache per-node embeddings and surprisals across all non-root edges
+            node_toks: dict[int, list[int]] = {}
+            node_emb: dict[int, torch.Tensor] = {}
+            node_nll: dict[int, np.ndarray | None] = {}
+            desk_uniq_set: set[int] = set()
+            for s, d, _ in nonroot_cands:
+                if vid_is_revision.get(s, False) or vid_is_revision.get(d, False):
+                    continue
+                for nid in (s, d):
+                    if nid not in node_toks:
+                        tk, _ = _node_tokens_and_start(nid)
+                        node_toks[nid] = tk
+                        desk_uniq_set.update(tk)
+
+            tok_df_map: dict[int, int] = {}
+            tok_bath_map: dict[int, float] = {}
+            desk_idx_map: dict[int, int] = {}
+            sim_du: np.ndarray | None = None
+            inv_idx: np.ndarray | None = None
+            valid_blk_mask: np.ndarray | None = None
+            vp_all: np.ndarray | None = None
+            inv_v0: np.ndarray | None = None
+            inv_v1: np.ndarray | None = None
+            pb0_v: np.ndarray | None = None
+            pb1_v: np.ndarray | None = None
+            pair_rare_cache: dict[tuple[int, int], bool] = {}
+            if desk_uniq_set and non_ex_blks >= 6 and L_body > 0:
+                doc_body = np.asarray(self.doc_ids[S_cfg:], dtype=np.int64)
+                valid_blk_mask = np.zeros(n_tot, dtype=bool)
+                for bi in valid_cols:
+                    valid_blk_mask[bi] = True
+                tok_blks = np.arange(L_body, dtype=np.int32) // B_blk
+                valid_tok_mask = valid_blk_mask[tok_blks]
+                if np.any(valid_tok_mask):
+                    desk_list = sorted(desk_uniq_set)
+                    desk_idx_map = {tid: idx_t for idx_t, tid in enumerate(desk_list)}
+                    ed = self._centered_unit_embeddings(desk_list)
+                    uniq_ids, inv_valid = np.unique(doc_body[valid_tok_mask], return_inverse=True)
+                    inv_idx = np.full(L_body, -1, dtype=np.int64)
+                    inv_idx[valid_tok_mask] = inv_valid
+                    sim_parts: list[np.ndarray] = []
+                    for u0 in range(0, len(uniq_ids), 4096):
+                        eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
+                        sim_parts.append(torch.matmul(ed, eu.T).cpu().numpy())
+                    sim_du = np.concatenate(sim_parts, axis=1)
+                    blk_sim_d = np.full((len(desk_list), n_tot), -1.0, dtype=np.float64)
+                    for bi in valid_cols:
+                        bl = bi * B_blk
+                        bh = min(L_body, (bi + 1) * B_blk)
+                        if bh > bl:
+                            blk_sim_d[:, bi] = sim_du[:, inv_idx[bl:bh]].max(axis=-1)
+                    hit_d = (blk_sim_d >= 0.96) & valid_blk_mask[None, :]
+                    bath_d = self._seam_safe_bath_baseline(blk_sim_d, valid_cols)
+                    for idx_t, tid in enumerate(desk_list):
+                        tok_df_map[tid] = self._count_non_adj_blocks(hit_d[idx_t])
+                        tok_bath_map[tid] = float(bath_d[idx_t])
+                    if L_body >= 2:
+                        pair_valid_pos = valid_tok_mask[:-1] & valid_tok_mask[1:]
+                        if np.any(pair_valid_pos):
+                            vp_all = np.flatnonzero(pair_valid_pos)
+                            inv_v0 = inv_idx[vp_all]
+                            inv_v1 = inv_idx[vp_all + 1]
+                            pb0_v = tok_blks[vp_all]
+                            pb1_v = tok_blks[vp_all + 1]
+
+            def _is_archive_rare_pair(tid0: int, tid1: int) -> bool:
+                key = (int(tid0), int(tid1))
+                if key in pair_rare_cache:
+                    return pair_rare_cache[key]
+                if (
+                    sim_du is None
+                    or inv_idx is None
+                    or valid_blk_mask is None
+                    or vp_all is None
+                    or inv_v0 is None
+                    or inv_v1 is None
+                    or pb0_v is None
+                    or pb1_v is None
+                ):
+                    pair_rare_cache[key] = False
+                    return False
+                i0 = desk_idx_map.get(key[0])
+                i1 = desk_idx_map.get(key[1])
+                if i0 is None or i1 is None:
+                    pair_rare_cache[key] = False
+                    return False
+                hit_p = (sim_du[i0, inv_v0] >= 0.96) & (sim_du[i1, inv_v1] >= 0.96)
+                if not np.any(hit_p):
+                    pair_rare_cache[key] = False
+                    return False
+                pair_blk_mask = np.zeros(n_tot, dtype=bool)
+                pair_blk_mask[pb0_v[hit_p]] = True
+                pair_blk_mask[pb1_v[hit_p]] = True
+                df_pair = self._count_non_adj_blocks(pair_blk_mask)
+                if not (1 <= df_pair <= max_rare_df):
+                    pair_rare_cache[key] = False
+                    return False
+                p_bath = self._exact_pair_bath_baseline(
+                    sim_du[i0],
+                    sim_du[i1],
+                    inv_idx,
+                    n_tot=n_tot,
+                    block_size=B_blk,
+                    valid_blk_mask=valid_blk_mask,
+                    bath_cols=valid_cols,
+                )
+                ok = bool(p_bath < 0.85)
+                pair_rare_cache[key] = ok
+                return ok
+
+            def _get_emb(nid: int) -> torch.Tensor:
+                if nid not in node_emb:
+                    node_emb[nid] = self._centered_unit_embeddings(node_toks[nid])
+                return node_emb[nid]
+
+            def _get_nll(nid: int) -> np.ndarray | None:
+                if nid not in node_nll:
+                    node_nll[nid] = self._probe_token_surprisal(node_toks[nid])
+                return node_nll[nid]
+
+            def _is_verified_bridge(s: int, d: int) -> bool:
+                u_ids = node_toks.get(s, [])
+                v_ids = node_toks.get(d, [])
+                if not u_ids or not v_ids:
+                    return False
+                if non_ex_blks < 6:
+                    return True
+                eu = _get_emb(s)
+                ev = _get_emb(d)
+                sc = torch.matmul(eu, ev.T).cpu().numpy()
+                hit = sc >= 0.96
+                Lu, Lv = len(u_ids), len(v_ids)
+                nll_u = _get_nll(s)
+                nll_v = _get_nll(d)
+                both_hot = (s < 0) and (d < 0)
+                either_hot = (s < 0) or (d < 0)
+
+                for i in range(Lu):
+                    for j in range(Lv):
+                        if not bool(hit[i, j]):
+                            continue
+                        if i > 0 and j > 0 and bool(hit[i - 1, j - 1]):
+                            continue
+                        k = 1
+                        while (i + k) < Lu and (j + k) < Lv and bool(hit[i + k, j + k]):
+                            k += 1
+                        a, b = i, i + k - 1
+                        ja, jb = j, j + k - 1
+
+                        # 1. Require archive-rare entity token OR rare adjacent pair in diagonal
+                        #    (compound entities like 'Arctic Quay' / 'Seismology Bay' can have common
+                        #    individual tokens while their adjacent pair has df_pair <= 2!)
+                        has_arch_rare = False
+                        has_hot_rare = False
+                        for p in range(a, b + 1):
+                            tid_p = u_ids[p]
+                            df_p = tok_df_map.get(tid_p, 0)
+                            bath_p = tok_bath_map.get(tid_p, 0.5)
+                            if 1 <= df_p <= max_rare_df and bath_p < 0.85:
+                                has_arch_rare = True
+                                break
+                            if either_hot and (not both_hot) and df_p == 0 and bath_p < 0.85 and k >= 2:
+                                if nll_u is None or float(nll_u[p]) >= 6.5:
+                                    has_hot_rare = True
+                        pair_partner_df_cap_b = max(2, min(48, int(0.03 * non_ex_blks)))
+                        if (not has_arch_rare) and k >= 2:
+                            for p in range(a, b):
+                                if (
+                                    tok_df_map.get(u_ids[p], 0) <= pair_partner_df_cap_b
+                                    and tok_df_map.get(u_ids[p + 1], 0) <= pair_partner_df_cap_b
+                                    and _is_archive_rare_pair(u_ids[p], u_ids[p + 1])
+                                ):
+                                    if nll_u is None or max(
+                                        self._full_word_nll(u_ids, nll_u, p),
+                                        self._full_word_nll(u_ids, nll_u, p + 1),
+                                    ) >= 5.5:
+                                        has_arch_rare = True
+                                        break
+                        if not (has_arch_rare or has_hot_rare):
+                            continue
+                        if k == 1:
+                            # Single-token entity bridge: require archive-rare, high-nll, whole-word boundaries,
+                            # and non-divergent left boundary (blocking shared-head collisions like 'Loom|Quartz Gallery')
+                            if not has_arch_rare:
+                                continue
+                            if nll_u is not None and float(nll_u[a]) < 7.5:
+                                continue
+                            if (b + 1) < Lu and self._is_within_word_continuation(u_ids[b], u_ids[b + 1]):
+                                continue
+                            if (jb + 1) < Lv and self._is_within_word_continuation(v_ids[jb], v_ids[jb + 1]):
+                                continue
+                            if a > 0 and self._is_within_word_continuation(u_ids[a - 1], u_ids[a]):
+                                continue
+                            if ja > 0 and self._is_within_word_continuation(v_ids[ja - 1], v_ids[ja]):
+                                continue
+                            if a > 0 and ja > 0 and (nll_u is not None) and (nll_v is not None):
+                                wl_u = self._slot_word_nll_left(u_ids, nll_u, a - 1)
+                                wl_v = self._slot_word_nll_left(v_ids, nll_v, ja - 1)
+                                if wl_u >= 5.5 and wl_v >= 5.5:
+                                    continue
+
+                        # 2. Symmetric Twin-Template Divergence Law (`PassesSymmetricBridgeLaw`, Theorem 4(a)):
+                        #    reject shared template frames immediately preceding two distinct high-surprisal entities!
+                        if (b + 1) < Lu and (jb + 1) < Lv and (nll_u is not None) and (nll_v is not None):
+                            w_u = self._slot_word_nll(u_ids, nll_u, b + 1)
+                            w_v = self._slot_word_nll(v_ids, nll_v, jb + 1)
+                            if w_u >= 5.5 and w_v >= 5.5:
+                                continue
+                        return True
+                return False
+
+            # Assemble verified desk graph: all Wave-1 roots + verified bridges + wired active revisions
+            out_edges: list[tuple[int, int, float]] = [
+                (int(s), int(d), float(w)) for s, d, w in wave_edges if int(s) == -1
+            ]
+            seen_pairs: set[tuple[int, int]] = set()
+            has_verified_nonroot = False
+
+            for s, d, w in nonroot_cands:
+                if vid_is_revision.get(s, False) or vid_is_revision.get(d, False):
+                    if (s, d) in verified_rev_edges:
+                        out_edges.append((s, d, max(w, verified_rev_edges[(s, d)])))
+                        seen_pairs.add((s, d))
+                        has_verified_nonroot = True
+                    continue
+                if _is_verified_bridge(s, d):
+                    out_edges.append((s, d, w))
+                    seen_pairs.add((s, d))
+                    has_verified_nonroot = True
+
+            for (u, r_vid), w_rev in verified_rev_edges.items():
+                if (u, r_vid) not in seen_pairs:
+                    out_edges.append((u, r_vid, w_rev))
+                    seen_pairs.add((u, r_vid))
+                    has_verified_nonroot = True
+
+            if not has_verified_nonroot:
+                # Safety valve: if zero non-root edges matched lexically (e.g. pure paraphrase or tiny vocab),
+                # fall back cleanly to the original Q2 wavefront edges instead of pruning to roots only.
+                return list(wave_edges), False
+            return out_edges, True
+
+        return _desk_edge_hook
 
     @torch.no_grad()
     def _compute_query_desk_unicity(
@@ -2248,6 +2704,7 @@ class LivingFoldSession:
             extra_contrast_spans: Sequence[Sequence[int]] = (),
             min_pair_excess: float,
             allow_same_entity_siblings: bool = True,
+            require_archive_backed_pair: bool = False,
         ) -> dict[str, Any]:
             st_first = self._embedding_non_subsumption_check(
                 rev_toks_variants[0],
@@ -2261,6 +2718,7 @@ class LivingFoldSession:
                 require_non_subsumed=True,
                 subsumption_pairs_only=True,
                 is_revision_probe=True,
+                require_archive_backed_pair=require_archive_backed_pair,
             )
             if st_first["passed"] or len(rev_toks_variants) == 1 or st_first["subsumed_by"] is not None:
                 return st_first
@@ -2276,6 +2734,7 @@ class LivingFoldSession:
                 require_non_subsumed=True,
                 subsumption_pairs_only=True,
                 is_revision_probe=True,
+                require_archive_backed_pair=require_archive_backed_pair,
             )
 
         # 1. Pure-geometry localization of superseded cold archive block(s) in FoldKVCache (`v1.5.1`):
@@ -2338,7 +2797,16 @@ class LivingFoldSession:
                         probe_layers=probe_layers,
                         excluded_blocks=excl_now or None,
                     )
-                    if raw_pk >= float(self.config.revision_conflict_q2_thresh) and len(e2) > 0:
+                    # Scale-free revision gate (`v1.5.3`, Theorem 4(b)): when strict Layer-0 subject-isolated
+                    # verification is active (`unicity_thresh > 0`) and archive-wide rare-pair hits exist,
+                    # eliminate fixed raw softmax mass dilution (`raw_pk < 0.16`); preserve `revision_conflict_q2_thresh`
+                    # strictly for legacy unguarded mode (`unicity_thresh <= 0`).
+                    eff_q2_thresh = (
+                        0.0
+                        if (unicity_thresh > 0.0 and bool(l0_cands))
+                        else float(self.config.revision_conflict_q2_thresh)
+                    )
+                    if len(e2) > 0 and raw_pk > 0.0 and raw_pk >= eff_q2_thresh:
                         ord_c2 = [int(c2[i]) for i in np.argsort(-e2, kind="mergesort").tolist()]
                         mx_e2 = float(e2.max())
                         if unicity_thresh <= 0.0:
@@ -2461,66 +2929,78 @@ class LivingFoldSession:
         direct_conflicts: set[int] = set()
         cold_set = set(cold_conflicts)
         if existing_hot:
-            # (a) Causal provenance link: any HOT entry whose source_blocks includes a confirmed
-            # superseded cold block AND genuinely shares unique Layer-0 embedding content (e.g.
-            # entity or superseded city value) with that cold block — sparing bystander entries!
-            prov_cands = [e for e in existing_hot if cold_set and any(b in cold_set for b in e.source_blocks)]
-            if prov_cands:
+            # (a) Cold-Archive-Unique Value & Provenance Link (`v1.5.3`, Theorem 4(c)):
+            #     Any HOT entry carrying a cold-archive-unique superseded signature from confirmed-cooled
+            #     block `blk_c` (NOT covered by any other non-excluded cold block `b != blk_c`, contrasted
+            #     strictly against the cold archive so co-derived HOT entries never mutually veto each
+            #     other!) is marked superseded while sparing bystanders cleanly!
+            if cold_set:
                 if unicity_thresh <= 0.0:
-                    for e in prov_cands:
-                        direct_conflicts.add(e.entry_id)
+                    for e in existing_hot:
+                        if any(b in cold_set for b in e.source_blocks):
+                            direct_conflicts.add(e.entry_id)
                 else:
                     for blk_c in sorted(cold_set):
                         blk_toks, blk_lo_c = _block_span_with_start(blk_c, halo_n=4)
-                        blk_entries = [e for e in prov_cands if blk_c in e.source_blocks]
-                        if not blk_toks or not blk_entries:
+                        if not blk_toks:
                             continue
-                        # Contrast against neutral bath + unrelated HOT entries NOT derived from blk_c
-                        # and NOT downstream descendants of e (so a child shortcut carrying "Trondheim"
-                        # via source_entries never cancels its own parent, while shared boilerplate still cancels!)
-                        for e in blk_entries:
-                            non_blk_hots = [
-                                o.token_ids
-                                for o in existing_hot
-                                if (o.entry_id != e.entry_id)
-                                and (blk_c not in o.source_blocks)
-                                and (e.entry_id not in o.source_entries)
-                            ]
-                            # Ask the strict non-subsumption law (allow_same_entity_siblings=False):
-                            # does cooled block `blk_c` carry a UNIQUE superseded value for HOT entry `e`
-                            # (e.g. old city `Trondheim`, df=1) NOT covered by any other cold block?
-                            # Strict subsumption preserves 100% bystander immunity (`Astra R1 P1-01`).
+                        for e in existing_hot:
                             st_p = self._embedding_non_subsumption_check(
                                 e.token_ids,
                                 blk_toks,
                                 cand_block_range=(blk_c, blk_c),
                                 cand_doc_start=blk_lo_c,
                                 excluded_blocks=excl_now,
-                                extra_contrast_spans=non_blk_hots,
+                                extra_contrast_spans=(),
                                 min_pair_excess=0.20,
                                 allow_same_entity_siblings=False,
                                 require_non_subsumed=True,
                             )
-                            # Single-token superseded values (e.g. "Oulu"/"Bergen") yield subsumed_by=None, rare_count>=1 & sum_rare_excess>=0.35
-                            if st_p["passed"] or (
-                                st_p["subsumed_by"] is None
-                                and st_p["rare_count"] >= 1
-                                and float(st_p["sum_rare_excess"]) >= 0.35
-                            ):
-                                direct_conflicts.add(e.entry_id)
+                            hit_cold_unique = bool(
+                                st_p["passed"]
+                                or (
+                                    st_p["subsumed_by"] is None
+                                    and st_p["rare_count"] >= 1
+                                    and float(st_p["sum_rare_excess"]) >= 0.35
+                                )
+                            )
+                            if not hit_cold_unique:
+                                continue
+                            # On pretrained LLMs (`vocab >= 1024`), verify entity/value-level within-word
+                            # surprisal (>= 5.5 nats) on at least one surviving cold-unique rare token so
+                            # even on a single-fact archive generic predicates never cool a bystander!
+                            nll_e = self._probe_token_surprisal(e.token_ids)
+                            if nll_e is not None and st_p.get("rare_indices"):
+                                max_u_nll = max(
+                                    self._full_word_nll(e.token_ids, nll_e, int(idx_r))
+                                    for idx_r in st_p["rare_indices"]
+                                )
+                                if max_u_nll < 5.5:
+                                    continue
+                            direct_conflicts.add(e.entry_id)
 
-            # (b) Direct entity-unique Layer-0 embedding match across HOT entries against neutral bath + sibling HOTs
-            # Strictly disables two-mention sibling override (`allow_same_entity_siblings=False`) so an unrelated
-            # revision sharing a complete predicate with two archive blocks can NEVER cool a HOT entry (`Astra R1 P1-01`).
+            # (b) Lineage-Safe & Cold-Verified Direct Entity Match (`v1.5.3`, Theorem 4(c)):
+            #     Excludes direct parent/child lineage entries so derived shortcuts never cancel their own
+            #     parent; enables Coupling Purity + archive-backed subject grounding ONLY when the revision's
+            #     subject has already passed cold-archive verification (`cold_confirmed = bool(cold_conflicts)`),
+            #     keeping `allow_same_entity_siblings=False` strictly intact on unrelated & HOT-only revisions!
             if unicity_thresh > 0.0:
+                cold_confirmed = bool(cold_conflicts)
                 for e in existing_hot:
-                    sib_hots = [o.token_ids for o in existing_hot if o.entry_id != e.entry_id]
+                    sib_hots = [
+                        o.token_ids
+                        for o in existing_hot
+                        if (o.entry_id != e.entry_id)
+                        and (e.entry_id not in o.source_entries)
+                        and (o.entry_id not in e.source_entries)
+                    ]
                     st_h = _verify_rev_against_cand(
                         e.token_ids,
                         cand_block_range=None,
                         extra_contrast_spans=sib_hots,
                         min_pair_excess=max(0.40, unicity_thresh),
-                        allow_same_entity_siblings=False,
+                        allow_same_entity_siblings=cold_confirmed,
+                        require_archive_backed_pair=cold_confirmed,
                     )
                     if st_h["passed"]:
                         direct_conflicts.add(e.entry_id)
