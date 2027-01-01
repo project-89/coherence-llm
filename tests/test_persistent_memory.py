@@ -2158,6 +2158,102 @@ def test_b4_v153_active_revision_wiring_twin_divergence_scale_free_q2_and_step2_
     assert ver_c is True and (1, 4) in {(s, d) for s, d, _ in e_c}, (
         f"Astra R1 P1-7 compound entity 'Arctic Quay' with df=3 components lost bridge: {e_c}"
     )
+
+    # (g) Astra R2 P1 & P2 regression: genuine same-subject value correction with identical predicate
+    #     ("Bellweather Observatory is located in Trondheim ." -> "... in Boston .") MUST cool BOTH in
+    #     HOT-only empty-archive mode AND in archived cold-block mode, while framing-with-preposition
+    #     ("Archival dossier for Bellweather Observatory has moved to Bergen ." / "... is located in Boston ."
+    #     vs "... Solis Wing ...") stays rejected and _next_content_slot_pos(max_skip=3) skips at most 3 tokens!
+    tok_r2 = _WordTokenizer()
+    eng_r2 = FoldReasoningEngine(
+        m,
+        tok_r2,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=6, seam_halo=2, probe_seam=0),
+    )
+
+    def _mock_nll_r2(p_ids_arg):
+        arr = np.full(len(p_ids_arg), 2.0, dtype=np.float64)
+        for idx_p, tid in enumerate(p_ids_arg):
+            ws = tok_r2._inv.get(int(tid), "")
+            if ws in {"Bellweather", "Observatory", "Trondheim", "Bergen", "Solis", "Wing", "Archival", "dossier", "Oslo"}:
+                arr[idx_p] = 10.5
+            elif ws == "Boston":
+                arr[idx_p] = 7.15  # exact Qwen2.5-3B NLL (< 7.5, >= 5.0)!
+            elif ws in {"is", "located", "in", "for", "has", "moved", "to", "."}:
+                arr[idx_p] = 1.8
+        return arr
+
+    sess_r2_hot = LivingFoldSession(
+        m,
+        tok_r2,
+        eng_r2,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    monkeypatch.setattr(sess_r2_hot, "_probe_token_surprisal", _mock_nll_r2)
+    r_trond = sess_r2_hot.ingest_revision("Bellweather Observatory is located in Trondheim .")
+    r_bost = sess_r2_hot.ingest_revision("Bellweather Observatory is located in Boston .")
+    assert r_trond.revision_entry_id in r_bost.transitive_cooled_entries, (
+        f"Astra R2 P1 HOT-only same-subject value correction failed: {r_bost}"
+    )
+    assert sess_r2_hot._by_id[r_trond.revision_entry_id].tier == VISIBILITY_COLD_AUDIT
+
+    # Archived cold-block mode: blk 4 = "Bellweather Observatory is located in Trondheim ."
+    sess_r2_cold = LivingFoldSession(
+        m,
+        tok_r2,
+        eng_r2,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.16, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    w_r2 = ["s0", "s1", "s2", "s3"]
+    for bi in range(12):
+        if bi == 4:
+            blk = ["Bellweather", "Observatory", "is", "located", "in", "Trondheim", "."] + [f"r2_{i}" for i in range(9)]
+        elif bi == 8:
+            blk = ["Archival", "dossier", "for", "Solis", "Wing", "is", "located", "in", "Boston", "."] + [f"r2b_{i}" for i in range(6)]
+        else:
+            blk = ["fill"] * 16
+        w_r2.extend(blk)
+    sess_r2_cold.ingest_text(" ".join(w_r2), chunk_size=32)
+    monkeypatch.setattr(sess_r2_cold, "_probe_token_surprisal", _mock_nll_r2)
+    monkeypatch.setattr(sess_r2_cold, "_q3_select_contradicted_cold_blocks", lambda _rt, cands, **kw: [cands[0]] if cands else [])
+
+    def _s2_r2(_cache, _doc, _sink, _sep, cands_in, _probe, **kwargs):
+        e2_arr = np.array([3.5 if b in (4, 8) else 0.1 for b in cands_in], dtype=np.float64)
+        return list(cands_in), e2_arr, 2.0, 0.7, 0.48, {}
+
+    monkeypatch.setattr(eng_r2, "_stage2_q2_minidesk", _s2_r2)
+    r_bost_c = sess_r2_cold.ingest_revision("Bellweather Observatory is located in Boston .")
+    assert r_bost_c.cooled_cold_blocks == (4,), f"Astra R2 P1 cold-archive same-subject correction failed: {r_bost_c}"
+
+    # Adversarial framing-with-preposition controls (including shared downstream city 'Boston' with nll=7.15) MUST reject blk 8!
+    for adv_txt in (
+        "Archival dossier for Bellweather Observatory has moved to Bergen .",
+        "Archival dossier for Bellweather Observatory has moved to Boston .",
+        "Archival dossier for Bellweather Observatory is located in Boston .",
+    ):
+        st_arch_for = sess_r2_cold._embedding_non_subsumption_check(
+            sess_r2_cold._encode_text(adv_txt),
+            sess_r2_cold.doc_ids[S_cfg + 8 * B_blk : S_cfg + 9 * B_blk],
+            cand_block_range=(8, 8),
+            cand_doc_start=S_cfg + 8 * B_blk,
+            require_non_subsumed=True,
+            subsumption_pairs_only=True,
+            is_revision_probe=True,
+        )
+        assert st_arch_for["passed"] is False, f"Framing-with-preposition leaked on {adv_txt!r}: {st_arch_for}"
+
+    # Astra R2 P2: max_skip=3 skips at most 3 non-alpha tokens (stops at index 3 on 4 digits + word)
+    slot_ids = sess_r2_cold._encode_text("1 2 3 4 Boston")
+    assert sess_r2_cold._next_content_slot_pos(slot_ids, 0, max_skip=3) == 3
+
     monkeypatch.setattr(eng, "_stage2_q2_minidesk", orig_s2)
+
 
 

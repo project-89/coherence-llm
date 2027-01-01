@@ -1069,7 +1069,7 @@ class LivingFoldSession:
             return None
         cur = pos
         skipped = 0
-        while cur < L and skipped <= max_skip:
+        while cur < L and skipped < max_skip:
             try:
                 piece = str(self.tokenizer.decode([int(tok_ids[cur])], skip_special_tokens=False))
             except Exception:
@@ -1567,16 +1567,73 @@ class LivingFoldSession:
                                 break
                         if not touches_core_rare:
                             continue
+                    # Pre-check whether `b + 1` is a changed value AFTER a verified complete subject + matched
+                    # whole-word low-surprisal predicate bridge (`nll < 4.5`) inside `[a, b]`, with NO downstream
+                    # predicate + high-surprisal value (`>= 5.0` nats) following the value word
+                    # (`Astra R2 P1`: allows `"Bellweather Observatory is located in [Boston|Bergen|Trondheim]."`
+                    # while strictly rejecting `"Old Wharf [Station|Museum]"` and framing headers like
+                    # `"Official Revision Session 2 : [Bellweather]..."` / `"Archival dossier for [Bellweather]..."`).
+                    is_value_after_predicate = False
+                    if nll_p is not None and nll_p.size == len(p_ids) and (b + 1) < len(p_ids):
+                        has_matched_pred_bridge = False
+                        for k_br in range(int(pi) + 2, b + 1):
+                            if self._is_within_word_continuation(p_ids[k_br - 1], p_ids[k_br]):
+                                continue
+                            if self._full_word_nll(p_ids, nll_p, k_br) < 4.5:
+                                try:
+                                    pc_br = str(self.tokenizer.decode([int(p_ids[k_br])], skip_special_tokens=False))
+                                except Exception:
+                                    pc_br = ""
+                                if any(ch.isalpha() for ch in pc_br):
+                                    has_matched_pred_bridge = True
+                                    break
+                        if has_matched_pred_bridge:
+                            v_end = b + 2
+                            while v_end < len(p_ids) and self._is_within_word_continuation(p_ids[v_end - 1], p_ids[v_end]):
+                                v_end += 1
+                            has_downstream_val = False
+                            for k_dn in range(v_end, len(p_ids) - 1):
+                                if self._is_within_word_continuation(p_ids[k_dn - 1], p_ids[k_dn]):
+                                    continue
+                                if self._full_word_nll(p_ids, nll_p, k_dn) >= 4.5:
+                                    continue
+                                try:
+                                    pc_dn = str(self.tokenizer.decode([int(p_ids[k_dn])], skip_special_tokens=False))
+                                except Exception:
+                                    pc_dn = ""
+                                if not any(ch.isalpha() for ch in pc_dn):
+                                    continue
+                                w_i = k_dn + 1
+                                while w_i < len(p_ids):
+                                    w_j = w_i + 1
+                                    while w_j < len(p_ids) and self._is_within_word_continuation(
+                                        p_ids[w_j - 1], p_ids[w_j]
+                                    ):
+                                        w_j += 1
+                                    w_nll = self._full_word_nll(p_ids, nll_p, w_i)
+                                    if w_nll >= 5.0 and (
+                                        n_tot == 0
+                                        or any(int(df_non_adj[t_u]) <= max_rare_df for t_u in range(w_i, w_j))
+                                    ):
+                                        has_downstream_val = True
+                                        break
+                                    w_i = w_j
+                                if has_downstream_val:
+                                    break
+                            is_value_after_predicate = not has_downstream_val
+
                     # (a) Antecedent-Subject Partition (Theorem 4(b), works for arbitrary trailing adverbials
                     #     AND empty / HOT-only archives `n_tot == 0` — `Astra R1 P1-2`): reject post-predicate
-                    #     value echoes when an unmatched high-surprisal antecedent subject precedes `a` across
-                    #     a predicate bridge AND no unmatched predicate+value consequent follows `b`.
+                    #     value echoes (including when the true antecedent subject already exists in another
+                    #     archived block with `df_non_adj <= max_rare_df`!) when an unmatched high-surprisal
+                    #     antecedent subject precedes `a` across a predicate bridge AND no unmatched predicate+value
+                    #     consequent follows `b` (nor a verified `is_value_after_predicate` slot at `b + 1`).
                     if len(p_ids) >= 4 and a > 0:
                         has_unmatched_ant = False
                         for j_ant in range(a):
                             if float(cm[j_ant]) >= float(sim_thresh):
                                 continue
-                            if n_tot > 0 and int(df_non_adj[j_ant]) != 0:
+                            if n_tot > 0 and int(df_non_adj[j_ant]) > max_rare_df:
                                 continue
                             if nll_p is not None and nll_p.size == len(p_ids) and float(nll_p[j_ant]) < 7.5:
                                 continue
@@ -1591,11 +1648,13 @@ class LivingFoldSession:
                                 has_unmatched_ant = True
                                 break
                         if has_unmatched_ant:
-                            if nll_p is not None and nll_p.size == len(p_ids):
+                            if is_value_after_predicate:
+                                has_consequent_val = True
+                            elif nll_p is not None and nll_p.size == len(p_ids):
                                 # Exact single-word Shannon chain-rule surprisal (`-log P(W) = sum_{t in W} nll_t`):
                                 # groups ONLY true within-word tokenizer continuations (e.g. ' A'+'alborg' = 9.59,
                                 # ' F'+'uku'+'oka' = 8.22) so multi-subword values pass while separate trailing
-                                # words (' last' + ' Tuesday') NEVER combine across a word boundary (`Astra R2 P1-2`).
+                                # words (' last' = 6.34, ' Tuesday' = 3.75) NEVER combine across a word boundary (`Astra R2 P1-2`).
                                 has_consequent_val = False
                                 for k_post in range(b + 1, len(p_ids) - 1):
                                     if float(nll_p[k_post]) < 4.5:
@@ -1626,12 +1685,13 @@ class LivingFoldSession:
                                 has_consequent_val = bool(b < (len(p_ids) - 2))
                             if not has_consequent_val:
                                 continue
+
                     # (b) Contiguous subject-span completeness (`v1.5.2`, Theorem 4(b)) evaluated strictly
                     #     at THIS candidate diagonal `[a, b] <-> [ja, jb]`: by maximality of the diagonal
                     #     extension, `b + 1` is unmatched at `jb + 1` and `a - 1` is unmatched at `ja - 1`.
                     if nll_p is not None and nll_p.size == len(p_ids):
                         partial_hijack = False
-                        if (b + 1) < len(p_ids):
+                        if (b + 1) < len(p_ids) and not is_value_after_predicate:
                             rk = b + 1
                             if int(df_non_adj[rk]) <= max_rare_df and float(nll_p[rk]) >= 7.5:
                                 partial_hijack = True
@@ -1658,22 +1718,22 @@ class LivingFoldSession:
                                         step_l += 1
                         if partial_hijack:
                             continue
-                    # (c) Symmetric Divergent-Boundary Law (`Astra R1 P1-2 / P1-3`): reject framing headers
-                    #     (`Official Revision Session 2 : Bellweather` vs `... 1 : Cape`) and shared entity prefixes
-                    #     (`Old Wharf Station` vs `Old Wharf Museum`) whose next content slots after the diagonal
-                    #     diverge into distinct high-surprisal entities (`wu >= 5.0 and wv >= 5.0`), or across a
-                    #     separator/digit header on tiny vocabularies!
+                    # (c) Symmetric Divergent-Boundary Law (`Astra R1 P1-2 / P1-3`, `Astra R2 P1`):
+                    #     reject framing headers and incomplete entity prefixes whose next content slots
+                    #     diverge into distinct high-surprisal entities (`wu >= 5.0 and wv >= 5.0`), while
+                    #     allowing genuine changed values after a matched subject + predicate bridge!
                     if (b + 1) < len(p_ids) and (jb + 1) < len(c_ids):
                         ru = self._next_content_slot_pos(p_ids, b + 1)
                         rv = self._next_content_slot_pos(c_ids, jb + 1)
                         if ru is not None and rv is not None and not bool(hit_sc[ru, rv]):
                             if nll_p is not None and nll_p.size == len(p_ids):
-                                nll_c = _get_cand_nll()
-                                if nll_c is not None and nll_c.size == len(c_ids):
-                                    wu = self._full_word_nll(p_ids, nll_p, ru)
-                                    wv = self._full_word_nll(c_ids, nll_c, rv)
-                                    if wu >= 5.0 and wv >= 5.0:
-                                        continue
+                                if not (is_value_after_predicate and ru == (b + 1) and rv == (jb + 1)):
+                                    nll_c = _get_cand_nll()
+                                    if nll_c is not None and nll_c.size == len(c_ids):
+                                        wu = self._full_word_nll(p_ids, nll_p, ru)
+                                        wv = self._full_word_nll(c_ids, nll_c, rv)
+                                        if wu >= 5.0 and wv >= 5.0:
+                                            continue
                             elif (ru > b + 1) or (rv > jb + 1):
                                 if (n_tot == 0 or int(df_non_adj[ru]) <= max_rare_df) and not bool(np.any(hit_sc[:, rv])):
                                     continue
