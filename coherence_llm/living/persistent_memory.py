@@ -1008,6 +1008,24 @@ class LivingFoldSession:
                 np.maximum.at(p_blk[0], pos_b1[seam_vp], p_sim_s)
         return float(cls._seam_safe_bath_baseline(p_blk, bath_cols)[0])
 
+    def _is_within_word_continuation(self, prev_tid: int, next_tid: int) -> bool:
+        """True iff ``next_tid`` continues the same tokenizer word as ``prev_tid`` without a word boundary."""
+        try:
+            s_prev = str(self.tokenizer.decode([int(prev_tid)], skip_special_tokens=False))
+            s_next = str(self.tokenizer.decode([int(next_tid)], skip_special_tokens=False))
+            s_both = str(self.tokenizer.decode([int(prev_tid), int(next_tid)], skip_special_tokens=False))
+        except Exception:
+            return False
+        if not s_prev or not s_next or not s_both:
+            return False
+        if s_next[0].isspace() or s_prev[-1].isspace():
+            return False
+        if "\ufffd" in s_prev or "\ufffd" in s_next:
+            return not any(ch.isspace() for ch in s_both.lstrip())
+        if not (s_next[0].isalnum() or s_next[0] in ("-", "'", "_")):
+            return False
+        return s_both == (s_prev + s_next)
+
     @torch.no_grad()
     def _probe_token_surprisal(self, probe_ids: Sequence[int]) -> np.ndarray | None:
         """Return unconditional per-token Shannon surprisal ``-log p(t_i | t_{<i})`` via ``cache.bypass()``.
@@ -1482,40 +1500,34 @@ class LivingFoldSession:
                                 break
                         if has_unmatched_ant:
                             if nll_p is not None and nll_p.size == len(p_ids):
-                                # Chain-rule Shannon surprisal of contiguous unmatched consequent value
-                                # (`-log P(w_1..w_m) = sum_r -log P(w_r | ...)`): handles multi-subword BPE
-                                # values (e.g. ' A'+'alborg' = 9.59 nats, ' F'+'uku'+'oka' = 8.22 nats)
-                                # uniformly across both archived and empty/HOT-only sessions without accepting
-                                # low-surprisal adverbial tails ('since yesterday', 'as of last Tuesday').
+                                # Exact single-word Shannon chain-rule surprisal (`-log P(W) = sum_{t in W} nll_t`):
+                                # groups ONLY true within-word tokenizer continuations (e.g. ' A'+'alborg' = 9.59,
+                                # ' F'+'uku'+'oka' = 8.22) so multi-subword values pass while separate trailing
+                                # words (' last' + ' Tuesday') NEVER combine across a word boundary (`Astra R2 P1-2`).
                                 has_consequent_val = False
                                 for k_post in range(b + 1, len(p_ids) - 1):
                                     if float(nll_p[k_post]) < 4.5:
-                                        for v_i in range(k_post + 1, len(p_ids)):
+                                        v_i = k_post + 1
+                                        while v_i < len(p_ids):
                                             if float(cm[v_i]) >= float(sim_thresh):
+                                                v_i += 1
                                                 continue
-                                            n0 = float(nll_p[v_i])
-                                            if n0 >= 7.5 and (n_tot == 0 or int(df_non_adj[v_i]) <= max_rare_df):
+                                            word_nll = float(nll_p[v_i])
+                                            has_rare_piece = n_tot == 0 or int(df_non_adj[v_i]) <= max_rare_df
+                                            v_j = v_i + 1
+                                            while (
+                                                v_j < len(p_ids)
+                                                and float(cm[v_j]) < float(sim_thresh)
+                                                and self._is_within_word_continuation(p_ids[v_j - 1], p_ids[v_j])
+                                            ):
+                                                word_nll += float(nll_p[v_j])
+                                                if n_tot == 0 or int(df_non_adj[v_j]) <= max_rare_df:
+                                                    has_rare_piece = True
+                                                v_j += 1
+                                            if word_nll >= 7.5 and has_rare_piece:
                                                 has_consequent_val = True
                                                 break
-                                            if n0 >= 5.75:
-                                                run_nll = n0
-                                                has_rare_piece = n_tot == 0 or int(df_non_adj[v_i]) <= max_rare_df
-                                                v_j = v_i + 1
-                                                while (
-                                                    v_j < min(len(p_ids), v_i + 4)
-                                                    and float(cm[v_j]) < float(sim_thresh)
-                                                    and (
-                                                        float(nll_p[v_j]) < 5.0
-                                                        or (run_nll + float(nll_p[v_j]) >= 11.5)
-                                                    )
-                                                ):
-                                                    run_nll += float(nll_p[v_j])
-                                                    if n_tot == 0 or int(df_non_adj[v_j]) <= max_rare_df:
-                                                        has_rare_piece = True
-                                                    v_j += 1
-                                                if run_nll >= 7.5 and has_rare_piece:
-                                                    has_consequent_val = True
-                                                    break
+                                            v_i = v_j
                                         if has_consequent_val:
                                             break
                             else:

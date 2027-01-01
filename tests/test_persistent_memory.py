@@ -1541,18 +1541,6 @@ def test_b4_v152_astra_r1_p1_1_to_p1_6_diagonal_antecedent_bpe_halo_seam_and_q3_
     )
     assert st_p12a["passed"] is False, f"P1-2a longer-suffix value echo leaked: {st_p12a}"
 
-    # Multi-subword city positive control ('A_sub' 5.82 + 'alborg' 3.77 = 9.59 >= 7.5) MUST pass!
-    st_multi = sess1._embedding_non_subsumption_check(
-        rev_multi,
-        sess1.doc_ids[S_cfg + 6 * B_blk : S_cfg + 7 * B_blk],
-        cand_block_range=(6, 6),
-        cand_doc_start=S_cfg + 6 * B_blk,
-        require_non_subsumed=True,
-        subsumption_pairs_only=True,
-        is_revision_probe=True,
-    )
-    assert st_multi["passed"] is True, f"Multi-subword BPE consequent value falsely rejected: {st_multi}"
-
     # P1-2b: Empty-archive HOT-only sequential revisions sharing 'to Cadiz Port since yesterday .' MUST NOT cool E0!
     sess_hot = LivingFoldSession(
         m1,
@@ -1569,8 +1557,10 @@ def test_b4_v152_astra_r1_p1_1_to_p1_6_diagonal_antecedent_bpe_halo_seam_and_q3_
     r_h1 = sess_hot.ingest_revision("Orkney Tide Station has moved to Cadiz Port since yesterday .")
     assert r_h1.transitive_cooled_entries == () and float(sess_hot._by_id[r_h0.revision_entry_id].K) == k_h0
 
-    # --- P1-3: Space-sensitive BPE tokenizer headerless revision alignment ---
+    # --- P1-3 & Astra R2 P1-2: Space-aware BPE tokenizer (within-word subwords vs separate trailing words) ---
     class _SpaceAwareBPETokenizer(_WordTokenizer):
+        """Lightweight BPE mock: '|' marks a within-word subword split; space starts a new word."""
+
         def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
             if text == "\n":
                 return [3]
@@ -1579,13 +1569,22 @@ def test_b4_v152_astra_r1_p1_1_to_p1_6_diagonal_antecedent_bpe_halo_seam_and_q3_
             for idx_p, part in enumerate(parts):
                 if not part:
                     continue
-                key = ("_" + part) if (idx_p > 0 or text.startswith(" ")) else part
-                if key not in self._vocab:
-                    idx = 4 + (len(self._vocab) % 240)
-                    self._vocab[key] = idx
-                    self._inv[idx] = key
-                out.append(self._vocab[key])
+                sub_pieces = part.split("|")
+                for idx_s, sp in enumerate(sub_pieces):
+                    if not sp:
+                        continue
+                    key = (" " + sp) if (idx_s == 0 and (idx_p > 0 or text.startswith(" "))) else sp
+                    if key not in self._vocab:
+                        idx = 4 + (len(self._vocab) % 240)
+                        self._vocab[key] = idx
+                        self._inv[idx] = key
+                    out.append(self._vocab[key])
             return out or [4]
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+            return "".join(
+                self._inv.get(int(i), f"t{i}") for i in ids if not (skip_special_tokens and i in (0, 1, 2))
+            )
 
     tok_sp = _SpaceAwareBPETokenizer()
     eng_sp = FoldReasoningEngine(
@@ -1608,24 +1607,59 @@ def test_b4_v152_astra_r1_p1_1_to_p1_6_diagonal_antecedent_bpe_halo_seam_and_q3_
     w_sp = ["s0", "s1", "s2", "s3"]
     for bi in range(8):
         if bi == 3:
-            blk = ["Registry", "note", "Bell", "weather", "Observatory", "located", "Trondheim", "has", "to", "the"] + [
+            blk = ["Registry", "note", "Bell|weather", "Observatory", "located", "Trondheim", "has", "to", "the"] + [
                 f"g3_{i}" for i in range(6)
+            ]
+        elif bi == 5:
+            blk = ["coast", "at", "Cadiz", "Port", "was", "quiet", "has", "to", "the"] + [f"g5_{i}" for i in range(7)]
+        elif bi == 6:
+            blk = ["Registry", "Cobalt", "Conservatory", "located", "Trondheim", "has", "to", "the"] + [
+                f"g6_{i}" for i in range(8)
             ]
         else:
             blk = ["has", "to", "the"] + [f"g{bi}_{i}" for i in range(13)]
         w_sp.extend(blk)
     sess_sp.ingest_text(" ".join(w_sp), chunk_size=32)
 
+    rev_hdrless_toks = sess_sp._encode_text(" Bell|weather Observatory has moved to Bergen")
+    rev_tues_toks = sess_sp._encode_text(
+        " Official Revision : Orkney Tide Station has relocated to city of Cadiz Port as of last Tuesday"
+    )
+    rev_aalborg_toks = sess_sp._encode_text(
+        " Official Revision : Cobalt Conservatory has relocated to city of A|alborg"
+    )
+
     def _mock_nll_sp(p_ids_arg):
-        # Bell/ _Bell = 12.1, weather = 6.9, Observatory = 12.0, has = 4.2, moved = 7.1, to = 0.9, Bergen = 10.7
         arr = np.full(len(p_ids_arg), 4.5, dtype=np.float64)
-        if len(p_ids_arg) >= 7:
-            arr[0], arr[1], arr[2], arr[3], arr[4], arr[5], arr[6] = 12.1, 6.9, 12.0, 4.2, 7.1, 0.9, 10.7
+        p_l = list(p_ids_arg)
+        if p_l == rev_hdrless_toks or len(p_l) == len(rev_hdrless_toks):
+            arr[:] = [12.1, 6.9, 12.0, 4.2, 7.1, 0.9, 10.7]
+        elif p_l == rev_tues_toks or len(p_l) == len(rev_tues_toks):
+            # Exact Astra R2 P1-2 profile: ' of'=1.854, ' last'=6.340, ' Tuesday'=3.746 (SEPARATE words!)
+            arr[:] = [15.5, 8.7, 4.9, 11.3, 13.9, 5.1, 7.1, 4.5, 0.5, 5.8, 0.57, 13.7, 4.2, 5.6, 1.854, 6.340, 3.746]
+        elif p_l == rev_aalborg_toks or len(p_l) == len(rev_aalborg_toks):
+            # Exact multi-subword BPE city ' A'(5.82) + 'alborg'(3.77) = 9.59 >= 7.5 (SAME word!)
+            arr[:] = [15.5, 8.7, 4.9, 10.4, 10.1, 4.8, 4.5, 0.5, 5.8, 0.44, 5.82, 3.77]
         return arr
 
     monkeypatch.setattr(sess_sp, "_probe_token_surprisal", _mock_nll_sp)
-    r_hdrless = sess_sp.ingest_revision("Bell weather Observatory has moved to Bergen")
+    # P1-3: Headerless sentence-initial revision MUST cool blk 3!
+    r_hdrless = sess_sp.ingest_revision("Bell|weather Observatory has moved to Bergen")
     assert r_hdrless.cooled_cold_blocks == (3,), f"P1-3 headerless BPE revision failed: {r_hdrless}"
+
+    # Astra R2 P1-2 negative control: headered 'as of last Tuesday' MUST NOT combine ' last' + ' Tuesday' -> NO cooling!
+    r_tues = sess_sp.ingest_revision(
+        "Official Revision : Orkney Tide Station has relocated to city of Cadiz Port as of last Tuesday"
+    )
+    assert r_tues.cooled_cold_blocks == () and r_tues.clr_cooling_applied is False, (
+        f"Astra R2 P1-2 headered 'as of last Tuesday' falsely cooled: {r_tues}"
+    )
+
+    # Astra R2 P1-2 positive control: true within-word BPE city 'A|alborg' (5.82 + 3.77 = 9.59) MUST cool blk 6!
+    r_aalborg = sess_sp.ingest_revision(
+        "Official Revision : Cobalt Conservatory has relocated to city of A|alborg"
+    )
+    assert r_aalborg.cooled_cold_blocks == (6,), f"Within-word BPE city 'A|alborg' failed: {r_aalborg}"
 
     # --- P1-4: Step 2a core-ownership rejection zeroes rare_count & sum_rare_excess ---
     m4 = _tiny_qwen3(seed=582)
