@@ -2249,6 +2249,49 @@ def test_b4_v153_active_revision_wiring_twin_divergence_scale_free_q2_and_step2_
         )
         assert st_arch_for["passed"] is False, f"Framing-with-preposition leaked on {adv_txt!r}: {st_arch_for}"
 
+    # Astra R3 P1 regression: shared introductory framing + low-surprisal shared/distinct tail
+    # ("Archival dossier for Solis Wing is now open ." vs "... Bellweather Observatory is now open .",
+    #  plus distinct tail "... was retired ." vs "... has opened .") MUST NOT cross-cool in HOT-only mode!
+    def _mock_nll_r3(p_ids_arg):
+        arr = np.full(len(p_ids_arg), 2.5, dtype=np.float64)
+        for idx_p, tid in enumerate(p_ids_arg):
+            ws = tok_r2._inv.get(int(tid), "")
+            if ws in {"Bellweather", "Observatory", "Solis", "Wing", "Archival", "dossier"}:
+                arr[idx_p] = 10.5
+            elif ws == "is":
+                arr[idx_p] = 6.656  # exact Qwen2.5-3B NLL measured by Astra R3!
+            elif ws in {"for", "now", "open", "closed", "was", "retired", "has", "opened", "."}:
+                arr[idx_p] = 2.8
+        return arr
+
+    sess_r3_hot = LivingFoldSession(
+        m,
+        tok_r2,
+        eng_r2,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    monkeypatch.setattr(sess_r3_hot, "_probe_token_surprisal", _mock_nll_r3)
+    r3_sol = sess_r3_hot.ingest_revision("Archival dossier for Solis Wing is now open .")
+    r3_bell = sess_r3_hot.ingest_revision("Archival dossier for Bellweather Observatory is now open .")
+    assert r3_bell.transitive_cooled_entries == () and sess_r3_hot._by_id[r3_sol.revision_entry_id].tier == VISIBILITY_HOT, (
+        f"Astra R3 P1 cross-subject HOT cooling regression: {r3_bell}"
+    )
+
+    sess_r3_diff = LivingFoldSession(
+        m,
+        tok_r2,
+        eng_r2,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(tau_write_coherence=0.0, revision_entity_unicity_thresh=0.14),
+    )
+    monkeypatch.setattr(sess_r3_diff, "_probe_token_surprisal", _mock_nll_r3)
+    r3_d0 = sess_r3_diff.ingest_revision("Archival dossier for Solis Wing was retired .")
+    r3_d1 = sess_r3_diff.ingest_revision("Archival dossier for Bellweather Observatory has opened .")
+    assert r3_d1.transitive_cooled_entries == () and sess_r3_diff._by_id[r3_d0.revision_entry_id].tier == VISIBILITY_HOT, (
+        f"Astra R3 P1 distinct-tail framing regression: {r3_d1}"
+    )
+
     # Astra R2 P2: max_skip=3 skips at most 3 non-alpha tokens (stops at index 3 on 4 digits + word)
     slot_ids = sess_r2_cold._encode_text("1 2 3 4 Boston")
     assert sess_r2_cold._next_content_slot_pos(slot_ids, 0, max_skip=3) == 3

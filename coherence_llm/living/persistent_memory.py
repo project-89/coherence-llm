@@ -1588,39 +1588,78 @@ class LivingFoldSession:
                                     has_matched_pred_bridge = True
                                     break
                         if has_matched_pred_bridge:
+                            # Advance across the primary value/entity phrase starting at `b + 1`:
+                            # first whole word at `b + 1`, plus (if `b + 1` is a high-surprisal entity word
+                            # `>= 7.5` nats) any immediately contiguous unmatched high-surprisal (`>= 7.5` nats)
+                            # alphabetic words (keeping e.g. `"Bellweather Observatory"` as one entity span while
+                            # stopping at predicate/verb tokens like `"is"` [`6.66`] or `"has"` [`< 7.5`]).
+                            w1_nll = self._full_word_nll(p_ids, nll_p, b + 1)
                             v_end = b + 2
                             while v_end < len(p_ids) and self._is_within_word_continuation(p_ids[v_end - 1], p_ids[v_end]):
                                 v_end += 1
-                            has_downstream_val = False
-                            for k_dn in range(v_end, len(p_ids) - 1):
-                                if self._is_within_word_continuation(p_ids[k_dn - 1], p_ids[k_dn]):
-                                    continue
-                                if self._full_word_nll(p_ids, nll_p, k_dn) >= 4.5:
-                                    continue
+                            if w1_nll >= 7.5:
+                                ent_words = 1
+                                while v_end < len(p_ids) and ent_words < 2:
+                                    if float(cm[v_end]) >= float(sim_thresh):
+                                        break
+                                    try:
+                                        pc_v = str(self.tokenizer.decode([int(p_ids[v_end])], skip_special_tokens=False))
+                                    except Exception:
+                                        pc_v = ""
+                                    if not any(ch.isalpha() for ch in pc_v):
+                                        break
+                                    if self._full_word_nll(p_ids, nll_p, v_end) < 7.5:
+                                        break
+                                    v_next = v_end + 1
+                                    while v_next < len(p_ids) and self._is_within_word_continuation(
+                                        p_ids[v_next - 1], p_ids[v_next]
+                                    ):
+                                        v_next += 1
+                                    v_end = v_next
+                                    ent_words += 1
+                            # Reject framing-header + divergent-subject sentences (`Astra R3 P1`, e.g.
+                            # `"Archival dossier for Solis Wing is now open."` vs
+                            # `"Archival dossier for Bellweather Observatory is now open."`, or
+                            # `"... was retired."` vs `"... has opened."`):
+                            # after `[b + 1, v_end)` (at most a 2-word proper-noun value when `w1_nll >= 7.5`),
+                            # ANY remaining whole-word alphabetic token when `w1_nll >= 7.5` (or ANY matched /
+                            # non-entity `< 7.0`-nat word otherwise, excluding a single terminal unmatched
+                            # second word after a `< 7.5`-nat modifier like `in New York.`) proves `[b + 1, v_end)`
+                            # is a divergent subject followed by a predicate clause, NOT a terminal value!
+                            has_downstream_clause = False
+                            rem_alpha_words: list[tuple[int, float, bool]] = []
+                            k_dn = v_end
+                            while k_dn < len(p_ids):
+                                k_next = k_dn + 1
+                                while k_next < len(p_ids) and self._is_within_word_continuation(
+                                    p_ids[k_next - 1], p_ids[k_next]
+                                ):
+                                    k_next += 1
                                 try:
                                     pc_dn = str(self.tokenizer.decode([int(p_ids[k_dn])], skip_special_tokens=False))
                                 except Exception:
                                     pc_dn = ""
-                                if not any(ch.isalpha() for ch in pc_dn):
-                                    continue
-                                w_i = k_dn + 1
-                                while w_i < len(p_ids):
-                                    w_j = w_i + 1
-                                    while w_j < len(p_ids) and self._is_within_word_continuation(
-                                        p_ids[w_j - 1], p_ids[w_j]
-                                    ):
-                                        w_j += 1
-                                    w_nll = self._full_word_nll(p_ids, nll_p, w_i)
-                                    if w_nll >= 5.0 and (
-                                        n_tot == 0
-                                        or any(int(df_non_adj[t_u]) <= max_rare_df for t_u in range(w_i, w_j))
-                                    ):
-                                        has_downstream_val = True
+                                if any(ch.isalpha() for ch in pc_dn):
+                                    rem_alpha_words.append(
+                                        (
+                                            k_dn,
+                                            self._full_word_nll(p_ids, nll_p, k_dn),
+                                            bool(any(float(cm[t_u]) >= float(sim_thresh) for t_u in range(k_dn, k_next))),
+                                        )
+                                    )
+                                k_dn = k_next
+                            if w1_nll >= 7.5 and rem_alpha_words:
+                                has_downstream_clause = True
+                            else:
+                                for idx_rem, (_k_r, nll_r, matched_r) in enumerate(rem_alpha_words):
+                                    if matched_r:
+                                        has_downstream_clause = True
                                         break
-                                    w_i = w_j
-                                if has_downstream_val:
-                                    break
-                            is_value_after_predicate = not has_downstream_val
+                                    if nll_r < 7.0:
+                                        if not (w1_nll < 7.5 and len(rem_alpha_words) == 1 and idx_rem == 0):
+                                            has_downstream_clause = True
+                                            break
+                            is_value_after_predicate = not has_downstream_clause
 
                     # (a) Antecedent-Subject Partition (Theorem 4(b), works for arbitrary trailing adverbials
                     #     AND empty / HOT-only archives `n_tot == 0` — `Astra R1 P1-2`): reject post-predicate
