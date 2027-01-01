@@ -922,6 +922,38 @@ class LivingFoldSession:
         e = W[idx].float() - mu_e
         return F.normalize(e, dim=-1, eps=1e-6)
 
+    def _build_non_excluded_body_table(
+        self,
+        S_cfg: int,
+        B_blk: int,
+        L_doc: int,
+        n_tot: int,
+        ex_set: set[int],
+    ) -> tuple[list[int], np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
+        """Build unique-token index strictly from permitted non-excluded blocks (literal zero reads on ``ex_set``)."""
+        L_body = max(0, L_doc - S_cfg)
+        valid_blk_mask = np.zeros(n_tot, dtype=bool)
+        valid_tok_mask = np.zeros(L_body, dtype=bool)
+        valid_cols: list[int] = []
+        tok_parts: list[np.ndarray] = []
+        for bi in range(n_tot):
+            if bi in ex_set:
+                continue
+            valid_blk_mask[bi] = True
+            valid_cols.append(bi)
+            b_lo = bi * B_blk
+            b_hi = min(L_body, (bi + 1) * B_blk)
+            if b_hi > b_lo:
+                valid_tok_mask[b_lo:b_hi] = True
+                tok_parts.append(np.asarray(self.doc_ids[S_cfg + b_lo : S_cfg + b_hi], dtype=np.int64))
+        if not tok_parts:
+            return valid_cols, valid_blk_mask, valid_tok_mask, None, None
+        valid_toks = np.concatenate(tok_parts)
+        uniq_ids, inv_valid = np.unique(valid_toks, return_inverse=True)
+        inv_idx = np.full(L_body, -1, dtype=np.int64)
+        inv_idx[valid_tok_mask] = inv_valid
+        return valid_cols, valid_blk_mask, valid_tok_mask, uniq_ids, inv_idx
+
     @staticmethod
     def _count_non_adj_blocks(hit_row: np.ndarray) -> int:
         """Count distinct non-adjacent block indices where ``hit_row`` is True."""
@@ -1024,9 +1056,31 @@ class LivingFoldSession:
             return False
         if "\ufffd" in s_prev or "\ufffd" in s_next:
             return not any(ch.isspace() for ch in s_both.lstrip())
+        if not (s_prev[-1].isalnum() or s_prev[-1] in ("-", "'", "_")):
+            return False
         if not (s_next[0].isalnum() or s_next[0] in ("-", "'", "_")):
             return False
         return s_both == (s_prev + s_next)
+
+    def _next_content_slot_pos(self, tok_ids: Sequence[int], pos: int, max_skip: int = 3) -> int | None:
+        """Advance past at most ``max_skip`` non-sentence-terminal punctuation/digit glue tokens to the next word slot."""
+        L = len(tok_ids)
+        if pos < 0 or pos >= L:
+            return None
+        cur = pos
+        skipped = 0
+        while cur < L and skipped <= max_skip:
+            try:
+                piece = str(self.tokenizer.decode([int(tok_ids[cur])], skip_special_tokens=False))
+            except Exception:
+                return cur
+            if "." in piece or "\n" in piece or "\r" in piece:
+                return cur
+            if any(ch.isalpha() for ch in piece):
+                return cur
+            cur += 1
+            skipped += 1
+        return cur if cur < L else pos
 
     @torch.no_grad()
     def _probe_token_surprisal(self, probe_ids: Sequence[int]) -> np.ndarray | None:
@@ -1085,25 +1139,15 @@ class LivingFoldSession:
             return []
 
         ex_set = set(int(b) for b in excluded_blocks) if excluded_blocks else set()
-        valid_cols = [bi for bi in range(n_tot) if bi not in ex_set]
+        valid_cols, valid_blk_mask, valid_tok_mask, uniq_ids, inv_idx = self._build_non_excluded_body_table(
+            S_cfg, B_blk, L_doc, n_tot, ex_set
+        )
         non_ex_blks = len(valid_cols)
-        if non_ex_blks < 2:
+        if non_ex_blks < 2 or uniq_ids is None or inv_idx is None:
             return []
 
-        # Build embedding table strictly over non-excluded tokens (literal zero-read on excluded_blocks!)
-        doc_body = np.asarray(self.doc_ids[S_cfg:], dtype=np.int64)
-        valid_blk_mask = np.zeros(n_tot, dtype=bool)
-        for bi in valid_cols:
-            valid_blk_mask[bi] = True
         tok_blks = np.arange(L_body, dtype=np.int32) // B_blk
-        valid_tok_mask = valid_blk_mask[tok_blks]
-        if not np.any(valid_tok_mask):
-            return []
-
         ep = self._centered_unit_embeddings(p_ids)
-        uniq_ids, inv_valid = np.unique(doc_body[valid_tok_mask], return_inverse=True)
-        inv_idx = np.full(L_body, -1, dtype=np.int64)
-        inv_idx[valid_tok_mask] = inv_valid
         sim_parts: list[np.ndarray] = []
         for u0 in range(0, len(uniq_ids), 4096):
             eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
@@ -1122,7 +1166,7 @@ class LivingFoldSession:
         bm_bath = self._seam_safe_bath_baseline(blk_sim_all, valid_cols)
 
         max_rare_df = 2 if non_ex_blks >= 6 else max(2, non_ex_blks)
-        pair_partner_df_cap = max(2, min(48, int(0.03 * non_ex_blks)))
+        pair_partner_df_cap = min(48, max(2, min(int(0.30 * non_ex_blks), max(4, int(0.05 * non_ex_blks)))))
         rare_tok = (df_non_adj >= 1) & (df_non_adj <= max_rare_df) & (bm_bath < float(bath_ceil_thresh))
 
         # Vectorized adjacent-pair hits strictly over non-excluded token positions (zero excluded reads!)
@@ -1138,10 +1182,19 @@ class LivingFoldSession:
         pb0_v = pos_b0[vp_all]
         pb1_v = pos_b1[vp_all]
 
+        nll_l0_cached: np.ndarray | None = None
+        nll_l0_done = False
+
         blk_peak = np.zeros(n_tot, dtype=np.float64)
         blk_sum = np.zeros(n_tot, dtype=np.float64)
         for i in range(len(p_ids) - 1):
-            if not (rare_tok[i] or rare_tok[i + 1]):
+            has_rare_end = bool(rare_tok[i] or rare_tok[i + 1])
+            compound_cand = bool(
+                (not has_rare_end)
+                and 1 <= int(df_non_adj[i]) <= pair_partner_df_cap
+                and 1 <= int(df_non_adj[i + 1]) <= pair_partner_df_cap
+            )
+            if not (has_rare_end or compound_cand):
                 continue
             if int(df_non_adj[i]) > pair_partner_df_cap or int(df_non_adj[i + 1]) > pair_partner_df_cap:
                 continue
@@ -1180,6 +1233,15 @@ class LivingFoldSession:
             p_ex = max(0.0, 1.0 - pair_bath)
             if p_ex < float(min_pair_excess):
                 continue
+            if compound_cand:
+                if not nll_l0_done:
+                    nll_l0_done = True
+                    nll_l0_cached = self._probe_token_surprisal(p_ids)
+                if nll_l0_cached is not None and max(
+                    self._full_word_nll(p_ids, nll_l0_cached, i),
+                    self._full_word_nll(p_ids, nll_l0_cached, i + 1),
+                ) < 5.5:
+                    continue
             for bi in np.flatnonzero(pair_blk_mask):
                 bi_i = int(bi)
                 if p_ex > blk_peak[bi_i]:
@@ -1209,6 +1271,7 @@ class LivingFoldSession:
         subsumption_pairs_only: bool = False,
         is_revision_probe: bool = False,
         require_archive_backed_pair: bool = False,
+        required_pair_blocks: set[int] | None = None,
     ) -> dict[str, Any]:
         """Layer-0 embedding-manifold pair-rarity & Cross-Block Coupling Purity Law (zero strings/regex, O(1) VRAM).
 
@@ -1264,27 +1327,20 @@ class LivingFoldSession:
         )
 
         # Build unique-token deduplicated embedding similarity strictly over NON-EXCLUDED archive tokens!
-        # Keeps peak VRAM O(|vocab_in_doc| * d) < 20 MB even at 131K context AND guarantees literal zero reads
-        # into `excluded_blocks` (`Astra R1 P1-02`).
+        # Slices ONLY permitted non-excluded blocks (literal zero reads on `excluded_blocks`, `Astra R1 P1-1`).
         sim_uniq: np.ndarray | None = None
         inv_idx: np.ndarray | None = None
         uniq_ids: np.ndarray | None = None
-        doc_body: np.ndarray | None = None
+        valid_cols: list[int] = []
         valid_blk_mask = np.zeros(n_tot, dtype=bool)
         valid_tok_mask = np.zeros(L_body, dtype=bool)
         non_ex_blks = 0
         if L_body > 0 and n_tot > 0:
-            doc_body = np.asarray(self.doc_ids[S_cfg:], dtype=np.int64)
-            for bi in range(n_tot):
-                if bi not in ex_set:
-                    valid_blk_mask[bi] = True
-                    non_ex_blks += 1
-            tok_blks = np.arange(L_body, dtype=np.int32) // B_blk
-            valid_tok_mask = valid_blk_mask[tok_blks]
-            if np.any(valid_tok_mask):
-                uniq_ids, inv_valid = np.unique(doc_body[valid_tok_mask], return_inverse=True)
-                inv_idx = np.full(L_body, -1, dtype=np.int64)
-                inv_idx[valid_tok_mask] = inv_valid
+            valid_cols, valid_blk_mask, valid_tok_mask, uniq_ids, inv_idx = self._build_non_excluded_body_table(
+                S_cfg, B_blk, L_doc, n_tot, ex_set
+            )
+            non_ex_blks = len(valid_cols)
+            if uniq_ids is not None and inv_idx is not None:
                 sim_parts: list[np.ndarray] = []
                 for u0 in range(0, len(uniq_ids), 4096):
                     eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
@@ -1312,6 +1368,12 @@ class LivingFoldSession:
         bm_bath = np.full(len(p_ids), 0.50, dtype=np.float64)
         df_non_adj = np.zeros(len(p_ids), dtype=np.int32)
         df_pair = np.zeros(max(0, len(p_ids) - 1), dtype=np.int32)
+        pair_in_req_blks = np.zeros(max(0, len(p_ids) - 1), dtype=bool)
+        req_blk_idx = (
+            [int(b) for b in required_pair_blocks if 0 <= int(b) < n_tot and valid_blk_mask[int(b)]]
+            if required_pair_blocks
+            else []
+        )
         if sim_uniq is not None and inv_idx is not None and n_tot > 0:
             blk_sim_all = np.full((len(p_ids), n_tot), -1.0, dtype=np.float64)
             for bi in range(n_tot):
@@ -1342,6 +1404,8 @@ class LivingFoldSession:
                         pm[pb0_v[hp]] = True
                         pm[pb1_v[hp]] = True
                         df_pair[i] = self._count_non_adj_blocks(pm)
+                        if req_blk_idx and bool(np.any(pm[req_blk_idx])):
+                            pair_in_req_blks[i] = True
             bath_cols = [bi for bi in range(n_tot) if valid_blk_mask[bi] and not _is_near_cand(bi)]
             if bath_cols:
                 bm_bath = self._seam_safe_bath_baseline(blk_sim_all, bath_cols)
@@ -1374,17 +1438,39 @@ class LivingFoldSession:
         eff_bath = np.maximum(bm_bath, bm_extra)
         # Rare token: matches cand at >= sim_thresh, sits below bath/sibling ceiling, and appears in <= 2 non-adjacent blocks
         max_rare_df = 2 if non_ex_blks >= 6 else max(2, non_ex_blks)
-        pair_partner_df_cap = max(2, min(48, int(0.03 * non_ex_blks)))
+        pair_partner_df_cap = min(48, max(2, min(int(0.30 * non_ex_blks), max(4, int(0.05 * non_ex_blks)))))
         rare_mask = (cm >= float(sim_thresh)) & (eff_bath < float(bath_ceil_thresh)) & (df_non_adj <= max_rare_df)
         diff_bath = cm - eff_bath
+
+        nll_p_cached: np.ndarray | None = None
+        nll_p_computed = False
+        nll_c_cached: np.ndarray | None = None
+        nll_c_computed = False
+
+        def _get_probe_nll() -> np.ndarray | None:
+            nonlocal nll_p_cached, nll_p_computed
+            if not nll_p_computed:
+                nll_p_computed = True
+                nll_p_cached = self._probe_token_surprisal(p_ids)
+            return nll_p_cached
+
+        def _get_cand_nll() -> np.ndarray | None:
+            nonlocal nll_c_cached, nll_c_computed
+            if not nll_c_computed:
+                nll_c_computed = True
+                nll_c_cached = self._probe_token_surprisal(c_ids)
+            return nll_c_cached
 
         pair_peak = 0.0
         m_rare_pairs_c: set[int] = set()
         for i in range(len(pair_m)):
             if pair_m[i] < float(sim_thresh):
                 continue
-            if require_archive_backed_pair and sim_uniq is not None and n_tot > 0 and int(df_pair[i]) == 0:
-                continue
+            if require_archive_backed_pair and sim_uniq is not None and n_tot > 0:
+                if int(df_pair[i]) == 0:
+                    continue
+                if required_pair_blocks is not None and not bool(pair_in_req_blks[i]):
+                    continue
             both_rare = bool(rare_mask[i] and rare_mask[i + 1])
             pair_rare_ok = bool(
                 (not both_rare)
@@ -1394,9 +1480,18 @@ class LivingFoldSession:
                 and (int(df_non_adj[i]) <= pair_partner_df_cap)
                 and (int(df_non_adj[i + 1]) <= pair_partner_df_cap)
             )
+            compound_rare_ok = bool(
+                (not both_rare)
+                and (not pair_rare_ok)
+                and (sim_uniq is not None and n_tot > 0)
+                and (1 <= int(df_pair[i]) <= max_rare_df)
+                and (not bool(extra_pair_any[i]))
+                and (int(df_non_adj[i]) <= pair_partner_df_cap)
+                and (int(df_non_adj[i + 1]) <= pair_partner_df_cap)
+            )
             if both_rare:
                 p_ex = 0.5 * (float(diff_bath[i]) + float(diff_bath[i + 1]))
-            elif pair_rare_ok:
+            elif pair_rare_ok or compound_rare_ok:
                 if sim_uniq is not None and inv_idx is not None and n_tot > 0:
                     bath_cols_p = [bi for bi in range(n_tot) if valid_blk_mask[bi] and not _is_near_cand(bi)]
                     pb_arch = self._exact_pair_bath_baseline(
@@ -1412,6 +1507,13 @@ class LivingFoldSession:
                     pb_arch = min(float(bm_bath[i]), float(bm_bath[i + 1]))
                 eff_pb = max(pb_arch, float(bm_extra_pair[i]))
                 p_ex = max(0.0, float(pair_m[i]) - eff_pb)
+                if compound_rare_ok and p_ex >= float(min_pair_excess):
+                    nll_cp = _get_probe_nll()
+                    if nll_cp is not None and max(
+                        self._full_word_nll(p_ids, nll_cp, i),
+                        self._full_word_nll(p_ids, nll_cp, i + 1),
+                    ) < 5.5:
+                        continue
             else:
                 continue
             if p_ex > pair_peak:
@@ -1419,22 +1521,7 @@ class LivingFoldSession:
             if p_ex >= float(min_pair_excess):
                 m_rare_pairs_c.add(int(i))
 
-        # 1b. v1.5.2 Subject-Isolated Completeness & Core-Ownership Laws (`Theorem 4(a)-(b)`):
-        #     (i) When checking a candidate cold block range, verify its OWN un-haloed core contains
-        #         at least one matched rare token (eliminating pure seam-halo shadows like blk 170/368!);
-        #     (ii) On revision probes (`is_revision_probe=True`), exclude trailing-value-only echoes
-        #          (`Orkney -> Cadiz`) and partial-entity sub-span hijacks (`Shetland` when adjacent
-        #          `' Radio'` is unmatched, archive-rare/absent, and >= 7.5 nats!).
-        nll_p_cached: np.ndarray | None = None
-        nll_p_computed = False
-
-        def _get_probe_nll() -> np.ndarray | None:
-            nonlocal nll_p_cached, nll_p_computed
-            if not nll_p_computed:
-                nll_p_computed = True
-                nll_p_cached = self._probe_token_surprisal(p_ids)
-            return nll_p_cached
-
+        # 1b. v1.5.2/v1.5.3 Subject-Isolated Completeness & Core-Ownership Laws:
         m_rare_c = {int(i) for i in range(len(p_ids)) if rare_mask[i]}
         hit_sc = (sc >= float(sim_thresh)).cpu().numpy()  # [Lp, Lc] bool
         if is_revision_probe and m_rare_pairs_c:
@@ -1571,6 +1658,25 @@ class LivingFoldSession:
                                         step_l += 1
                         if partial_hijack:
                             continue
+                    # (c) Symmetric Divergent-Boundary Law (`Astra R1 P1-2 / P1-3`): reject framing headers
+                    #     (`Official Revision Session 2 : Bellweather` vs `... 1 : Cape`) and shared entity prefixes
+                    #     (`Old Wharf Station` vs `Old Wharf Museum`) whose next content slots after the diagonal
+                    #     diverge into distinct high-surprisal entities (`wu >= 5.0 and wv >= 5.0`), or across a
+                    #     separator/digit header on tiny vocabularies!
+                    if (b + 1) < len(p_ids) and (jb + 1) < len(c_ids):
+                        ru = self._next_content_slot_pos(p_ids, b + 1)
+                        rv = self._next_content_slot_pos(c_ids, jb + 1)
+                        if ru is not None and rv is not None and not bool(hit_sc[ru, rv]):
+                            if nll_p is not None and nll_p.size == len(p_ids):
+                                nll_c = _get_cand_nll()
+                                if nll_c is not None and nll_c.size == len(c_ids):
+                                    wu = self._full_word_nll(p_ids, nll_p, ru)
+                                    wv = self._full_word_nll(c_ids, nll_c, rv)
+                                    if wu >= 5.0 and wv >= 5.0:
+                                        continue
+                            elif (ru > b + 1) or (rv > jb + 1):
+                                if (n_tot == 0 or int(df_non_adj[ru]) <= max_rare_df) and not bool(np.any(hit_sc[:, rv])):
+                                    continue
                     occ_ok = True
                     break
                 if occ_ok:
@@ -1706,7 +1812,7 @@ class LivingFoldSession:
             if cand_rare_ready:
                 return
             cand_rare_ready = True
-            if uniq_ids is None or inv_idx is None or doc_body is None or n_tot <= 0:
+            if uniq_ids is None or inv_idx is None or n_tot <= 0:
                 return
             c_ctx_ids = list(c_ids)
             if cand_block_range is not None:
@@ -1723,10 +1829,10 @@ class LivingFoldSession:
                 clo, chi = _clip_body_span(lo_raw, hi_raw, anchor_block=anchor_c)
                 if chi > clo:
                     cand_ctx_bounds = (clo, chi)
-                    # Keep ONLY non-excluded positions even for multi-block candidate ranges
+                    # Keep ONLY non-excluded positions directly from permitted `uniq_ids` (zero excluded reads!)
                     sub_v = valid_tok_mask[clo:chi]
                     if np.any(sub_v):
-                        c_ctx_ids = doc_body[clo:chi][sub_v].tolist()
+                        c_ctx_ids = uniq_ids[inv_idx[clo:chi][sub_v]].tolist()
             c_uniq = np.unique(np.asarray(c_ctx_ids, dtype=np.int64))
             if c_uniq.size == 0:
                 return
@@ -1745,20 +1851,29 @@ class LivingFoldSession:
                 bh = min(L_body, (bi_k + 1) * B_blk)
                 if bh > bl:
                     hit_cu_blk[:, bi_k] = (sim_cu[:, inv_idx[bl:bh]] >= float(sim_thresh)).any(axis=-1)
-            keep_rows = [
-                r
-                for r in range(int(c_uniq.size))
-                if 1 <= self._count_non_adj_blocks(hit_cu_blk[r]) <= max_rare_df
-            ]
+            sim_cp_all = torch.matmul(ecu, ep.T).cpu().numpy()
+            core_idx_arr = np.asarray(sorted(core_check_toks), dtype=np.int64) if core_check_toks else np.zeros(0, dtype=np.int64)
+            keep_rows: list[int] = []
+            for r in range(int(c_uniq.size)):
+                df_r = self._count_non_adj_blocks(hit_cu_blk[r])
+                if 1 <= df_r <= max_rare_df:
+                    keep_rows.append(r)
+                elif (
+                    core_idx_arr.size > 0
+                    and 1 <= df_r <= pair_partner_df_cap
+                    and bool(np.any(sim_cp_all[r, core_idx_arr] >= float(sim_thresh)))
+                ):
+                    # Preserve compound-rare-pair entity components (e.g. 'Arctic'+'Quay' with df=3) in S_in
+                    # so pure same-entity siblings compute pi = |S_in|/(|S_in|+|S_out|) = 1.0 instead of 0/0!
+                    keep_rows.append(r)
             if not keep_rows:
                 return
             keep_arr = np.asarray(keep_rows, dtype=np.int64)
             cand_rare_sim_uniq = sim_cu[keep_arr]  # [Kr, U_valid]
-            sim_cp = torch.matmul(ecu[torch.tensor(keep_rows, dtype=torch.long, device=ecu.device)], ep.T)
-            cand_rare_in_probe = (sim_cp.amax(dim=-1).cpu().numpy() >= float(sim_thresh))
+            cand_rare_in_probe = (sim_cp_all[keep_arr].max(axis=-1) >= float(sim_thresh))
 
-        if require_non_subsumed and m_rare_c:
-            pairs_sub = bool(subsumption_pairs_only and m_rare_pairs_c)
+        if require_non_subsumed and (m_rare_c or m_rare_pairs_c):
+            pairs_sub = bool((subsumption_pairs_only or not m_rare_c) and m_rare_pairs_c)
             for ex_idx, (m_ex, mp_ex) in enumerate(zip(extra_match_sets, extra_pair_sets)):
                 rem_tok = 0 if pairs_sub else len(m_rare_c - m_ex)
                 rem_pair = len(m_rare_pairs_c - mp_ex)
@@ -1917,7 +2032,7 @@ class LivingFoldSession:
                     min_unique_vs_any = 0
                     subsumed_by = int(entity_siblings[0])
 
-        passed = bool(has_rare_pair and (subsumed_by is None) and (len(m_rare_c) >= 1))
+        passed = bool(has_rare_pair and (subsumed_by is None) and (len(m_rare_c) >= 1 or len(m_rare_pairs_c) >= 1))
         return {
             "passed": passed,
             "has_rare_pair": has_rare_pair,
@@ -2044,6 +2159,7 @@ class LivingFoldSession:
                     min_p_ex: float,
                     allow_sibs: bool,
                     req_arch_pair: bool,
+                    req_pair_blks: set[int] | None = None,
                 ) -> bool:
                     st0 = self._embedding_non_subsumption_check(
                         rev_variants[0],
@@ -2058,6 +2174,7 @@ class LivingFoldSession:
                         subsumption_pairs_only=True,
                         is_revision_probe=True,
                         require_archive_backed_pair=req_arch_pair,
+                        required_pair_blocks=req_pair_blks,
                     )
                     if st0["passed"]:
                         return True
@@ -2076,10 +2193,12 @@ class LivingFoldSession:
                         subsumption_pairs_only=True,
                         is_revision_probe=True,
                         require_archive_backed_pair=req_arch_pair,
+                        required_pair_blocks=req_pair_blks,
                     )
                     return bool(st1["passed"])
 
                 rev_matched_cold = False
+                matched_cold_blks: set[int] = set()
                 for u in valid_blks:
                     if u < 0 or u == r_vid:
                         continue
@@ -2106,6 +2225,9 @@ class LivingFoldSession:
                     ):
                         verified_rev_edges[(int(u), int(r_vid))] = 1.0
                         rev_matched_cold = True
+                        for mb in range(u_blk_rng[0], u_blk_rng[1] + 1):
+                            if mb not in ex_set:
+                                matched_cold_blks.add(mb)
 
                 rev_had_cold_conflict = bool(
                     r_ent is not None and (r_ent.source_blocks or r_ent.metadata.get("detected_conflict_blocks"))
@@ -2130,6 +2252,7 @@ class LivingFoldSession:
                         min_p_ex=max(0.40, unicity_thresh),
                         allow_sibs=bool(rev_matched_cold or rev_had_cold_conflict),
                         req_arch_pair=req_arch_for_hot,
+                        req_pair_blks=matched_cold_blks or None,
                     ):
                         verified_rev_edges[(int(u), int(r_vid))] = 1.0
 
@@ -2166,32 +2289,27 @@ class LivingFoldSession:
             pb1_v: np.ndarray | None = None
             pair_rare_cache: dict[tuple[int, int], bool] = {}
             if desk_uniq_set and non_ex_blks >= 6 and L_body > 0:
-                doc_body = np.asarray(self.doc_ids[S_cfg:], dtype=np.int64)
-                valid_blk_mask = np.zeros(n_tot, dtype=bool)
-                for bi in valid_cols:
-                    valid_blk_mask[bi] = True
-                tok_blks = np.arange(L_body, dtype=np.int32) // B_blk
-                valid_tok_mask = valid_blk_mask[tok_blks]
-                if np.any(valid_tok_mask):
+                valid_cols_b, valid_blk_mask, valid_tok_mask, uniq_ids, inv_idx = self._build_non_excluded_body_table(
+                    S_cfg, B_blk, L_doc, n_tot, ex_set
+                )
+                if uniq_ids is not None and inv_idx is not None:
+                    tok_blks = np.arange(L_body, dtype=np.int32) // B_blk
                     desk_list = sorted(desk_uniq_set)
                     desk_idx_map = {tid: idx_t for idx_t, tid in enumerate(desk_list)}
                     ed = self._centered_unit_embeddings(desk_list)
-                    uniq_ids, inv_valid = np.unique(doc_body[valid_tok_mask], return_inverse=True)
-                    inv_idx = np.full(L_body, -1, dtype=np.int64)
-                    inv_idx[valid_tok_mask] = inv_valid
                     sim_parts: list[np.ndarray] = []
                     for u0 in range(0, len(uniq_ids), 4096):
                         eu = self._centered_unit_embeddings(uniq_ids[u0 : u0 + 4096].tolist())
                         sim_parts.append(torch.matmul(ed, eu.T).cpu().numpy())
                     sim_du = np.concatenate(sim_parts, axis=1)
                     blk_sim_d = np.full((len(desk_list), n_tot), -1.0, dtype=np.float64)
-                    for bi in valid_cols:
+                    for bi in valid_cols_b:
                         bl = bi * B_blk
                         bh = min(L_body, (bi + 1) * B_blk)
                         if bh > bl:
                             blk_sim_d[:, bi] = sim_du[:, inv_idx[bl:bh]].max(axis=-1)
                     hit_d = (blk_sim_d >= 0.96) & valid_blk_mask[None, :]
-                    bath_d = self._seam_safe_bath_baseline(blk_sim_d, valid_cols)
+                    bath_d = self._seam_safe_bath_baseline(blk_sim_d, valid_cols_b)
                     for idx_t, tid in enumerate(desk_list):
                         tok_df_map[tid] = self._count_non_adj_blocks(hit_d[idx_t])
                         tok_bath_map[tid] = float(bath_d[idx_t])
@@ -2259,13 +2377,14 @@ class LivingFoldSession:
                     node_nll[nid] = self._probe_token_surprisal(node_toks[nid])
                 return node_nll[nid]
 
-            def _is_verified_bridge(s: int, d: int) -> bool:
+            def _eval_bridge(s: int, d: int) -> str:
+                """Return ``'verified'``, ``'rejected'`` (explicit twin-template divergence), or ``'inconclusive'``."""
                 u_ids = node_toks.get(s, [])
                 v_ids = node_toks.get(d, [])
                 if not u_ids or not v_ids:
-                    return False
+                    return "inconclusive"
                 if non_ex_blks < 6:
-                    return True
+                    return "verified"
                 eu = _get_emb(s)
                 ev = _get_emb(d)
                 sc = torch.matmul(eu, ev.T).cpu().numpy()
@@ -2275,7 +2394,10 @@ class LivingFoldSession:
                 nll_v = _get_nll(d)
                 both_hot = (s < 0) and (d < 0)
                 either_hot = (s < 0) or (d < 0)
+                pair_partner_df_cap_b = min(48, max(2, min(int(0.30 * non_ex_blks), max(4, int(0.05 * non_ex_blks)))))
 
+                # Collect maximal matched diagonals once
+                diags: list[tuple[int, int, int, int, int]] = []
                 for i in range(Lu):
                     for j in range(Lv):
                         if not bool(hit[i, j]):
@@ -2285,70 +2407,108 @@ class LivingFoldSession:
                         k = 1
                         while (i + k) < Lu and (j + k) < Lv and bool(hit[i + k, j + k]):
                             k += 1
-                        a, b = i, i + k - 1
-                        ja, jb = j, j + k - 1
+                        diags.append((i, i + k - 1, j, j + k - 1, k))
 
-                        # 1. Require archive-rare entity token OR rare adjacent pair in diagonal
-                        #    (compound entities like 'Arctic Quay' / 'Seismology Bay' can have common
-                        #    individual tokens while their adjacent pair has df_pair <= 2!)
-                        has_arch_rare = False
-                        has_hot_rare = False
-                        for p in range(a, b + 1):
-                            tid_p = u_ids[p]
-                            df_p = tok_df_map.get(tid_p, 0)
-                            bath_p = tok_bath_map.get(tid_p, 0.5)
-                            if 1 <= df_p <= max_rare_df and bath_p < 0.85:
-                                has_arch_rare = True
+                # Pass 1: Detect whether this passage pair exhibits any divergent twin-template frame!
+                saw_divergent_template = False
+                for a, b, ja, jb, k in diags:
+                    if k < 2:
+                        continue
+                    if (b + 1) < Lu and (jb + 1) < Lv and (nll_u is not None) and (nll_v is not None):
+                        ru = self._next_content_slot_pos(u_ids, b + 1)
+                        rv = self._next_content_slot_pos(v_ids, jb + 1)
+                        if ru is not None and rv is not None and not bool(hit[ru, rv]):
+                            w_u = self._full_word_nll(u_ids, nll_u, ru)
+                            w_v = self._full_word_nll(v_ids, nll_v, rv)
+                            if w_u >= 5.0 and w_v >= 5.0:
+                                saw_divergent_template = True
                                 break
-                            if either_hot and (not both_hot) and df_p == 0 and bath_p < 0.85 and k >= 2:
-                                if nll_u is None or float(nll_u[p]) >= 6.5:
-                                    has_hot_rare = True
-                        pair_partner_df_cap_b = max(2, min(48, int(0.03 * non_ex_blks)))
-                        if (not has_arch_rare) and k >= 2:
-                            for p in range(a, b):
-                                if (
-                                    tok_df_map.get(u_ids[p], 0) <= pair_partner_df_cap_b
-                                    and tok_df_map.get(u_ids[p + 1], 0) <= pair_partner_df_cap_b
-                                    and _is_archive_rare_pair(u_ids[p], u_ids[p + 1])
-                                ):
-                                    if nll_u is None or max(
-                                        self._full_word_nll(u_ids, nll_u, p),
-                                        self._full_word_nll(u_ids, nll_u, p + 1),
-                                    ) >= 5.5:
-                                        has_arch_rare = True
-                                        break
-                        if not (has_arch_rare or has_hot_rare):
-                            continue
-                        if k == 1:
-                            # Single-token entity bridge: require archive-rare, high-nll, whole-word boundaries,
-                            # and non-divergent left boundary (blocking shared-head collisions like 'Loom|Quartz Gallery')
-                            if not has_arch_rare:
-                                continue
-                            if nll_u is not None and float(nll_u[a]) < 7.5:
-                                continue
-                            if (b + 1) < Lu and self._is_within_word_continuation(u_ids[b], u_ids[b + 1]):
-                                continue
-                            if (jb + 1) < Lv and self._is_within_word_continuation(v_ids[jb], v_ids[jb + 1]):
-                                continue
-                            if a > 0 and self._is_within_word_continuation(u_ids[a - 1], u_ids[a]):
-                                continue
-                            if ja > 0 and self._is_within_word_continuation(v_ids[ja - 1], v_ids[ja]):
-                                continue
-                            if a > 0 and ja > 0 and (nll_u is not None) and (nll_v is not None):
-                                wl_u = self._slot_word_nll_left(u_ids, nll_u, a - 1)
-                                wl_v = self._slot_word_nll_left(v_ids, nll_v, ja - 1)
-                                if wl_u >= 5.5 and wl_v >= 5.5:
-                                    continue
 
-                        # 2. Symmetric Twin-Template Divergence Law (`PassesSymmetricBridgeLaw`, Theorem 4(a)):
-                        #    reject shared template frames immediately preceding two distinct high-surprisal entities!
-                        if (b + 1) < Lu and (jb + 1) < Lv and (nll_u is not None) and (nll_v is not None):
-                            w_u = self._slot_word_nll(u_ids, nll_u, b + 1)
-                            w_v = self._slot_word_nll(v_ids, nll_v, jb + 1)
-                            if w_u >= 5.5 and w_v >= 5.5:
-                                continue
+                def _has_alnum_tok(tid_a: int) -> bool:
+                    try:
+                        return any(ch.isalnum() for ch in str(self.tokenizer.decode([int(tid_a)], skip_special_tokens=False)))
+                    except Exception:
                         return True
-                return False
+
+                slot_div_thresh = 3.5 if saw_divergent_template else 5.0
+                for a, b, ja, jb, k in diags:
+                    # 1. Require archive-rare entity token OR rare adjacent pair in diagonal
+                    #    (compound entities like 'Arctic Quay' / 'Seismology Bay' can have common
+                    #    individual tokens while their adjacent pair has df_pair <= 2!)
+                    has_arch_rare = False
+                    has_hot_rare = False
+                    rare_diag_positions: list[int] = []
+                    for p in range(a, b + 1):
+                        tid_p = u_ids[p]
+                        if not _has_alnum_tok(tid_p):
+                            continue
+                        df_p = tok_df_map.get(tid_p, 0)
+                        bath_p = tok_bath_map.get(tid_p, 0.5)
+                        if 1 <= df_p <= max_rare_df and bath_p < 0.85:
+                            has_arch_rare = True
+                            rare_diag_positions.append(p)
+                        elif either_hot and (not both_hot) and df_p == 0 and bath_p < 0.85 and k >= 2:
+                            if nll_u is None or float(nll_u[p]) >= 6.5:
+                                has_hot_rare = True
+                                rare_diag_positions.append(p)
+                    if (not has_arch_rare) and k >= 2:
+                        for p in range(a, b):
+                            if not (_has_alnum_tok(u_ids[p]) and _has_alnum_tok(u_ids[p + 1])):
+                                continue
+                            if (
+                                tok_df_map.get(u_ids[p], 0) <= pair_partner_df_cap_b
+                                and tok_df_map.get(u_ids[p + 1], 0) <= pair_partner_df_cap_b
+                                and _is_archive_rare_pair(u_ids[p], u_ids[p + 1])
+                            ):
+                                if nll_u is None or max(
+                                    self._full_word_nll(u_ids, nll_u, p),
+                                    self._full_word_nll(u_ids, nll_u, p + 1),
+                                ) >= 5.5:
+                                    has_arch_rare = True
+                                    rare_diag_positions.extend((p, p + 1))
+                                    break
+                    if not (has_arch_rare or has_hot_rare):
+                        continue
+                    if k == 1:
+                        if not has_arch_rare:
+                            continue
+                        if nll_u is not None and float(nll_u[a]) < 7.5:
+                            continue
+                        if (b + 1) < Lu and self._is_within_word_continuation(u_ids[b], u_ids[b + 1]):
+                            continue
+                        if (jb + 1) < Lv and self._is_within_word_continuation(v_ids[jb], v_ids[jb + 1]):
+                            continue
+                        if a > 0 and self._is_within_word_continuation(u_ids[a - 1], u_ids[a]):
+                            continue
+                        if ja > 0 and self._is_within_word_continuation(v_ids[ja - 1], v_ids[ja]):
+                            continue
+                        if a > 0 and ja > 0 and (nll_u is not None) and (nll_v is not None):
+                            wl_u = self._slot_word_nll_left(u_ids, nll_u, a - 1)
+                            wl_v = self._slot_word_nll_left(v_ids, nll_v, ja - 1)
+                            if wl_u >= 5.0 and wl_v >= 5.0:
+                                saw_divergent_template = True
+                                continue
+
+                    # 2. Symmetric Twin-Template Divergence Law (`PassesSymmetricBridgeLaw`, Theorem 4(a)):
+                    #    reject shared template frames preceding two distinct high-surprisal slots!
+                    if (b + 1) < Lu and (jb + 1) < Lv and (nll_u is not None) and (nll_v is not None):
+                        ru = self._next_content_slot_pos(u_ids, b + 1)
+                        rv = self._next_content_slot_pos(v_ids, jb + 1)
+                        if ru is not None and rv is not None and not bool(hit[ru, rv]):
+                            w_u = self._full_word_nll(u_ids, nll_u, ru)
+                            w_v = self._full_word_nll(v_ids, nll_v, rv)
+                            if w_u >= slot_div_thresh and w_v >= slot_div_thresh:
+                                saw_divergent_template = True
+                                continue
+                    # When this passage pair already showed a divergent twin-template frame, require any
+                    # surviving secondary diagonal to carry a high-surprisal entity (>= 7.5 nats), preventing
+                    # secondary boilerplate clauses ('The station opens on Monday/Tuesday') from bypassing rejection!
+                    if saw_divergent_template and nll_u is not None and rare_diag_positions:
+                        mx_diag_nll = max(self._full_word_nll(u_ids, nll_u, p) for p in rare_diag_positions)
+                        if mx_diag_nll < 7.5:
+                            continue
+                    return "verified"
+                return "rejected" if saw_divergent_template else "inconclusive"
 
             # Assemble verified desk graph: all Wave-1 roots + verified bridges + wired active revisions
             out_edges: list[tuple[int, int, float]] = [
@@ -2356,6 +2516,7 @@ class LivingFoldSession:
             ]
             seen_pairs: set[tuple[int, int]] = set()
             has_verified_nonroot = False
+            explicitly_rejected_any = False
 
             for s, d, w in nonroot_cands:
                 if vid_is_revision.get(s, False) or vid_is_revision.get(d, False):
@@ -2363,11 +2524,16 @@ class LivingFoldSession:
                         out_edges.append((s, d, max(w, verified_rev_edges[(s, d)])))
                         seen_pairs.add((s, d))
                         has_verified_nonroot = True
+                    else:
+                        explicitly_rejected_any = True
                     continue
-                if _is_verified_bridge(s, d):
+                verdict_e = _eval_bridge(s, d)
+                if verdict_e == "verified":
                     out_edges.append((s, d, w))
                     seen_pairs.add((s, d))
                     has_verified_nonroot = True
+                elif verdict_e == "rejected":
+                    explicitly_rejected_any = True
 
             for (u, r_vid), w_rev in verified_rev_edges.items():
                 if (u, r_vid) not in seen_pairs:
@@ -2375,9 +2541,9 @@ class LivingFoldSession:
                     seen_pairs.add((u, r_vid))
                     has_verified_nonroot = True
 
-            if not has_verified_nonroot:
-                # Safety valve: if zero non-root edges matched lexically (e.g. pure paraphrase or tiny vocab),
-                # fall back cleanly to the original Q2 wavefront edges instead of pruning to roots only.
+            if (not has_verified_nonroot) and (not explicitly_rejected_any):
+                # Safety valve: fall back to original Q2 wavefront edges ONLY on inconclusive zero-lexical-match
+                # (e.g. pure paraphrase); NEVER restore edges explicitly rejected by Twin-Template Divergence!
                 return list(wave_edges), False
             return out_edges, True
 
@@ -2705,6 +2871,7 @@ class LivingFoldSession:
             min_pair_excess: float,
             allow_same_entity_siblings: bool = True,
             require_archive_backed_pair: bool = False,
+            required_pair_blocks: set[int] | None = None,
         ) -> dict[str, Any]:
             st_first = self._embedding_non_subsumption_check(
                 rev_toks_variants[0],
@@ -2719,6 +2886,7 @@ class LivingFoldSession:
                 subsumption_pairs_only=True,
                 is_revision_probe=True,
                 require_archive_backed_pair=require_archive_backed_pair,
+                required_pair_blocks=required_pair_blocks,
             )
             if st_first["passed"] or len(rev_toks_variants) == 1 or st_first["subsumed_by"] is not None:
                 return st_first
@@ -2735,6 +2903,7 @@ class LivingFoldSession:
                 subsumption_pairs_only=True,
                 is_revision_probe=True,
                 require_archive_backed_pair=require_archive_backed_pair,
+                required_pair_blocks=required_pair_blocks,
             )
 
         # 1. Pure-geometry localization of superseded cold archive block(s) in FoldKVCache (`v1.5.1`):
@@ -2797,12 +2966,12 @@ class LivingFoldSession:
                         probe_layers=probe_layers,
                         excluded_blocks=excl_now or None,
                     )
-                    # Scale-free revision gate (`v1.5.3`, Theorem 4(b)): when strict Layer-0 subject-isolated
+                    # Scale-free revision gate (`v1.5.3`, Astra R1 P1-2): when strict Layer-0 subject-isolated
                     # verification is active (`unicity_thresh > 0`) and archive-wide rare-pair hits exist,
-                    # eliminate fixed raw softmax mass dilution (`raw_pk < 0.16`); preserve `revision_conflict_q2_thresh`
-                    # strictly for legacy unguarded mode (`unicity_thresh <= 0`).
+                    # replace the fixed 0.16 cutoff with the scale-free physical noise floor `min(tau, 0.25 / M)`
+                    # (`0.0208` at M=12: >4x below genuine diluted peaks >=0.09, >7000x above ~1e-6 noise!).
                     eff_q2_thresh = (
-                        0.0
+                        min(float(self.config.revision_conflict_q2_thresh), 0.25 / float(max(1, len(c2))))
                         if (unicity_thresh > 0.0 and bool(l0_cands))
                         else float(self.config.revision_conflict_q2_thresh)
                     )
@@ -2929,61 +3098,78 @@ class LivingFoldSession:
         direct_conflicts: set[int] = set()
         cold_set = set(cold_conflicts)
         if existing_hot:
-            # (a) Cold-Archive-Unique Value & Provenance Link (`v1.5.3`, Theorem 4(c)):
-            #     Any HOT entry carrying a cold-archive-unique superseded signature from confirmed-cooled
-            #     block `blk_c` (NOT covered by any other non-excluded cold block `b != blk_c`, contrasted
-            #     strictly against the cold archive so co-derived HOT entries never mutually veto each
-            #     other!) is marked superseded while sparing bystanders cleanly!
+            # (a) Causal Provenance + Cold-Archive-Unique Step 2a (`v1.5.3`, Astra R1 P1-4):
+            #     Pass 1 checks ONLY HOT entries causally derived from confirmed-cooled block `blk_c`
+            #     (`blk_c in e.source_blocks`) contrasted strictly against the cold archive (`extra_contrast_spans=()`)
+            #     so co-derived entries never mutually veto each other while independent facts mentioning the
+            #     same city (`source_blocks` disjoint from `blk_c`) remain 100% immune!
+            #     Pass 2 extends to co-derived HOT entries sharing a cold provenance ancestor with a Pass-1
+            #     confirmed conflict AND carrying the same cold-archive-unique value from `blk_c`.
             if cold_set:
                 if unicity_thresh <= 0.0:
                     for e in existing_hot:
                         if any(b in cold_set for b in e.source_blocks):
                             direct_conflicts.add(e.entry_id)
                 else:
+                    def _passes_cold_unique_2a(ent_c: ConsolidatedMemoryEntry, blk_c_i: int, b_toks: list[int], b_lo: int) -> bool:
+                        st_p = self._embedding_non_subsumption_check(
+                            ent_c.token_ids,
+                            b_toks,
+                            cand_block_range=(blk_c_i, blk_c_i),
+                            cand_doc_start=b_lo,
+                            excluded_blocks=excl_now,
+                            extra_contrast_spans=(),
+                            min_pair_excess=0.20,
+                            allow_same_entity_siblings=False,
+                            require_non_subsumed=True,
+                        )
+                        hit_cu = bool(
+                            st_p["passed"]
+                            or (
+                                st_p["subsumed_by"] is None
+                                and st_p["rare_count"] >= 1
+                                and float(st_p["sum_rare_excess"]) >= 0.35
+                            )
+                        )
+                        if not hit_cu:
+                            return False
+                        nll_e = self._probe_token_surprisal(ent_c.token_ids)
+                        if nll_e is not None and st_p.get("rare_indices"):
+                            max_u_nll = max(
+                                self._full_word_nll(ent_c.token_ids, nll_e, int(idx_r))
+                                for idx_r in st_p["rare_indices"]
+                            )
+                            if max_u_nll < 5.5:
+                                return False
+                        return True
+
                     for blk_c in sorted(cold_set):
                         blk_toks, blk_lo_c = _block_span_with_start(blk_c, halo_n=4)
                         if not blk_toks:
                             continue
+                        causal_ancestors: set[int] = set()
+                        # Pass 1: Direct causal provenance (`blk_c in e.source_blocks`)
                         for e in existing_hot:
-                            st_p = self._embedding_non_subsumption_check(
-                                e.token_ids,
-                                blk_toks,
-                                cand_block_range=(blk_c, blk_c),
-                                cand_doc_start=blk_lo_c,
-                                excluded_blocks=excl_now,
-                                extra_contrast_spans=(),
-                                min_pair_excess=0.20,
-                                allow_same_entity_siblings=False,
-                                require_non_subsumed=True,
-                            )
-                            hit_cold_unique = bool(
-                                st_p["passed"]
-                                or (
-                                    st_p["subsumed_by"] is None
-                                    and st_p["rare_count"] >= 1
-                                    and float(st_p["sum_rare_excess"]) >= 0.35
-                                )
-                            )
-                            if not hit_cold_unique:
+                            if blk_c not in e.source_blocks:
                                 continue
-                            # On pretrained LLMs (`vocab >= 1024`), verify entity/value-level within-word
-                            # surprisal (>= 5.5 nats) on at least one surviving cold-unique rare token so
-                            # even on a single-fact archive generic predicates never cool a bystander!
-                            nll_e = self._probe_token_surprisal(e.token_ids)
-                            if nll_e is not None and st_p.get("rare_indices"):
-                                max_u_nll = max(
-                                    self._full_word_nll(e.token_ids, nll_e, int(idx_r))
-                                    for idx_r in st_p["rare_indices"]
-                                )
-                                if max_u_nll < 5.5:
+                            if _passes_cold_unique_2a(e, blk_c, blk_toks, blk_lo_c):
+                                direct_conflicts.add(e.entry_id)
+                                causal_ancestors.update(int(sb) for sb in e.source_blocks)
+                        # Pass 2: Co-derived causal peers sharing an upstream provenance block with Pass 1
+                        if causal_ancestors:
+                            for e in existing_hot:
+                                if e.entry_id in direct_conflicts:
                                     continue
-                            direct_conflicts.add(e.entry_id)
+                                if not any(int(sb) in causal_ancestors for sb in e.source_blocks):
+                                    continue
+                                if _passes_cold_unique_2a(e, blk_c, blk_toks, blk_lo_c):
+                                    direct_conflicts.add(e.entry_id)
 
-            # (b) Lineage-Safe & Cold-Verified Direct Entity Match (`v1.5.3`, Theorem 4(c)):
+            # (b) Lineage-Safe & Cold-Verified Direct Entity Match (`v1.5.3`, Astra R1 P1-3):
             #     Excludes direct parent/child lineage entries so derived shortcuts never cancel their own
-            #     parent; enables Coupling Purity + archive-backed subject grounding ONLY when the revision's
-            #     subject has already passed cold-archive verification (`cold_confirmed = bool(cold_conflicts)`),
-            #     keeping `allow_same_entity_siblings=False` strictly intact on unrelated & HOT-only revisions!
+            #     parent; when `cold_confirmed` holds, binds archive-backed pair grounding strictly to the
+            #     confirmed-cooled block(s) `cold_set` (`required_pair_blocks=cold_set`) so unrelated archive
+            #     framing blocks can never back a HOT-entry match!
             if unicity_thresh > 0.0:
                 cold_confirmed = bool(cold_conflicts)
                 for e in existing_hot:
@@ -3001,6 +3187,7 @@ class LivingFoldSession:
                         min_pair_excess=max(0.40, unicity_thresh),
                         allow_same_entity_siblings=cold_confirmed,
                         require_archive_backed_pair=cold_confirmed,
+                        required_pair_blocks=cold_set if cold_confirmed else None,
                     )
                     if st_h["passed"]:
                         direct_conflicts.add(e.entry_id)

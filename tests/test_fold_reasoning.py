@@ -1445,7 +1445,43 @@ def test_v153_clr_distill_severs_off_graph_distractors_and_protects_wired_revisi
         )
         assert 6 in kept_nc and -1000 in pruned_nc and k_map_nc[-1000] < 0.40 < k_map[-1000]
 
+        # Astra R1 P1-8: Unreachable parent (6 -> -1000) MUST NOT be resurrected by protected revision ancestry!
+        def _hook_unreach_parent(valid_blks, block_intervals, virtual_tokens, vid_is_revision, wave_edges):
+            return [(-1, 2, 1.0), (2, 4, 0.9), (4, -1000, 1.0), (6, -1000, 1.0)], True
 
+        kept_p8, pruned_p8, k_map_p8, prot_p8, _ = eng._clr_distill_clean_desk(
+            cache,
+            doc_ids,
+            doc_ids[:4],
+            [3],
+            [12, 13],
+            [2, 4, 6, -1000],
+            b_ivs,
+            noisy_edges,
+            virtual_tokens=v_toks,
+            vid_is_revision=v_is_rev,
+            desk_edge_hook=_hook_unreach_parent,
+        )
+        assert 6 in pruned_p8 and 6 not in kept_p8 and 6 not in prot_p8 and k_map_p8[6] < 0.40, (
+            f"Astra R1 P1-8 unreachable parent 6 resurrected: kept={kept_p8} prot={prot_p8} k={k_map_p8}"
+        )
 
+        # Astra R1 P1-6: Explicit rejection returning roots-only with has_verified_graph=True MUST still melt distractors!
+        def _hook_all_rejected(valid_blks, block_intervals, virtual_tokens, vid_is_revision, wave_edges):
+            return [(-1, 2, 1.0)], True
 
+        kept_p6, pruned_p6, k_map_p6, prot_p6, _ = eng._clr_distill_clean_desk(
+            cache,
+            doc_ids,
+            doc_ids[:4],
+            [3],
+            [12, 13],
+            [2, 4, 6, -1000],
+            b_ivs,
+            noisy_edges,
+            virtual_tokens=v_toks,
+            vid_is_revision=v_is_rev,
+            desk_edge_hook=_hook_all_rejected,
+        )
+        assert kept_p6 == [2] and set(pruned_p6) == {4, 6, -1000} and k_map_p6[6] < 0.40
 

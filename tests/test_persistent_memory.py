@@ -1913,27 +1913,36 @@ def test_b4_v153_active_revision_wiring_twin_divergence_scale_free_q2_and_step2_
     r_unrel = sess.ingest_revision("Official Revision : Cape Horn Lighthouse has relocated to city of Ushuaia .")
     assert r_unrel.cooled_cold_blocks == () and r_unrel.transitive_cooled_entries == () and r_unrel.clr_cooling_applied is False
 
-    # (c) Cold-Archive-Unique Step 2a: BOTH co-derived E0 (with src=(3,5)) AND E1 (src=(), src_entries=()) cool, while E2 stays HOT!
+    # (c) Causal Provenance + Cold-Archive-Unique Step 2a (`Astra R1 P1-4`):
+    #     BOTH co-derived E0 (src=(3,5)) AND E1 (src=(1,3), sharing upstream blk 3) cool when blk 5 cools,
+    #     while BOTH bystander E2 (src=(7,9)) AND an independent HOT entry sharing 'Trondheim' (src=()) stay HOT!
     ans_dum = sess.answer_session("Elena", max_new_tokens=2)
     ans_dum.reasoning.write_coherence_capital = 1.0
     ans_dum.reasoning.selected_blocks = [3, 5]
     ans_dum.reasoning.clr_k_final = {}
     ans_dum.used_hot_entries = ()
     c_e0 = sess.consolidate_sleep(ans_dum, "Session 1 memory : collection directed by Dr Elena Vance is located in Trondheim .")
-    ans_dum.reasoning.selected_blocks = []
+    ans_dum.reasoning.selected_blocks = [1, 3]
     c_e1 = sess.consolidate_sleep(ans_dum, "Session 1 memory : Project Meridian ships optical instruments to Trondheim .")
     ans_dum.reasoning.selected_blocks = [7, 9]
     c_e2 = sess.consolidate_sleep(ans_dum, e2_txt)
-    assert c_e0.admitted and c_e1.admitted and c_e2.admitted
+    ans_dum.reasoning.selected_blocks = []
+    c_chess = sess.consolidate_sleep(ans_dum, "The annual chess tournament takes place in Trondheim each spring .")
+    assert c_e0.admitted and c_e1.admitted and c_e2.admitted and c_chess.admitted
     k_e2_before = float(sess._by_id[c_e2.entry_id].K)
+    k_chess_before = float(sess._by_id[c_chess.entry_id].K)
 
     r_real = sess.ingest_revision(rev_txt)
     assert r_real.cooled_cold_blocks == (5,), f"Scale-free Q2 gate failed to cool blk 5 under raw_pk=0.09: {r_real}"
     assert c_e0.entry_id in r_real.transitive_cooled_entries and c_e1.entry_id in r_real.transitive_cooled_entries, (
-        f"Cold-archive-unique Step 2a failed to cool BOTH co-derived E0 & E1: {r_real}"
+        f"Causal-provenance Step 2a failed to cool BOTH co-derived E0 & E1: {r_real}"
     )
     assert c_e2.entry_id not in r_real.transitive_cooled_entries and sess._by_id[c_e2.entry_id].tier == VISIBILITY_HOT
     assert float(sess._by_id[c_e2.entry_id].K) == k_e2_before
+    assert c_chess.entry_id not in r_real.transitive_cooled_entries and sess._by_id[c_chess.entry_id].tier == VISIBILITY_HOT
+    assert float(sess._by_id[c_chess.entry_id].K) == k_chess_before, (
+        f"Astra R1 P1-4 independent chess tournament cooled: {r_real}"
+    )
 
     # (d) Lineage-Safe & Cold-Verified Step 2b: parent E0 + child E1 carrying org_a ('Solis Wing') cool when blk 9 cools!
     monkeypatch.setattr(sess, "_q3_select_contradicted_cold_blocks", lambda _rt, cands, **kw: [9] if 9 in cands else [])
@@ -2002,4 +2011,153 @@ def test_b4_v153_active_revision_wiring_twin_divergence_scale_free_q2_and_step2_
         require_archive_backed_pair=True,
     )
     assert st_zero_pair["passed"] is False, f"df_pair==0 framing pair leaked through require_archive_backed_pair: {st_zero_pair}"
+
+    # (f) Astra R1 P1-1..P1-7 regression tests:
+    #     P1-1: Literal zero reads on excluded_blocks in _layer0_rare_pair_candidate_blocks,
+    #           _embedding_non_subsumption_check, and _make_desk_edge_hook!
+    ex_blk = 5
+    ex_lo, ex_hi = S_cfg + ex_blk * B_blk, S_cfg + (ex_blk + 1) * B_blk
+
+    class _TrackedDocIds(list):
+        def __init__(self, seq):
+            super().__init__(seq)
+            self.ex_reads = 0
+
+        def __getitem__(self, item):
+            if isinstance(item, slice):
+                start, stop, step = item.indices(len(self))
+                if any(ex_lo <= idx < ex_hi for idx in range(start, stop, step)):
+                    self.ex_reads += 1
+            elif isinstance(item, int):
+                idx = item if item >= 0 else len(self) + item
+                if ex_lo <= idx < ex_hi:
+                    self.ex_reads += 1
+            return super().__getitem__(item)
+
+    tracked = _TrackedDocIds(sess.doc_ids)
+    orig_doc_ids = sess.doc_ids
+    sess.doc_ids = tracked
+    try:
+        _ = sess._layer0_rare_pair_candidate_blocks(rev_toks, excluded_blocks={ex_blk}, is_revision_probe=True)
+        _ = sess._embedding_non_subsumption_check(
+            rev_toks,
+            orig_doc_ids[S_cfg + 3 * B_blk : S_cfg + 4 * B_blk],
+            cand_block_range=(3, 3),
+            cand_doc_start=S_cfg + 3 * B_blk,
+            excluded_blocks={ex_blk},
+            is_revision_probe=True,
+        )
+        hk_tr = sess._make_desk_edge_hook([ent_e2, ent_rev], {ex_blk})
+        _ = hk_tr([1, 3, 7, 9, -1000, -1001], b_ivs, v_map, v_rev, raw_edges)
+        assert tracked.ex_reads == 0, f"Astra R1 P1-1 excluded block {ex_blk} was read {tracked.ex_reads} times!"
+    finally:
+        sess.doc_ids = orig_doc_ids
+
+    #     P1-5: Opening punctuation '(' / '[' MUST NOT merge with following 'in' in _is_within_word_continuation!
+    punc_ids = tok_sw.encode("The time (|in hours)")
+    punc_nll = np.array([2.0, 3.0, 8.08, 0.65, 2.5], dtype=np.float64)
+    assert sess_sw._is_within_word_continuation(punc_ids[2], punc_ids[3]) is False
+    assert abs(sess_sw._full_word_nll(punc_ids, punc_nll, 3) - 0.65) < 1e-6
+
+    #     P1-2 & P1-3: Shared framing header ('Official Revision Session 1 : Cape Horn Lighthouse' vs
+    #     'Official Revision Session 2 : Bellweather Observatory') MUST NOT match or cool, even with empty archive
+    #     or unrelated framing block in archive!
+    sess_f = LivingFoldSession(
+        m,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.16, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    wf = ["s0", "s1", "s2", "s3"]
+    for bi in range(12):
+        if bi == 1:
+            blk = ["Bellweather", "Observatory", "is", "located", "in", "Trondheim", "."] + [f"f1_{i}" for i in range(9)]
+        elif bi == 4:
+            blk = ["Official", "Revision", "Session", "5", ":", "Sailing", "bulletin", "."] + [f"f4_{i}" for i in range(8)]
+        elif bi == 7:
+            blk = ["Official", "Revision", "Session", "1", ":", "Cape", "Horn", "Lighthouse", "is", "now", "in", "Ushuaia", "."] + [f"f7_{i}" for i in range(3)]
+        else:
+            blk = ["fill"] * 16
+        wf.extend(blk)
+    sess_f.ingest_text(" ".join(wf), chunk_size=32)
+
+    def _mock_nll_f(p_ids_arg):
+        arr = np.full(len(p_ids_arg), 2.0, dtype=np.float64)
+        for idx_p, tid in enumerate(p_ids_arg):
+            ws = tok._inv.get(int(tid), "")
+            if ws in {"Official", "Revision", "Session", "Bellweather", "Observatory", "Cape", "Horn", "Lighthouse", "Sailing", "Bergen", "Ushuaia", "Trondheim"}:
+                arr[idx_p] = 10.5
+            elif ws in {":", "1", "2", "5", "."}:
+                arr[idx_p] = 1.2
+        return arr
+
+    monkeypatch.setattr(sess_f, "_probe_token_surprisal", _mock_nll_f)
+    r_lh = sess_f.ingest_revision("Official Revision Session 1 : Cape Horn Lighthouse is now in Ushuaia .")
+    k_lh_before = float(sess_f._by_id[r_lh.revision_entry_id].K)
+    monkeypatch.setattr(sess_f, "_q3_select_contradicted_cold_blocks", lambda _rt, cands, **kw: [1] if 1 in cands else [])
+
+    def _s2_f(_cache, _doc, _sink, _sep, cands_in, _probe, **kwargs):
+        e2_arr = np.array([3.5 if b == 1 else 0.2 for b in cands_in], dtype=np.float64)
+        return list(cands_in), e2_arr, 2.0, 0.6, 0.09, {}
+
+    monkeypatch.setattr(eng, "_stage2_q2_minidesk", _s2_f)
+    r_obs = sess_f.ingest_revision("Official Revision Session 2 : Bellweather Observatory has relocated to city of Bergen .")
+    assert r_obs.cooled_cold_blocks == (1,), f"Genuine blk 1 should cool: {r_obs}"
+    assert r_lh.revision_entry_id not in r_obs.transitive_cooled_entries
+    assert float(sess_f._by_id[r_lh.revision_entry_id].K) == k_lh_before, (
+        f"Astra R1 P1-3 unrelated lighthouse HOT entry cooled via framing pair: {r_obs}"
+    )
+
+    #     P1-6: Explicit twin-template rejection MUST NOT fall back to restoring rejected edges!
+    hk_rej = sess._make_desk_edge_hook([], set())
+    e_rej, ver_rej = hk_rej([3, 7], {3: b_ivs[3], 7: b_ivs[7]}, {}, {}, [(-1, 3, 1.0), (3, 7, 0.9)])
+    assert ver_rej is True and (3, 7) not in {(s, d) for s, d, _ in e_rej}, (
+        f"Astra R1 P1-6 rejected twin-template edge restored by fallback: {e_rej}"
+    )
+
+    #     P1-7: Compound entity ('Arctic Quay') MUST still wire & bridge when individual components appear 3 times!
+    sess_c = LivingFoldSession(
+        m,
+        tok,
+        eng,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.16, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    wc = ["s0", "s1", "s2", "s3"]
+    for bi in range(12):
+        if bi == 1:
+            blk = ["Maritime", "bulletin", "city", "Tromso", "operates", "hub", "Arctic", "Quay", "."] + [f"c1_{i}" for i in range(7)]
+        elif bi == 4:
+            blk = ["Port", "ledger", "Arctic", "Quay", "is", "assigned", "code", "863512", "."] + [f"c4_{i}" for i in range(7)]
+        elif bi == 6:
+            blk = ["Weather", "log", "Arctic", "ice", "drifted", "north", "."] + [f"c6_{i}" for i in range(9)]
+        elif bi == 8:
+            blk = ["Harbor", "log", "South", "Quay", "opened", "early", "."] + [f"c8_{i}" for i in range(9)]
+        else:
+            blk = ["has", "to", "the", "in", "of", "."] + [f"c{bi}_{i}" for i in range(10)]
+        wc.extend(blk)
+    sess_c.ingest_text(" ".join(wc), chunk_size=32)
+
+    def _mock_nll_c(p_ids_arg):
+        arr = np.full(len(p_ids_arg), 2.0, dtype=np.float64)
+        for idx_p, tid in enumerate(p_ids_arg):
+            ws = tok._inv.get(int(tid), "")
+            if ws in {"Arctic", "Quay", "Tromso", "863512", "South", "ice"}:
+                arr[idx_p] = 8.5
+        return arr
+
+    monkeypatch.setattr(sess_c, "_probe_token_surprisal", _mock_nll_c)
+    hk_c = sess_c._make_desk_edge_hook([], set())
+    c_ivs = {1: (S_cfg + 1 * B_blk, S_cfg + 2 * B_blk), 4: (S_cfg + 4 * B_blk, S_cfg + 5 * B_blk)}
+    e_c, ver_c = hk_c([1, 4], c_ivs, {}, {}, [(-1, 1, 1.0), (1, 4, 0.9)])
+    assert ver_c is True and (1, 4) in {(s, d) for s, d, _ in e_c}, (
+        f"Astra R1 P1-7 compound entity 'Arctic Quay' with df=3 components lost bridge: {e_c}"
+    )
+    monkeypatch.setattr(eng, "_stage2_q2_minidesk", orig_s2)
+
 

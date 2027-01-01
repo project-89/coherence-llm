@@ -1857,13 +1857,12 @@ class FoldReasoningEngine:
             if not changed:
                 break
 
-        # Active entity-verified cavity regime (`v1.5.3`, Theorem 4(a)): whenever at least one
-        # verified non-root bridge or wired revision connects to a Wave-1 root, restrict low-C_Q3
-        # bwd protection and Q3 anchor locking strictly to root-reachable nodes so severed
-        # boilerplate distractors and unrelated revisions melt unconditionally to K -> 0!
-        has_verified_bridge = bool(
-            has_verified_graph and any(float(fwd[i]) > 1e-6 for i in range(nb) if i not in roots)
-        )
+        # Active entity-verified cavity regime (`v1.5.3`, Theorem 4(a)): whenever `desk_edge_hook`
+        # actively verified bridges/revisions OR explicitly rejected twin-template edges
+        # (`has_verified_graph=True`), restrict low-C_Q3 bwd protection, Q3 anchor locking, and
+        # protected ancestry strictly to root-reachable nodes (`fwd > 1e-6`) so severed boilerplate
+        # distractors, unreachable revision parents, and unrelated revisions melt cleanly to K -> 0!
+        has_verified_bridge = bool(has_verified_graph)
 
         bwd = q3_norm.copy()
         if has_verified_bridge:
@@ -1886,6 +1885,8 @@ class FoldReasoningEngine:
                 if bwd[v] <= 1e-6:
                     continue
                 for u, we in parents[v]:
+                    if has_verified_bridge and float(fwd[u]) <= 1e-6:
+                        continue
                     cand_b = bwd[v] * max(0.80, we)
                     if cand_b > bwd[u] + 1e-9:
                         bwd[u] = cand_b
@@ -1910,7 +1911,13 @@ class FoldReasoningEngine:
             for i in range(nb):
                 nbr_k = 0.0
                 if c0[i] > 0.25 and undir[i]:
-                    nbr_k = max(we * (K[j] / CLR_K_MAX) for j, we in undir[i])
+                    nbr_vals = [
+                        we * (K[j] / CLR_K_MAX)
+                        for j, we in undir[i]
+                        if not (has_verified_bridge and float(fwd[j]) <= 1e-6)
+                    ]
+                    if nbr_vals:
+                        nbr_k = max(nbr_vals)
                 ci_val = min(1.0, max(0.0, 0.70 * float(c0[i]) + 0.30 * nbr_k))
                 c_eff.append(ci_val)
             K_next = clr_step(K, c_eff, eta=eta, r=CLR_R, k_max=CLR_K_MAX)
@@ -1922,7 +1929,7 @@ class FoldReasoningEngine:
         thresh = float(self.config.clr_keep_thresh)
         if has_verified_bridge:
             reach_idx = [i for i in range(nb) if float(fwd[i]) > 1e-6]
-            q3_top = max(reach_idx, key=lambda i: (float(q3_norm[i]), -i))
+            q3_top = max(reach_idx, key=lambda i: (float(q3_norm[i]), -i)) if reach_idx else int(np.argmax(q3_norm))
         else:
             q3_top = int(np.argmax(q3_norm))
         # Always protect every Wave-1 root, the Q3 top-1 anchor, and the ancestor path back to Wave-1 roots
@@ -1936,6 +1943,8 @@ class FoldReasoningEngine:
         while stack:
             cur = stack.pop()
             for p_idx, _ in parents[cur]:
+                if has_verified_bridge and float(fwd[p_idx]) <= 1e-6:
+                    continue
                 if p_idx not in must_keep:
                     must_keep.add(p_idx)
                     stack.append(p_idx)
