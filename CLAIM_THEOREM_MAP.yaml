@@ -634,11 +634,14 @@ mechanisms:
         and recovery laws proving seam-halo shadow Q3 self-margin collapse & mis-selection vs
         core-ownership shadow elimination, trailing new-value echo & partial-entity sub-span hijack vs
         antecedent-subject partition and contiguous high-surprisal boundary completeness, and unclamped
-        focus-window spillover & twin-template Q2 capture vs coherence-clamped focus windows and
-        unconditional living CLR cavity bifurcation at c* = 4/r via R0(K)/K < 1/2 (Bessel.scha_sharp).
-        Empirical LLM retrieval accuracy, BPE tokenization statistics, and GPU latency are established
-        separately by audited benchmark receipts (distinguishing regression re-evaluation on matched
-        16K/65K worlds from fresh extreme-length 131K checks), never rounded up to Lean-proven.
+        focus-window spillover & twin-template Q2 capture vs interval-contained coherence-clamped focus
+        windows, scalar margin separation, and unconditional scalar living CLR cavity bifurcation at
+        c* = 4/r via R0(K)/K < 1/2 (Bessel.scha_sharp); actual runtime two-branch admission, provenance
+        retention, and dead-end pruning are runtime properties verified separately by regression tests
+        and audited receipts. Empirical LLM retrieval accuracy, BPE tokenization statistics, and GPU
+        latency are established separately by audited benchmark receipts (distinguishing regression
+        re-evaluation on matched 16K/65K worlds from fresh extreme-length 131K checks), never rounded up
+        to Lean-proven.
       theorems:
         - decl: Foundation.Rung0.PersistentMemoryRevisionAndCoMentionLaws.coarse_centroid_dilution_and_two_mention_unicity_failure
           file: Foundation/Rung0_Substrate/PersistentMemoryRevisionAndCoMentionLaws.lean
@@ -693,3 +696,5 @@ mechanisms:
       - tests/test_persistent_memory.py::test_b4_v151_r1_p201_trailing_partial_block_visibility
       - tests/test_persistent_memory.py::test_b4_v151_r2_p101_adjacent_block_predicate_immunity_seam_safety_and_b2_ownership
       - tests/test_persistent_memory.py::test_b4_v152_core_ownership_shadow_dedup_value_echo_partial_hijack_and_clamped_focus
+      - tests/test_persistent_memory.py::test_b4_v152_astra_r1_p1_1_to_p1_6_diagonal_antecedent_bpe_halo_seam_and_q3_margin
+      - tests/test_fold_reasoning.py::test_v152_astra_r1_p1_7_and_p2_1_snap_zero_excluded_unpack_and_unexpanded_focus

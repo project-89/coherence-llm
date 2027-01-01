@@ -173,10 +173,16 @@ def _snap_blocks_batch(
     win: int = 4,
     snap_z_thresh: float = 1.45,
     snap_min_drop: float = 0.04,
+    excluded_blocks: set[int] | None = None,
 ) -> list[tuple[int, int]]:
-    """Batch significance-gated, causal-boundary-guided snapping across multiple blocks in ONE unpack pass."""
+    """Batch significance-gated, causal-boundary-guided snapping across multiple blocks in ONE unpack pass.
+
+    Strictly honors ``excluded_blocks`` (``Astra R1 P1-7``): excluded blocks are never unpacked or
+    read as left/right snapping neighbors via ``unpack_blocks_pre_ir_map``.
+    """
     if not block_specs:
         return []
+    ex_set = {int(b) for b in excluded_blocks} if excluded_blocks else set()
     S = int(cache.fold_config.sink_tokens)
     B_blk = int(cache.fold_config.block_size)
     L_doc = int(doc_len)
@@ -203,10 +209,10 @@ def _snap_blocks_batch(
         s_raw = S + bi * B_blk
         e_raw = min(L_doc, s_raw + B_blk)
         results.append((max(S, s_raw), max(S, e_raw)))
-        if n_b_max == 0 or s_raw >= e_raw:
+        if n_b_max == 0 or s_raw >= e_raw or (bi in ex_set):
             continue
-        has_left = bi > 0
-        has_right = (bi + 1) < n_b_max and e_raw < L_doc
+        has_left = bi > 0 and ((bi - 1) not in ex_set)
+        has_right = (bi + 1) < n_b_max and e_raw < L_doc and ((bi + 1) not in ex_set)
         near_left_pk = False
         near_right_pk = False
         if peak_doc_pos is not None:
@@ -405,6 +411,7 @@ def snap_block_to_coherence_boundaries(
     snap_z_thresh: float = 1.45,
     snap_min_drop: float = 0.04,
     peak_doc_pos: int | None = None,
+    excluded_blocks: set[int] | None = None,
 ) -> tuple[int, int]:
     """Significance-gated, causal-boundary-guided snapping of fixed block ``block_idx`` to IR phase shifts."""
     return _snap_blocks_batch(
@@ -416,6 +423,7 @@ def snap_block_to_coherence_boundaries(
         win=win,
         snap_z_thresh=snap_z_thresh,
         snap_min_drop=snap_min_drop,
+        excluded_blocks=excluded_blocks,
     )[0]
 
 
@@ -1074,13 +1082,17 @@ class FoldReasoningEngine:
         *,
         probe_layers: Sequence[int],
         snap_cache: dict[tuple[int, int | None], tuple[int, int]] | None,
+        excluded_blocks: set[int] | None = None,
     ) -> None:
         if snap_cache is None or (not self.config.use_coherence_snap) or self.config.max_snap <= 0:
             return
+        ex_set = {int(b) for b in excluded_blocks} if excluded_blocks else set()
         missing_peak: list[tuple[int, int | None]] = []
         missing_blind: list[tuple[int, int | None]] = []
         seen_m: set[tuple[int, int | None]] = set()
         for bi, pk in block_specs:
+            if int(bi) in ex_set:
+                continue
             key = (int(bi), None if pk is None else int(pk))
             if key not in snap_cache and key not in seen_m:
                 seen_m.add(key)
@@ -1097,6 +1109,7 @@ class FoldReasoningEngine:
                 max_snap=self.config.max_snap,
                 snap_z_thresh=self.config.snap_z_thresh,
                 snap_min_drop=self.config.snap_min_drop,
+                excluded_blocks=ex_set or None,
             )
             for key, span in zip(missing_peak, snapped_p):
                 snap_cache[key] = span
@@ -1109,6 +1122,7 @@ class FoldReasoningEngine:
                 max_snap=min(int(self.config.max_snap), int(self.config.blind_snap_max)),
                 snap_z_thresh=max(float(self.config.snap_z_thresh), float(self.config.blind_snap_z_thresh)),
                 snap_min_drop=max(float(self.config.snap_min_drop), float(self.config.blind_snap_min_drop)),
+                excluded_blocks=ex_set or None,
             )
             for key, span in zip(missing_blind, snapped_b):
                 snap_cache[key] = span
@@ -1123,6 +1137,7 @@ class FoldReasoningEngine:
         for_probe: bool,
         peak_doc_pos: int | None = None,
         snap_cache: dict[tuple[int, int | None], tuple[int, int]] | None = None,
+        excluded_blocks: set[int] | None = None,
     ) -> tuple[int, int]:
         S = int(cache.fold_config.sink_tokens)
         B_blk = int(cache.fold_config.block_size)
@@ -1157,6 +1172,7 @@ class FoldReasoningEngine:
                     snap_z_thresh=eff_z,
                     snap_min_drop=eff_drop,
                     peak_doc_pos=peak_doc_pos,
+                    excluded_blocks=excluded_blocks,
                 )
                 if snap_cache is not None:
                     snap_cache[key] = (s_sn, e_sn)
@@ -1557,7 +1573,12 @@ class FoldReasoningEngine:
         halo = max(0, int(self.config.seam_halo))
         if cands:
             self._prefetch_snapped_spans(
-                cache, [(bi, None) for bi in cands], L_doc, probe_layers=probe_layers, snap_cache=snap_cache
+                cache,
+                [(bi, None) for bi in cands],
+                L_doc,
+                probe_layers=probe_layers,
+                snap_cache=snap_cache,
+                excluded_blocks=ex_set or None,
             )
         sub_ids: list[int] = list(sink_ids)
         sub_spans: list[tuple[int, int]] = []
@@ -1565,7 +1586,13 @@ class FoldReasoningEngine:
         valid_cands: list[int] = []
         for bi in cands:
             s_b, e_b = self._block_token_span(
-                cache, bi, L_doc, probe_layers=probe_layers, for_probe=False, snap_cache=snap_cache
+                cache,
+                bi,
+                L_doc,
+                probe_layers=probe_layers,
+                for_probe=False,
+                snap_cache=snap_cache,
+                excluded_blocks=ex_set or None,
             )
             lo = max(S_cfg, s_b - halo)
             hi = min(L_doc, e_b + halo)
@@ -2035,6 +2062,7 @@ class FoldReasoningEngine:
                     for_probe=False,
                     peak_doc_pos=peak_pos_by_blk.get(bi),
                     snap_cache=snap_cache,
+                    excluded_blocks=base_excluded or None,
                 )
                 halo = max(0, int(self.config.seam_halo))
                 lo_c, hi_c = self._clip_span_against_excluded(
@@ -2142,7 +2170,12 @@ class FoldReasoningEngine:
             halo_d = max(0, int(self.config.seam_halo))
             if raw_doc_cands:
                 self._prefetch_snapped_spans(
-                    cache, [(bi, None) for bi in raw_doc_cands], L_doc, probe_layers=probe_layers, snap_cache=snap_cache
+                    cache,
+                    [(bi, None) for bi in raw_doc_cands],
+                    L_doc,
+                    probe_layers=probe_layers,
+                    snap_cache=snap_cache,
+                    excluded_blocks=base_excluded or None,
                 )
             sub_ids: list[int] = list(sink_ids)
             sub_spans: list[tuple[int, int]] = []
@@ -2160,7 +2193,13 @@ class FoldReasoningEngine:
                     valid_cands.append(bi)
                     continue
                 s_b, e_b = self._block_token_span(
-                    cache, bi, L_doc, probe_layers=probe_layers, for_probe=False, snap_cache=snap_cache
+                    cache,
+                    bi,
+                    L_doc,
+                    probe_layers=probe_layers,
+                    for_probe=False,
+                    snap_cache=snap_cache,
+                    excluded_blocks=base_excluded or None,
                 )
                 lo = max(S_cfg, s_b - halo_d)
                 hi = min(L_doc, e_b + halo_d)
@@ -2291,20 +2330,24 @@ class FoldReasoningEngine:
                                     src_wake.add(sb + 1)
                         local_ex = base_excluded | src_wake | {v for v in visited if v >= 0} | {v for v in delib_rejected if v >= 0}
                     else:
+                        use_focus_win = bool(
+                            src in peak_pos_by_blk
+                            and (self.config.focus_probe_left > 0 or self.config.focus_probe_right > 0)
+                        )
+                        # Use the unexpanded snapped coherence span (`for_probe=False`) whenever focus
+                        # windowing is active so default `probe_seam > 0` never expands past coherence
+                        # troughs (`Astra R1 P2-1`), and never unpack excluded neighbor blocks (`P1-7`)!
                         s_b, e_b = self._block_token_span(
                             cache,
                             src,
                             L_doc,
                             probe_layers=probe_layers,
-                            for_probe=True,
+                            for_probe=not use_focus_win,
                             peak_doc_pos=peak_pos_by_blk.get(src),
                             snap_cache=snap_cache,
+                            excluded_blocks=base_excluded or None,
                         )
-                        if (
-                            src in peak_pos_by_blk
-                            and (self.config.focus_probe_left > 0 or self.config.focus_probe_right > 0)
-                            and e_b > s_b
-                        ):
+                        if use_focus_win and e_b > s_b:
                             # Coherence-clamped Q2 focus window (`v1.5.2`, Theorem 4(c)): focuses around
                             # peak `pk_p` without EVER crossing Phase-B3 coherence boundaries `[s_b, e_b)`!
                             pk_p = int(peak_pos_by_blk[src])
@@ -2486,6 +2529,7 @@ class FoldReasoningEngine:
                 L_doc,
                 probe_layers=probe_layers,
                 snap_cache=snap_cache,
+                excluded_blocks=base_excluded or None,
             )
         block_intervals: dict[int, tuple[int, int]] = {}
         for bi in sel_doc_sorted:
@@ -2497,6 +2541,7 @@ class FoldReasoningEngine:
                 for_probe=False,
                 peak_doc_pos=peak_pos_by_blk.get(bi),
                 snap_cache=snap_cache,
+                excluded_blocks=base_excluded or None,
             )
             lo = max(S_cfg, s_b - halo)
             hi = min(L_doc, e_b + halo)

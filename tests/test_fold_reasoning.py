@@ -1242,4 +1242,108 @@ def test_v15_excluded_blocks_never_leak_tokens_through_neighbor_halo_or_snap():
             assert hi <= ex_lo or lo >= ex_hi, f"Excluded block 6 [100,116) leaked into span ({lo}, {hi})!"
 
 
+def test_v152_astra_r1_p1_7_and_p2_1_snap_zero_excluded_unpack_and_unexpanded_focus(monkeypatch):
+    """Regression tests for GPT-6.3 Astra R1 P1-7 & P2-1:
+      - P1-7: Coherence boundary snapping (`_snap_blocks_batch`, `snap_block_to_coherence_boundaries`,
+              and `FoldReasoningEngine.answer`) NEVER passes excluded block IDs into `unpack_blocks_pre_ir_map`;
+      - P2-1: Wave 2+ focused probes use the unexpanded snapped span (`for_probe=False`) so default
+              `probe_seam=6` cannot re-expand a focused probe past snapped coherence troughs.
+    """
+    model = _tiny_qwen3(seed=1521, num_layers=4)
+    tok = _DummyTokenizer()
+    cfg = FoldKVConfig(
+        block_size=16,
+        sink_tokens=4,
+        window_size=32,
+        k_unfold=4,
+        prefill_k_unfold=0,
+        cold_bits=3,
+        kivi_group_size=16,
+        radar_mode="ir_centroid_clean",
+        radar_center_bath="unit_centered",
+        radar_subblocks=4,
+        dense_first_layers=1,
+        rebase_positions=True,
+        offload_cold_to_cpu=False,
+    )
+    doc_ids = [10 + (i % 70) for i in range(220)]
+    cache = FoldKVCache.from_model(model, config=cfg)
+    with attach_fold_memory(model, cache):
+        with cache.bulk_prefill():
+            model(input_ids=torch.tensor([doc_ids], dtype=torch.long), past_key_values=cache, use_cache=True)
+
+        unpacked_ids: list[int] = []
+        for li in range(len(cache.layers)):
+            ly = cache.get_layer(li)
+            orig_u = ly.unpack_blocks_pre_ir_map
+
+            def _spy_unpack(b_ids, *args, _orig=orig_u, **kwargs):
+                unpacked_ids.extend(int(b) for b in b_ids)
+                return _orig(b_ids, *args, **kwargs)
+
+            monkeypatch.setattr(ly, "unpack_blocks_pre_ir_map", _spy_unpack)
+
+        eng = FoldReasoningEngine(
+            model,
+            tok,
+            fold_q2_layers=(1, 2, 3),
+            q2_layers=(1, 2),
+            q3_layers=(2, 3),
+            config=FoldReasoningConfig(
+                max_hops=2,
+                max_selected_blocks=6,
+                use_coherence_snap=True,
+                max_snap=8,
+                probe_seam=6,
+                focus_probe_left=6,
+                focus_probe_right=6,
+                seam_halo=4,
+            ),
+        )
+        # P1-7: Direct snapping and full answer() with excluded_blocks={3} must NEVER unpack block 3!
+        s_sn, e_sn = snap_block_to_coherence_boundaries(
+            cache, 2, len(doc_ids), probe_layers=(1, 2, 3), max_snap=8, excluded_blocks={3}
+        )
+        assert e_sn <= 4 + 3 * 16, f"Block 2 snapped into excluded block 3: ({s_sn}, {e_sn})"
+        res = eng.answer(cache, doc_ids, [12, 13, 14, 15], max_new_tokens=2, excluded_blocks={3})
+        assert 3 not in res.selected_blocks
+        assert 3 not in unpacked_ids, f"Excluded block 3 passed to unpack_blocks_pre_ir_map: {sorted(set(unpacked_ids))}"
+
+        # P2-1: Focused Wave-2 probe stays strictly inside unexpanded snapped span even with probe_seam=6!
+        seen_w2_probes: list[list[int]] = []
+        call_n = {"n": 0}
+        pk_pos = 4 + 2 * 16 + 10
+        unexp_lo, unexp_hi = eng._block_token_span(
+            cache, 2, len(doc_ids), probe_layers=(1, 2, 3), for_probe=False, peak_doc_pos=pk_pos, excluded_blocks={3}
+        )
+
+        def _spy_probe(_cache, _sink, probe_toks, *, probe_layers, excluded=None, extra_stage15_blocks=None):
+            call_n["n"] += 1
+            n_tot = (len(doc_ids) - 4 + 15) // 16
+            u = np.zeros(n_tot, dtype=np.float64)
+            b = np.zeros(n_tot, dtype=np.float64)
+            if call_n["n"] == 1:
+                u[2], b[2] = 4.0, 4.0
+            else:
+                seen_w2_probes.append(list(probe_toks))
+                u[5], b[5] = 3.0, 3.0
+            return u, b, n_tot
+
+        def _spy_s2(_cache, _doc, _sink, _sep, cands_in, _probe, **kwargs):
+            if call_n["n"] == 1:
+                return [2, 5], np.array([4.0, 0.1], dtype=np.float64), 1.01, 0.95, 1.0, {2: pk_pos}
+            return [5, 6], np.array([3.0, 0.1], dtype=np.float64), 1.01, 0.95, 1.0, {}
+
+        monkeypatch.setattr(eng, "probe_archive", _spy_probe)
+        monkeypatch.setattr(eng, "_stage2_q2_minidesk", _spy_s2)
+        eng.answer(cache, doc_ids, [12, 13, 14, 15], max_new_tokens=2, excluded_blocks={3})
+        assert len(seen_w2_probes) == 1
+        expected_lo = max(unexp_lo, pk_pos - 6)
+        expected_hi = min(unexp_hi, pk_pos + 6)
+        assert seen_w2_probes[0] == doc_ids[expected_lo:expected_hi], (
+            f"P2-1 focused probe expanded beyond unexpanded snapped span [{unexp_lo},{unexp_hi})!"
+        )
+
+
+
 

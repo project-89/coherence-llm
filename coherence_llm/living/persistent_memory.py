@@ -1177,6 +1177,7 @@ class LivingFoldSession:
         cand_toks: Sequence[int],
         *,
         cand_block_range: tuple[int, int] | None = None,
+        cand_doc_start: int | None = None,
         excluded_blocks: set[int] | None = None,
         extra_contrast_spans: Sequence[Sequence[int]] = (),
         sim_thresh: float = 0.96,
@@ -1220,6 +1221,8 @@ class LivingFoldSession:
                 "min_unique_vs_any": 0,
                 "coupling_purity_min": None,
                 "entity_siblings": [],
+                "seam_cross_left": None,
+                "seam_cross_right": None,
             }
 
         ex_set = set(int(b) for b in excluded_blocks) if excluded_blocks else set()
@@ -1353,7 +1356,6 @@ class LivingFoldSession:
         pair_partner_df_cap = max(2, min(48, int(0.03 * non_ex_blks)))
         rare_mask = (cm >= float(sim_thresh)) & (eff_bath < float(bath_ceil_thresh)) & (df_non_adj <= max_rare_df)
         diff_bath = cm - eff_bath
-        rare_excesses = sorted([float(diff_bath[i]) for i in range(len(p_ids)) if rare_mask[i]], reverse=True)
 
         pair_peak = 0.0
         m_rare_pairs_c: set[int] = set()
@@ -1411,71 +1413,151 @@ class LivingFoldSession:
             return nll_p_cached
 
         m_rare_c = {int(i) for i in range(len(p_ids)) if rare_mask[i]}
+        hit_sc = (sc >= float(sim_thresh)).cpu().numpy()  # [Lp, Lc] bool
         if is_revision_probe and m_rare_pairs_c:
             nll_p = _get_probe_nll()
             kept_pairs: set[int] = set()
+            own_lo_c = 0
+            own_hi_c = len(c_ids)
+            has_core_slice = False
+            if cand_block_range is not None and cand_doc_start is not None and n_tot > 0:
+                c_b0_o = max(0, int(cand_block_range[0]))
+                c_b1_o = min(n_tot - 1, int(cand_block_range[1]))
+                own_lo_c = max(0, (S_cfg + c_b0_o * B_blk) - int(cand_doc_start))
+                own_hi_c = min(len(c_ids), (S_cfg + min(L_body, (c_b1_o + 1) * B_blk)) - int(cand_doc_start))
+                has_core_slice = True
             for pi in sorted(m_rare_pairs_c):
-                # Maximal truly contiguous matched span [a, b] in candidate via adjacent pair_m
-                # (prevents stray unrelated prose tokens like ' has' elsewhere in the block from
-                # bridging `[a, b]` past the real entity boundary onto an unrelated verb/adverb!).
-                a = int(pi)
-                while a > 0 and float(pair_m[a - 1]) >= float(sim_thresh):
-                    a -= 1
-                b = int(pi) + 1
-                while b < len(pair_m) and float(pair_m[b]) >= float(sim_thresh):
-                    b += 1
-                # (a) Trailing new-value echo exclusion (`P_val` slot at terminal tail with unmatched
-                #     archive-absent subject strictly before `a` separated by common predicate tokens)
-                if len(p_ids) >= 4 and b >= (len(p_ids) - 2):
-                    has_unmatched_subj = False
-                    for j in range(max(0, a - 1)):
-                        if int(df_non_adj[j]) == 0 and float(cm[j]) < float(sim_thresh):
-                            if nll_p is None or float(nll_p[j]) >= 7.5:
-                                if any(int(df_non_adj[k]) > max_rare_df for k in range(j + 1, a)):
-                                    has_unmatched_subj = True
-                                    break
-                    if has_unmatched_subj:
-                        continue
-                # (b) Contiguous subject-span completeness (`v1.5.2`, Theorem 4(b)): reject partial-entity
-                #     or predicate-only hijacks if an immediately adjacent unmatched rare/absent token
-                #     (`a - 1` or `b + 1`) carries entity-level surprisal (`>= 7.5` nats), or if a low-entropy
-                #     BPE suffix (`nll < 4.0`, `df == 0`, e.g. `'ighthouse'` in `'Cape Horn Lighthouse'`)
-                #     extends across contiguous `df == 0` unmatched tokens to an entity root (`>= 7.5` nats)!
-                if nll_p is not None and nll_p.size == len(p_ids):
-                    partial_hijack = False
-                    # Right boundary `b + 1` (e.g. 'Shetland' followed by unmatched ' Radio' at 9.65 nats)
-                    if (b + 1) < len(p_ids):
-                        rk = b + 1
-                        if (
-                            float(cm[rk]) < float(sim_thresh)
-                            and int(df_non_adj[rk]) <= max_rare_df
-                            and float(nll_p[rk]) >= 7.5
-                        ):
-                            partial_hijack = True
-                    # Left boundary `a - 1` (direct entity token >= 7.5 nats, OR low-entropy BPE suffix
-                    # `nll < 4.0, df == 0` walked left across contiguous unmatched `df == 0` tokens!)
-                    if (not partial_hijack) and (a - 1) >= 0:
-                        lk = a - 1
-                        if float(cm[lk]) < float(sim_thresh) and int(df_non_adj[lk]) <= max_rare_df:
-                            if float(nll_p[lk]) >= 7.5:
-                                partial_hijack = True
-                            elif int(df_non_adj[lk]) == 0 and float(nll_p[lk]) < 4.0:
-                                step_l = 0
-                                k_cur = lk - 1
-                                while (
-                                    k_cur >= 0
-                                    and step_l < 3
-                                    and float(cm[k_cur]) < float(sim_thresh)
-                                    and int(df_non_adj[k_cur]) == 0
+                if len(c_ids) < 2:
+                    continue
+                j_hits = np.flatnonzero(hit_sc[pi, :-1] & hit_sc[pi + 1, 1:])
+                if j_hits.size == 0:
+                    continue
+                occ_ok = False
+                for j_raw in j_hits.tolist():
+                    ja = int(j_raw)
+                    jb = ja + 1
+                    a = int(pi)
+                    b = int(pi) + 1
+                    # Extend strictly along this single contiguous candidate diagonal `(p - d, j - d)` / `(p + d, j + d)`
+                    # so disconnected matches elsewhere in `c_ids` (e.g. 'Radio Free Europe' after 'Shetland Isle')
+                    # can NEVER bridge `[a, b]` or defeat diagonal boundary checks (`Astra R1 P1-1`).
+                    while a > 0 and ja > 0 and bool(hit_sc[a - 1, ja - 1]):
+                        a -= 1
+                        ja -= 1
+                    while (b + 1) < len(p_ids) and (jb + 1) < len(c_ids) and bool(hit_sc[b + 1, jb + 1]):
+                        b += 1
+                        jb += 1
+                    if has_core_slice:
+                        touches_core_rare = False
+                        for off in range(b - a + 1):
+                            p_k = a + off
+                            c_k = ja + off
+                            if own_lo_c <= c_k < own_hi_c and (p_k in m_rare_c or p_k in (pi, pi + 1)):
+                                touches_core_rare = True
+                                break
+                        if not touches_core_rare:
+                            continue
+                    # (a) Antecedent-Subject Partition (Theorem 4(b), works for arbitrary trailing adverbials
+                    #     AND empty / HOT-only archives `n_tot == 0` — `Astra R1 P1-2`): reject post-predicate
+                    #     value echoes when an unmatched high-surprisal antecedent subject precedes `a` across
+                    #     a predicate bridge AND no unmatched predicate+value consequent follows `b`.
+                    if len(p_ids) >= 4 and a > 0:
+                        has_unmatched_ant = False
+                        for j_ant in range(a):
+                            if float(cm[j_ant]) >= float(sim_thresh):
+                                continue
+                            if n_tot > 0 and int(df_non_adj[j_ant]) != 0:
+                                continue
+                            if nll_p is not None and nll_p.size == len(p_ids) and float(nll_p[j_ant]) < 7.5:
+                                continue
+                            has_bridge = False
+                            for k_sep in range(j_ant + 1, a + 1):
+                                if (n_tot > 0 and int(df_non_adj[k_sep]) > max_rare_df) or (
+                                    nll_p is not None and nll_p.size == len(p_ids) and float(nll_p[k_sep]) < 6.0
                                 ):
-                                    if float(nll_p[k_cur]) >= 7.5:
-                                        partial_hijack = True
-                                        break
-                                    k_cur -= 1
-                                    step_l += 1
-                    if partial_hijack:
-                        continue
-                kept_pairs.add(int(pi))
+                                    has_bridge = True
+                                    break
+                            if has_bridge:
+                                has_unmatched_ant = True
+                                break
+                        if has_unmatched_ant:
+                            if nll_p is not None and nll_p.size == len(p_ids):
+                                # Chain-rule Shannon surprisal of contiguous unmatched consequent value
+                                # (`-log P(w_1..w_m) = sum_r -log P(w_r | ...)`): handles multi-subword BPE
+                                # values (e.g. ' A'+'alborg' = 9.59 nats, ' F'+'uku'+'oka' = 8.22 nats)
+                                # uniformly across both archived and empty/HOT-only sessions without accepting
+                                # low-surprisal adverbial tails ('since yesterday', 'as of last Tuesday').
+                                has_consequent_val = False
+                                for k_post in range(b + 1, len(p_ids) - 1):
+                                    if float(nll_p[k_post]) < 4.5:
+                                        for v_i in range(k_post + 1, len(p_ids)):
+                                            if float(cm[v_i]) >= float(sim_thresh):
+                                                continue
+                                            n0 = float(nll_p[v_i])
+                                            if n0 >= 7.5 and (n_tot == 0 or int(df_non_adj[v_i]) <= max_rare_df):
+                                                has_consequent_val = True
+                                                break
+                                            if n0 >= 5.75:
+                                                run_nll = n0
+                                                has_rare_piece = n_tot == 0 or int(df_non_adj[v_i]) <= max_rare_df
+                                                v_j = v_i + 1
+                                                while (
+                                                    v_j < min(len(p_ids), v_i + 4)
+                                                    and float(cm[v_j]) < float(sim_thresh)
+                                                    and (
+                                                        float(nll_p[v_j]) < 5.0
+                                                        or (run_nll + float(nll_p[v_j]) >= 11.5)
+                                                    )
+                                                ):
+                                                    run_nll += float(nll_p[v_j])
+                                                    if n_tot == 0 or int(df_non_adj[v_j]) <= max_rare_df:
+                                                        has_rare_piece = True
+                                                    v_j += 1
+                                                if run_nll >= 7.5 and has_rare_piece:
+                                                    has_consequent_val = True
+                                                    break
+                                        if has_consequent_val:
+                                            break
+                            else:
+                                has_consequent_val = bool(b < (len(p_ids) - 2))
+                            if not has_consequent_val:
+                                continue
+                    # (b) Contiguous subject-span completeness (`v1.5.2`, Theorem 4(b)) evaluated strictly
+                    #     at THIS candidate diagonal `[a, b] <-> [ja, jb]`: by maximality of the diagonal
+                    #     extension, `b + 1` is unmatched at `jb + 1` and `a - 1` is unmatched at `ja - 1`.
+                    if nll_p is not None and nll_p.size == len(p_ids):
+                        partial_hijack = False
+                        if (b + 1) < len(p_ids):
+                            rk = b + 1
+                            if int(df_non_adj[rk]) <= max_rare_df and float(nll_p[rk]) >= 7.5:
+                                partial_hijack = True
+                        if (not partial_hijack) and (a - 1) >= 0:
+                            lk = a - 1
+                            if int(df_non_adj[lk]) <= max_rare_df:
+                                if float(nll_p[lk]) >= 7.5:
+                                    partial_hijack = True
+                                elif int(df_non_adj[lk]) == 0 and float(nll_p[lk]) < 1.0:
+                                    step_l = 0
+                                    k_cur = lk - 1
+                                    jc_cur = ja - 2
+                                    while (
+                                        k_cur >= 0
+                                        and step_l < 3
+                                        and (jc_cur < 0 or not bool(hit_sc[k_cur, jc_cur]))
+                                        and int(df_non_adj[k_cur]) == 0
+                                    ):
+                                        if float(nll_p[k_cur]) >= 7.5:
+                                            partial_hijack = True
+                                            break
+                                        k_cur -= 1
+                                        jc_cur -= 1
+                                        step_l += 1
+                        if partial_hijack:
+                            continue
+                    occ_ok = True
+                    break
+                if occ_ok:
+                    kept_pairs.add(int(pi))
             m_rare_pairs_c = kept_pairs
             if not m_rare_pairs_c:
                 pair_peak = 0.0
@@ -1509,8 +1591,78 @@ class LivingFoldSession:
                 m_rare_pairs_c = set()
                 core_check_toks = set()
                 pair_peak = 0.0
+            else:
+                # Retain strictly core-owned rare tokens so borrowed neighbor halos can NEVER
+                # inflate fallback rare_count / sum_rare_excess (`Astra R1 P1-4`).
+                m_rare_c = {
+                    int(t)
+                    for t in m_rare_c
+                    if bool(np.any(sim_uniq[t, own_inv] >= float(sim_thresh)))
+                }
 
+        # Recompute fallback rare_excesses strictly from surviving core-owned `m_rare_c` (`Astra R1 P1-4`)
+        rare_excesses = sorted([float(diff_bath[i]) for i in m_rare_c], reverse=True)
         has_rare_pair = bool(m_rare_pairs_c and pair_peak >= float(min_pair_excess))
+
+        # Exact physical seam-crossing occurrence bounds (`Astra R1 P1-5`): detect ONLY occurrences
+        # whose contiguous matched diagonal physically straddles `c_core_lo` or `c_core_hi`
+        # (`occ_lo < seam_pos < occ_hi`), never clipping distinct seam-near mentions in neighbor blocks!
+        seam_h = min(4, max(1, B_blk // 2))
+        seam_cross_left_lo: int | None = None
+        seam_cross_right_hi: int | None = None
+        if (
+            cand_block_range is not None
+            and m_rare_pairs_c
+            and sim_uniq is not None
+            and inv_idx is not None
+            and n_tot > 0
+            and L_body >= 2
+        ):
+            c_b0_s = max(0, int(cand_block_range[0]))
+            c_b1_s = min(n_tot - 1, int(cand_block_range[1]))
+            c_core_lo_s = c_b0_s * B_blk
+            c_core_hi_s = min(L_body, (c_b1_s + 1) * B_blk)
+
+            def _scan_seam_crossing(seam_pos: int, side: str) -> int | None:
+                w_lo = max(0, seam_pos - seam_h)
+                w_hi = min(L_body - 1, seam_pos + seam_h)
+                best_bound: int | None = None
+                for pos in range(w_lo, w_hi):
+                    i0 = int(inv_idx[pos])
+                    i1 = int(inv_idx[pos + 1])
+                    if i0 < 0 or i1 < 0:
+                        continue
+                    for pi in m_rare_pairs_c:
+                        if float(sim_uniq[pi, i0]) >= float(sim_thresh) and float(sim_uniq[pi + 1, i1]) >= float(sim_thresh):
+                            a_d, b_d = int(pi), int(pi) + 1
+                            occ_l, occ_r = pos, pos + 2
+                            while a_d > 0 and occ_l > 0:
+                                iv_p = int(inv_idx[occ_l - 1])
+                                if iv_p >= 0 and float(sim_uniq[a_d - 1, iv_p]) >= float(sim_thresh):
+                                    a_d -= 1
+                                    occ_l -= 1
+                                else:
+                                    break
+                            while (b_d + 1) < len(p_ids) and occ_r < L_body:
+                                iv_n = int(inv_idx[occ_r])
+                                if iv_n >= 0 and float(sim_uniq[b_d + 1, iv_n]) >= float(sim_thresh):
+                                    b_d += 1
+                                    occ_r += 1
+                                else:
+                                    break
+                            if occ_l < seam_pos < occ_r:
+                                if side == "left":
+                                    cl = max(seam_pos - seam_h, occ_l)
+                                    best_bound = cl if best_bound is None else min(best_bound, cl)
+                                else:
+                                    cr = min(min(L_body, seam_pos + seam_h), occ_r)
+                                    best_bound = cr if best_bound is None else max(best_bound, cr)
+                return best_bound
+
+            if c_b0_s > 0 and (c_b0_s - 1) not in ex_set and 0 < c_core_lo_s < L_body:
+                seam_cross_left_lo = _scan_seam_crossing(c_core_lo_s, "left")
+            if (c_b1_s + 1) < n_tot and (c_b1_s + 1) not in ex_set and 0 < c_core_hi_s < L_body:
+                seam_cross_right_hi = _scan_seam_crossing(c_core_hi_s, "right")
 
         # 2. Cross-Block Coupling Purity Law (Theorem 4):
         subsumed_by: int | str | None = None
@@ -1525,7 +1677,6 @@ class LivingFoldSession:
         cand_rare_sim_uniq: np.ndarray | None = None
         cand_rare_in_probe: np.ndarray | None = None
         cand_ctx_bounds: tuple[int, int] | None = None
-        seam_h = min(4, max(1, B_blk // 2))
         ctx_halo = max(1, B_blk // 2)
 
         def _clipped_purity_bounds(b_start: int, b_end: int, anchor: int | None = None) -> tuple[int, int]:
@@ -1546,15 +1697,12 @@ class LivingFoldSession:
                 lo_raw = max(0, b0_c * B_blk - ctx_halo)
                 hi_raw = min(L_body, (b1_c + 1) * B_blk + ctx_halo)
                 anchor_c = b0_c if b0_c == b1_c else None
-                if m_rare_c:
-                    rare_idx_t = torch.tensor(sorted(m_rare_c), dtype=torch.long, device=sc.device)
-                    hit_pos_c = (sc[rare_idx_t].amax(dim=0) >= float(sim_thresh)).cpu().numpy()
-                    if b0_c - 1 >= 0 and (b0_c - 1) not in ex_set and bool(np.any(hit_pos_c[:seam_h])):
-                        lo_raw = min(lo_raw, (b0_c - 1) * B_blk)
-                        anchor_c = None
-                    if b1_c + 1 < n_tot and (b1_c + 1) not in ex_set and bool(np.any(hit_pos_c[-seam_h:])):
-                        hi_raw = max(hi_raw, min(L_body, (b1_c + 2) * B_blk))
-                        anchor_c = None
+                if seam_cross_left_lo is not None and b0_c - 1 >= 0 and (b0_c - 1) not in ex_set:
+                    lo_raw = min(lo_raw, (b0_c - 1) * B_blk)
+                    anchor_c = None
+                if seam_cross_right_hi is not None and b1_c + 1 < n_tot and (b1_c + 1) not in ex_set:
+                    hi_raw = max(hi_raw, min(L_body, (b1_c + 2) * B_blk))
+                    anchor_c = None
                 clo, chi = _clip_body_span(lo_raw, hi_raw, anchor_block=anchor_c)
                 if chi > clo:
                     cand_ctx_bounds = (clo, chi)
@@ -1604,26 +1752,12 @@ class LivingFoldSession:
                     subsumed_by = f"extra_{ex_idx}"
                     break
             if subsumed_by is None and sim_uniq is not None and inv_idx is not None and n_tot > 1:
-                # Determine candidate core bounds and whether a rare probe match actually sits on either
-                # block seam edge (preserving 100% seam-split entity protection while allowing physically
-                # distinct mentions in immediate neighbor blocks `b0_c - 1` / `b1_c + 1` to participate in
-                # predicate subsumption, purity, surprisal, and symmetrized Q3 — `Astra R2 P1-01`!).
+                # Exact seam-crossing boundary separation (`Astra R1 P1-5`): only cross into an immediate
+                # neighbor block by the exact span of a physically seam-straddling occurrence
+                # (`seam_cross_left_lo` / `seam_cross_right_hi`), preserving 100% visibility of distinct
+                # seam-near mentions in adjacent blocks `b0_c - 1` / `b1_c + 1`!
                 c_b0 = int(cand_block_range[0]) if cand_block_range is not None else None
                 c_b1 = int(cand_block_range[1]) if cand_block_range is not None else None
-                cand_hits_left_seam = False
-                cand_hits_right_seam = False
-                if c_b0 is not None and c_b1 is not None and m_rare_c:
-                    rare_arr = np.asarray(sorted(m_rare_c), dtype=np.int64)
-                    c_core_lo = max(0, c_b0 * B_blk)
-                    c_core_hi = min(L_body, (c_b1 + 1) * B_blk)
-                    l_inv = inv_idx[c_core_lo : min(c_core_hi, c_core_lo + seam_h)]
-                    l_inv = l_inv[l_inv >= 0]
-                    if l_inv.size > 0:
-                        cand_hits_left_seam = bool(np.any(sim_uniq[rare_arr][:, l_inv] >= float(sim_thresh)))
-                    r_inv = inv_idx[max(c_core_lo, c_core_hi - seam_h) : c_core_hi]
-                    r_inv = r_inv[r_inv >= 0]
-                    if r_inv.size > 0:
-                        cand_hits_right_seam = bool(np.any(sim_uniq[rare_arr][:, r_inv] >= float(sim_thresh)))
 
                 for bi in range(n_tot):
                     if bi in ex_set:
@@ -1636,10 +1770,18 @@ class LivingFoldSession:
                     adj_cut_r: int | None = None
                     if c_b0 is not None and c_b1 is not None:
                         if bi == c_b0 - 1:
-                            adj_cut_l = max(0, c_b0 * B_blk - (seam_h if cand_hits_left_seam else 0))
+                            adj_cut_l = (
+                                int(seam_cross_left_lo)
+                                if seam_cross_left_lo is not None
+                                else max(0, c_b0 * B_blk)
+                            )
                             b_hi = min(b_hi, adj_cut_l)
                         elif bi == c_b1 + 1:
-                            adj_cut_r = min(L_body, (c_b1 + 1) * B_blk + (seam_h if cand_hits_right_seam else 0))
+                            adj_cut_r = (
+                                int(seam_cross_right_hi)
+                                if seam_cross_right_hi is not None
+                                else min(L_body, (c_b1 + 1) * B_blk)
+                            )
                             b_lo = max(b_lo, adj_cut_r)
                     if b_hi <= b_lo:
                         continue
@@ -1769,6 +1911,8 @@ class LivingFoldSession:
             "min_unique_vs_any": int(min_unique_vs_any),
             "coupling_purity_min": None if coupling_purity_min is None else round(float(coupling_purity_min), 4),
             "entity_siblings": entity_siblings,
+            "seam_cross_left": seam_cross_left_lo,
+            "seam_cross_right": seam_cross_right_hi,
         }
 
     @torch.no_grad()
@@ -2046,6 +2190,16 @@ class LivingFoldSession:
         do_cool = bool(self.config.apply_clr_cooling if apply_clr_cooling is None else apply_clr_cooling)
         clean_text = str(revision_text).strip()
         rev_toks = tuple(self._encode_text(clean_text))
+        # Canonical leading-space BPE alignment (`Astra R1 P1-3`): headerless revisions beginning at
+        # column 0 (e.g. "Bellweather Observatory has moved...") tokenize their first word without a
+        # leading space, whereas mid-document archive mentions carry space-prefixed BPE tokens (" Bell").
+        # Evaluate space-prefixed alignment first while keeping all subsumption, purity, boundary, and
+        # antecedent checks strictly active on both variants (never allowing fallback past `subsumed_by`).
+        rev_toks_variants: list[tuple[int, ...]] = [rev_toks]
+        if clean_text and not clean_text[0].isspace():
+            rev_toks_sp = tuple(self._encode_text(" " + clean_text))
+            if rev_toks_sp and rev_toks_sp != rev_toks:
+                rev_toks_variants = [rev_toks_sp, rev_toks]
 
         existing_hot = self.hot_entries()
         probe_layers = self.engine._active_probe_layers(self.cache)
@@ -2059,7 +2213,7 @@ class LivingFoldSession:
 
         rev_seam_h = min(4, max(1, B_blk // 2))
 
-        def _block_span_tokens(bi: int, halo_n: int | None = None) -> list[int]:
+        def _block_span_with_start(bi: int, halo_n: int | None = None) -> tuple[list[int], int]:
             h = rev_seam_h if halo_n is None else min(int(halo_n), rev_seam_h)
             lo = max(S_cfg, S_cfg + int(bi) * B_blk - h)
             hi = min(L_doc, S_cfg + (int(bi) + 1) * B_blk + h)
@@ -2072,7 +2226,45 @@ class LivingFoldSession:
                 L_doc=L_doc,
                 anchor_block=int(bi),
             )
-            return self.doc_ids[lo:hi] if hi > lo else []
+            return (self.doc_ids[lo:hi] if hi > lo else []), lo
+
+        def _verify_rev_against_cand(
+            cand_toks_arg: Sequence[int],
+            *,
+            cand_block_range: tuple[int, int] | None,
+            cand_doc_start: int | None = None,
+            extra_contrast_spans: Sequence[Sequence[int]] = (),
+            min_pair_excess: float,
+            allow_same_entity_siblings: bool = True,
+        ) -> dict[str, Any]:
+            st_first = self._embedding_non_subsumption_check(
+                rev_toks_variants[0],
+                cand_toks_arg,
+                cand_block_range=cand_block_range,
+                cand_doc_start=cand_doc_start,
+                excluded_blocks=excl_now,
+                extra_contrast_spans=extra_contrast_spans,
+                min_pair_excess=min_pair_excess,
+                allow_same_entity_siblings=allow_same_entity_siblings,
+                require_non_subsumed=True,
+                subsumption_pairs_only=True,
+                is_revision_probe=True,
+            )
+            if st_first["passed"] or len(rev_toks_variants) == 1 or st_first["subsumed_by"] is not None:
+                return st_first
+            return self._embedding_non_subsumption_check(
+                rev_toks_variants[1],
+                cand_toks_arg,
+                cand_block_range=cand_block_range,
+                cand_doc_start=cand_doc_start,
+                excluded_blocks=excl_now,
+                extra_contrast_spans=extra_contrast_spans,
+                min_pair_excess=min_pair_excess,
+                allow_same_entity_siblings=allow_same_entity_siblings,
+                require_non_subsumed=True,
+                subsumption_pairs_only=True,
+                is_revision_probe=True,
+            )
 
         # 1. Pure-geometry localization of superseded cold archive block(s) in FoldKVCache (`v1.5.1`):
         #    Unions dilution-free archive-wide Layer-0 rare-pair hits with Stage-1/1.5 token-level
@@ -2082,17 +2274,23 @@ class LivingFoldSession:
         n_tot = 0
         ord_u: list[int] = []
         if L_doc > S_cfg and probe_layers:
-            l0_cands = (
-                self._layer0_rare_pair_candidate_blocks(
-                    rev_toks,
-                    excluded_blocks=excl_now or None,
-                    min_pair_excess=max(0.25, unicity_thresh),
-                    max_candidates=16,
-                    is_revision_probe=True,
-                )
-                if unicity_thresh > 0.0
-                else []
-            )
+            l0_cands: list[int] = []
+            if unicity_thresh > 0.0:
+                seen_l0: set[int] = set()
+                for rv in rev_toks_variants:
+                    for bi_l0 in self._layer0_rare_pair_candidate_blocks(
+                        rv,
+                        excluded_blocks=excl_now or None,
+                        min_pair_excess=max(0.25, unicity_thresh),
+                        max_candidates=16,
+                        is_revision_probe=True,
+                    ):
+                        if bi_l0 not in seen_l0:
+                            seen_l0.add(bi_l0)
+                            l0_cands.append(bi_l0)
+                    if len(l0_cands) >= 16:
+                        break
+                l0_cands = l0_cands[:16]
             u_r, b_r, n_tot = self.engine.probe_archive(
                 self.cache,
                 sink_ids,
@@ -2147,52 +2345,68 @@ class LivingFoldSession:
                             # Apply Purity-Gated subject verification across ALL Q2 desk blocks FIRST
                             # (eliminating unrelated distractors & twin-template ties before any relative
                             # Q2 cutoff!), then run Q3 semantic predicate isolation across surviving blocks!
-                            verified_meta: list[tuple[int, float, list[int]]] = []
+                            verified_meta: list[tuple[int, float, list[int], int | None, int | None]] = []
                             for blk_id in ord_c2:
                                 loc_i = c2.index(blk_id)
-                                st_u = self._embedding_non_subsumption_check(
-                                    rev_toks,
-                                    _block_span_tokens(blk_id),
+                                b_toks_u, b_lo_u = _block_span_with_start(blk_id)
+                                st_u = _verify_rev_against_cand(
+                                    b_toks_u,
                                     cand_block_range=(blk_id, blk_id),
-                                    excluded_blocks=excl_now,
+                                    cand_doc_start=b_lo_u,
                                     min_pair_excess=max(0.25, unicity_thresh),
-                                    require_non_subsumed=True,
-                                    subsumption_pairs_only=True,
-                                    is_revision_probe=True,
+                                    allow_same_entity_siblings=True,
                                 )
                                 if st_u["passed"]:
-                                    verified_meta.append((int(blk_id), float(e2[loc_i]), list(st_u["entity_siblings"])))
+                                    verified_meta.append(
+                                        (
+                                            int(blk_id),
+                                            float(e2[loc_i]),
+                                            list(st_u["entity_siblings"]),
+                                            st_u["seam_cross_left"],
+                                            st_u["seam_cross_right"],
+                                        )
+                                    )
                             if verified_meta:
-                                mx_v = max(sc_v for _, sc_v, _ in verified_meta)
+                                mx_v = max(sc_v for _, sc_v, _, _, _ in verified_meta)
                                 kept = [
-                                    (bi_v, sibs_v)
-                                    for idx_v, (bi_v, sc_v, sibs_v) in enumerate(verified_meta[:6])
+                                    (bi_v, sibs_v, sl_v, sr_v)
+                                    for idx_v, (bi_v, sc_v, sibs_v, sl_v, sr_v) in enumerate(verified_meta[:6])
                                     if idx_v == 0 or sc_v >= 0.20 * mx_v
                                 ]
-                                verified_blks = [bi_v for bi_v, _ in kept]
-                                sib_map = {bi_v: set(sibs_v) for bi_v, sibs_v in kept}
-                                all_sib_rescued = all(bool(sibs_v) for _, sibs_v in kept)
+                                verified_blks = [bi_v for bi_v, _, _, _ in kept]
+                                sib_map = {bi_v: set(sibs_v) for bi_v, sibs_v, _, _ in kept}
+                                seam_l_map = {bi_v: sl_v for bi_v, _, sl_v, _ in kept}
+                                seam_r_map = {bi_v: sr_v for bi_v, _, _, sr_v in kept}
+                                all_sib_rescued = all(bool(sibs_v) for _, sibs_v, _, _ in kept)
                                 q3_cands: list[int] = []
                                 for bi_v in verified_blks:
-                                    # Deduplicate adjacent non-sibling halves of a single seam-split mention
-                                    # while keeping genuine adjacent distinct mentions (`Astra R2 P1-01`).
-                                    if any(
-                                        abs(bi_v - prev_b) == 1
-                                        and (bi_v not in sib_map.get(prev_b, set()))
-                                        and (prev_b not in sib_map.get(bi_v, set()))
-                                        for prev_b in q3_cands
-                                    ):
+                                    # Deduplicate adjacent blocks ONLY when they actually share a physical
+                                    # seam-straddling occurrence (`Astra R1 P1-5`), preserving distinct
+                                    # seam-near mentions in adjacent blocks through Q3 selection!
+                                    is_shared_seam_split = False
+                                    for prev_b in q3_cands:
+                                        if bi_v == prev_b + 1 and (
+                                            seam_r_map.get(prev_b) is not None and seam_l_map.get(bi_v) is not None
+                                        ):
+                                            is_shared_seam_split = True
+                                            break
+                                        if prev_b == bi_v + 1 and (
+                                            seam_r_map.get(bi_v) is not None and seam_l_map.get(prev_b) is not None
+                                        ):
+                                            is_shared_seam_split = True
+                                            break
+                                    if is_shared_seam_split:
                                         continue
                                     q3_cands.append(int(bi_v))
                                 if all_sib_rescued:
                                     # Ensure core-owned sibling blocks enter Q3 together so symmetric twin-predicate
                                     # ties fail closed via Q3 semantic asymmetry (`Astra R1 P1-01`).
-                                    for bi_v, sibs_v in kept:
+                                    for bi_v, sibs_v, _, _ in kept:
                                         for sb in sibs_v:
                                             if sb in excl_now or sb in q3_cands or len(q3_cands) >= 6:
                                                 continue
-                                            # Never inject an adjacent shadow of an already-listed Q3 block
-                                            # unless `sb` is explicitly that block's distinct sibling (`Astra R2`).
+                                            # Never inject an adjacent seam-split shadow unless `sb` is
+                                            # explicitly a distinct sibling of `prev_b`.
                                             if any(
                                                 abs(int(sb) - prev_b) == 1 and int(sb) not in sib_map.get(prev_b, set())
                                                 for prev_b in q3_cands
@@ -2200,7 +2414,9 @@ class LivingFoldSession:
                                                 continue
                                             q3_cands.append(int(sb))
                                 vocab_n = int(self.model.get_input_embeddings().weight.shape[0])
-                                req_q3_margin = 0.12 if (all_sib_rescued and vocab_n >= 1024) else 0.0
+                                # Restore 0.22 symmetrized Q3 margin for ambiguous sibling-only matches
+                                # (`Astra R1 P1-6`) so complete-predicate ties fail closed!
+                                req_q3_margin = 0.22 if (all_sib_rescued and vocab_n >= 1024) else 0.0
                                 cand_cold_pick = self._q3_select_contradicted_cold_blocks(
                                     rev_toks,
                                     q3_cands,
@@ -2216,15 +2432,13 @@ class LivingFoldSession:
                         if unicity_thresh <= 0.0:
                             cand_cold_pick = [bi0]
                         else:
-                            st_u0 = self._embedding_non_subsumption_check(
-                                rev_toks,
-                                _block_span_tokens(bi0),
+                            b0_toks_u, b0_lo_u = _block_span_with_start(bi0)
+                            st_u0 = _verify_rev_against_cand(
+                                b0_toks_u,
                                 cand_block_range=(bi0, bi0),
-                                excluded_blocks=excl_now,
+                                cand_doc_start=b0_lo_u,
                                 min_pair_excess=max(0.25, unicity_thresh),
-                                require_non_subsumed=True,
-                                subsumption_pairs_only=True,
-                                is_revision_probe=True,
+                                allow_same_entity_siblings=True,
                             )
                             if st_u0["passed"]:
                                 cand_cold_pick = [bi0]
@@ -2245,7 +2459,7 @@ class LivingFoldSession:
                         direct_conflicts.add(e.entry_id)
                 else:
                     for blk_c in sorted(cold_set):
-                        blk_toks = _block_span_tokens(blk_c, halo_n=4)
+                        blk_toks, blk_lo_c = _block_span_with_start(blk_c, halo_n=4)
                         blk_entries = [e for e in prov_cands if blk_c in e.source_blocks]
                         if not blk_toks or not blk_entries:
                             continue
@@ -2268,6 +2482,7 @@ class LivingFoldSession:
                                 e.token_ids,
                                 blk_toks,
                                 cand_block_range=(blk_c, blk_c),
+                                cand_doc_start=blk_lo_c,
                                 excluded_blocks=excl_now,
                                 extra_contrast_spans=non_blk_hots,
                                 min_pair_excess=0.20,
@@ -2288,17 +2503,12 @@ class LivingFoldSession:
             if unicity_thresh > 0.0:
                 for e in existing_hot:
                     sib_hots = [o.token_ids for o in existing_hot if o.entry_id != e.entry_id]
-                    st_h = self._embedding_non_subsumption_check(
-                        rev_toks,
+                    st_h = _verify_rev_against_cand(
                         e.token_ids,
                         cand_block_range=None,
-                        excluded_blocks=excl_now,
                         extra_contrast_spans=sib_hots,
                         min_pair_excess=max(0.40, unicity_thresh),
                         allow_same_entity_siblings=False,
-                        require_non_subsumed=True,
-                        subsumption_pairs_only=True,
-                        is_revision_probe=True,
                     )
                     if st_h["passed"]:
                         direct_conflicts.add(e.entry_id)

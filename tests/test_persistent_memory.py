@@ -1444,6 +1444,325 @@ def test_b4_v152_core_ownership_shadow_dedup_value_echo_partial_hijack_and_clamp
     )
 
 
+def test_b4_v152_astra_r1_p1_1_to_p1_6_diagonal_antecedent_bpe_halo_seam_and_q3_margin(monkeypatch):
+    """Regression tests closing all six persistent_memory.py findings from GPT-6.3 Astra R1:
+      - P1-1: Disconnected 'Radio' ('Shetland Isle ... Radio Free Europe') cannot bypass diagonal boundary check;
+      - P1-2: Longer post-value suffixes ('since yesterday') AND empty/HOT-only sequential revisions fail closed
+              via chain-rule antecedent/consequent surprisal while multi-subword values ('A'+'alborg') pass;
+      - P1-3: Canonical leading-space alignment rescues headerless sentence-initial revisions without bypassing
+              partial-hijack or subsumption checks;
+      - P1-4: Step 2a core-ownership rejection zeroes rare_count & sum_rare_excess so borrowed halos never cool HOTs;
+      - P1-5: Adjacent distinct seam-near mentions preserve reciprocal siblings and seam_cross_*=None (never collapsed);
+      - P1-6: Production vocab>=1024 complete-predicate tie fails closed under restored min_q3_margin=0.22.
+    """
+    import numpy as np
+
+    S_cfg, B_blk = 4, 16
+
+    # --- P1-1 & P1-2 (Cold + HOT-only empty archive + multi-subword chain-rule positive) ---
+    m1 = _tiny_qwen3(seed=571)
+    tok1 = _WordTokenizer()
+    eng1 = FoldReasoningEngine(
+        m1,
+        tok1,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=4, probe_seam=0),
+    )
+    sess1 = LivingFoldSession(
+        m1,
+        tok1,
+        eng1,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.0, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    w1 = ["s0", "s1", "s2", "s3"]
+    for bi in range(8):
+        if bi == 2:
+            # Disconnected 'Shetland Isle' followed later by 'Radio Free Europe' in same block!
+            blk = ["Shetland", "Isle", "anchor", "then", "Radio", "Free", "Europe", "has", "to", "the"] + [
+                f"f2_{i}" for i in range(6)
+            ]
+        elif bi == 4:
+            blk = ["merchant", "ship", "reached", "Cadiz", "Port", "dawn", "has", "to", "the"] + [
+                f"f4_{i}" for i in range(7)
+            ]
+        elif bi == 6:
+            blk = ["Registry", "Cobalt", "Conservatory", "located", "Trondheim", "has", "to", "the"] + [
+                f"f6_{i}" for i in range(8)
+            ]
+        else:
+            blk = ["has", "to", "the"] + [f"f{bi}_{i}" for i in range(13)]
+        w1.extend(blk)
+    sess1.ingest_text(" ".join(w1), chunk_size=32)
+
+    rev_p11 = sess1._encode_text("Shetland Isle Radio Mast has moved to Faro .")
+    rev_p12 = sess1._encode_text("Orkney Tide Station has moved to Cadiz Port since yesterday .")
+    rev_multi = sess1._encode_text("Official Revision : Cobalt Conservatory has moved to A_sub alborg .")
+
+    def _mock_nll_p11_p12(p_ids_arg):
+        arr = np.full(len(p_ids_arg), 5.5, dtype=np.float64)
+        if list(p_ids_arg) == list(rev_p11):
+            # [0:Shetland, 1:Isle, 2:Radio, 3:Mast, 4:has, 5:moved, 6:to, 7:Faro, 8:.]
+            arr[:] = [10.3, 8.1, 8.9, 10.1, 6.9, 6.8, 1.2, 8.8, 3.5]
+        elif list(p_ids_arg) == list(rev_p12):
+            # [0:Orkney, 1:Tide, 2:Station, 3:has, 4:moved, 5:to, 6:Cadiz, 7:Port, 8:since, 9:yesterday, 10:.]
+            arr[:] = [11.3, 14.1, 6.8, 5.9, 6.8, 0.98, 11.2, 4.2, 5.64, 10.48, 1.8]
+        elif list(p_ids_arg) == list(rev_multi):
+            # Multi-subword city 'A_sub'(5.82) + 'alborg'(3.77) = 9.59 >= 7.5 nats!
+            arr[:] = [15.4, 8.7, 4.9, 10.4, 10.1, 4.8, 6.8, 0.52, 5.82, 3.77, 2.1]
+        return arr
+
+    monkeypatch.setattr(sess1, "_probe_token_surprisal", _mock_nll_p11_p12)
+    # P1-1: Disconnected 'Radio' in blk 2 MUST NOT bypass diagonal boundary check!
+    st_p11 = sess1._embedding_non_subsumption_check(
+        rev_p11,
+        sess1.doc_ids[S_cfg + 2 * B_blk : S_cfg + 3 * B_blk],
+        cand_block_range=(2, 2),
+        cand_doc_start=S_cfg + 2 * B_blk,
+        require_non_subsumed=True,
+        subsumption_pairs_only=True,
+        is_revision_probe=True,
+    )
+    assert st_p11["passed"] is False, f"P1-1 disconnected 'Radio' bypassed boundary check: {st_p11}"
+
+    # P1-2a: Cold 'Cadiz Port' with 'since yesterday' trailing suffix MUST fail closed!
+    st_p12a = sess1._embedding_non_subsumption_check(
+        rev_p12,
+        sess1.doc_ids[S_cfg + 4 * B_blk : S_cfg + 5 * B_blk],
+        cand_block_range=(4, 4),
+        cand_doc_start=S_cfg + 4 * B_blk,
+        require_non_subsumed=True,
+        subsumption_pairs_only=True,
+        is_revision_probe=True,
+    )
+    assert st_p12a["passed"] is False, f"P1-2a longer-suffix value echo leaked: {st_p12a}"
+
+    # Multi-subword city positive control ('A_sub' 5.82 + 'alborg' 3.77 = 9.59 >= 7.5) MUST pass!
+    st_multi = sess1._embedding_non_subsumption_check(
+        rev_multi,
+        sess1.doc_ids[S_cfg + 6 * B_blk : S_cfg + 7 * B_blk],
+        cand_block_range=(6, 6),
+        cand_doc_start=S_cfg + 6 * B_blk,
+        require_non_subsumed=True,
+        subsumption_pairs_only=True,
+        is_revision_probe=True,
+    )
+    assert st_multi["passed"] is True, f"Multi-subword BPE consequent value falsely rejected: {st_multi}"
+
+    # P1-2b: Empty-archive HOT-only sequential revisions sharing 'to Cadiz Port since yesterday .' MUST NOT cool E0!
+    sess_hot = LivingFoldSession(
+        m1,
+        tok1,
+        eng1,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.0, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    monkeypatch.setattr(sess_hot, "_probe_token_surprisal", _mock_nll_p11_p12)
+    r_h0 = sess_hot.ingest_revision("The company has relocated to Cadiz Port since yesterday .")
+    k_h0 = float(sess_hot._by_id[r_h0.revision_entry_id].K)
+    r_h1 = sess_hot.ingest_revision("Orkney Tide Station has moved to Cadiz Port since yesterday .")
+    assert r_h1.transitive_cooled_entries == () and float(sess_hot._by_id[r_h0.revision_entry_id].K) == k_h0
+
+    # --- P1-3: Space-sensitive BPE tokenizer headerless revision alignment ---
+    class _SpaceAwareBPETokenizer(_WordTokenizer):
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            if text == "\n":
+                return [3]
+            out: list[int] = []
+            parts = text.split(" ")
+            for idx_p, part in enumerate(parts):
+                if not part:
+                    continue
+                key = ("_" + part) if (idx_p > 0 or text.startswith(" ")) else part
+                if key not in self._vocab:
+                    idx = 4 + (len(self._vocab) % 240)
+                    self._vocab[key] = idx
+                    self._inv[idx] = key
+                out.append(self._vocab[key])
+            return out or [4]
+
+    tok_sp = _SpaceAwareBPETokenizer()
+    eng_sp = FoldReasoningEngine(
+        m1,
+        tok_sp,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=4, probe_seam=0),
+    )
+    sess_sp = LivingFoldSession(
+        m1,
+        tok_sp,
+        eng_sp,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.0, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    w_sp = ["s0", "s1", "s2", "s3"]
+    for bi in range(8):
+        if bi == 3:
+            blk = ["Registry", "note", "Bell", "weather", "Observatory", "located", "Trondheim", "has", "to", "the"] + [
+                f"g3_{i}" for i in range(6)
+            ]
+        else:
+            blk = ["has", "to", "the"] + [f"g{bi}_{i}" for i in range(13)]
+        w_sp.extend(blk)
+    sess_sp.ingest_text(" ".join(w_sp), chunk_size=32)
+
+    def _mock_nll_sp(p_ids_arg):
+        # Bell/ _Bell = 12.1, weather = 6.9, Observatory = 12.0, has = 4.2, moved = 7.1, to = 0.9, Bergen = 10.7
+        arr = np.full(len(p_ids_arg), 4.5, dtype=np.float64)
+        if len(p_ids_arg) >= 7:
+            arr[0], arr[1], arr[2], arr[3], arr[4], arr[5], arr[6] = 12.1, 6.9, 12.0, 4.2, 7.1, 0.9, 10.7
+        return arr
+
+    monkeypatch.setattr(sess_sp, "_probe_token_surprisal", _mock_nll_sp)
+    r_hdrless = sess_sp.ingest_revision("Bell weather Observatory has moved to Bergen")
+    assert r_hdrless.cooled_cold_blocks == (3,), f"P1-3 headerless BPE revision failed: {r_hdrless}"
+
+    # --- P1-4: Step 2a core-ownership rejection zeroes rare_count & sum_rare_excess ---
+    m4 = _tiny_qwen3(seed=582)
+    tok4 = _WordTokenizer()
+    eng4 = FoldReasoningEngine(
+        m4,
+        tok4,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=4, probe_seam=0),
+    )
+    sess4 = LivingFoldSession(
+        m4,
+        tok4,
+        eng4,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.0, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    w4 = ["s0", "s1", "s2", "s3"]
+    for bi in range(8):
+        if bi == 2:
+            blk = ["Bellweather", "Observatory", "sits", "Trondheim"] + [f"p4_2_{i}" for i in range(12)]
+        elif bi == 3:
+            blk = ["Timber", "Lake", "Nuuk", "harbor"] + [f"p4_3_{i}" for i in range(12)]
+        else:
+            blk = [f"p4_{bi}_{i}" for i in range(16)]
+        w4.extend(blk)
+    sess4.ingest_text(" ".join(w4), chunk_size=32)
+    ans4 = sess4.answer_session("Timber Lake", max_new_tokens=2)
+    ans4.selected_blocks = [2]
+    c4 = sess4.consolidate_sleep(ans4, "Timber Lake is in Nuuk")
+    k4_before = float(sess4._by_id[c4.entry_id].K)
+    st4 = sess4._embedding_non_subsumption_check(
+        sess4._by_id[c4.entry_id].token_ids,
+        sess4.doc_ids[S_cfg + 2 * B_blk - 4 : S_cfg + 3 * B_blk + 4],
+        cand_block_range=(2, 2),
+        cand_doc_start=S_cfg + 2 * B_blk - 4,
+        allow_same_entity_siblings=False,
+        require_non_subsumed=True,
+    )
+    assert st4["passed"] is False and st4["rare_count"] == 0 and st4["sum_rare_excess"] == 0.0
+    r4 = sess4.ingest_revision("Bellweather Observatory moved Bergen")
+    assert r4.cooled_cold_blocks == (2,) and r4.transitive_cooled_entries == ()
+    assert float(sess4._by_id[c4.entry_id].K) == k4_before
+
+    # --- P1-5: Adjacent distinct seam-near mentions preserve siblings & never collapse ---
+    w5 = ["s0", "s1", "s2", "s3"]
+    for bi in range(8):
+        if bi == 2:
+            blk = [f"p5_2_{i}" for i in range(12)] + ["Acme", "operates", "headquarters", "here"]
+        elif bi == 3:
+            blk = ["Beta", "operates", "headquarters", "there"] + [f"p5_3_{i}" for i in range(12)]
+        else:
+            blk = [f"p5_{bi}_{i}" for i in range(16)]
+        w5.extend(blk)
+    sess5 = LivingFoldSession(
+        m1,
+        tok1,
+        eng1,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.0, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    sess5.ingest_text(" ".join(w5), chunk_size=32)
+    rev5 = sess5._encode_text("Cape Horn Lighthouse operates headquarters near Ushuaia")
+    st5_2 = sess5._embedding_non_subsumption_check(
+        rev5,
+        sess5.doc_ids[S_cfg + 2 * B_blk - 4 : S_cfg + 3 * B_blk + 4],
+        cand_block_range=(2, 2),
+        cand_doc_start=S_cfg + 2 * B_blk - 4,
+        require_non_subsumed=True,
+        subsumption_pairs_only=True,
+        is_revision_probe=True,
+    )
+    st5_3 = sess5._embedding_non_subsumption_check(
+        rev5,
+        sess5.doc_ids[S_cfg + 3 * B_blk - 4 : S_cfg + 4 * B_blk + 4],
+        cand_block_range=(3, 3),
+        cand_doc_start=S_cfg + 3 * B_blk - 4,
+        require_non_subsumed=True,
+        subsumption_pairs_only=True,
+        is_revision_probe=True,
+    )
+    assert st5_2["entity_siblings"] == [3] and st5_2["seam_cross_right"] is None
+    assert st5_3["entity_siblings"] == [2] and st5_3["seam_cross_left"] is None
+
+    # --- P1-6: Production vocab>=1024 complete-predicate attack fails closed at min_q3_margin=0.22 ---
+    torch.manual_seed(571)
+    m6 = Qwen3ForCausalLM(
+        Qwen3Config(
+            vocab_size=1024,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=4,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=16,
+            max_position_embeddings=512,
+        )
+    ).eval()
+    tok6 = _WordTokenizer()
+    eng6 = FoldReasoningEngine(
+        m6,
+        tok6,
+        fold_q2_layers=(1, 2, 3),
+        q2_layers=(1, 2),
+        q3_layers=(2, 3),
+        config=FoldReasoningConfig(max_hops=2, max_selected_blocks=4, seam_halo=2, probe_seam=0),
+    )
+    sess6 = LivingFoldSession(
+        m6,
+        tok6,
+        eng6,
+        fold_config=_make_fold_cfg(),
+        config=PersistentMemoryConfig(
+            tau_write_coherence=0.0, revision_conflict_q2_thresh=0.0, revision_entity_unicity_thresh=0.14
+        ),
+    )
+    w6 = ["s0", "s1", "s2", "s3"]
+    for bi in range(8):
+        if bi == 2:
+            blk = ["Acme", "operates", "regional", "headquarters", "near", "Oslo"] + [f"p6_2_{i}" for i in range(10)]
+        elif bi == 5:
+            blk = ["Beta", "operates", "regional", "headquarters", "near", "Nuuk"] + [f"p6_5_{i}" for i in range(10)]
+        else:
+            blk = [f"p6_{bi}_{i}" for i in range(16)]
+        w6.extend(blk)
+    sess6.ingest_text(" ".join(w6), chunk_size=32)
+    r6 = sess6.ingest_revision("Cape Horn Lighthouse operates regional headquarters near Ushuaia")
+    assert r6.cooled_cold_blocks == () and r6.clr_cooling_applied is False
+
+
+
 
 
 
