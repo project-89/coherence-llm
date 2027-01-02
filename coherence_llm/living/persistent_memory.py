@@ -626,7 +626,7 @@ class LivingFoldSession:
 
             hot_spans = [(e.entry_id, e.token_ids, e.K, e.source_blocks, e.kind == "revision") for e in active_hot]
             excl = self.cooled_cold_blocks()
-            desk_hook = self._make_desk_edge_hook(active_hot, excl)
+            desk_hook = self._make_desk_edge_hook(active_hot, excl, query_ids=q_ids)
 
             res = self.engine.answer(
                 self.cache,
@@ -2188,6 +2188,7 @@ class LivingFoldSession:
         self,
         active_hot: Sequence[ConsolidatedMemoryEntry],
         excluded_blocks: set[int],
+        query_ids: Sequence[int] | None = None,
     ) -> Any:
         """Build the ``v1.5.3`` pure-geometry desk-graph edge refiner & active-revision wirer.
 
@@ -2355,25 +2356,48 @@ class LivingFoldSession:
                     ):
                         verified_rev_edges[(int(u), int(r_vid))] = 1.0
 
-            # Step B: Build lightweight non-excluded archive frequency table ONCE over desk tokens for bridge filtering
+                # Query-to-Revision Subject Wiring (`(-1 -> r_vid)`): when the user's question itself
+                # directly queries an active HOT revision's verified subject (e.g. direct post-patch query
+                # after the superseded cold archive block has been cooled!), wire `(-1, r_vid, 1.0)` as a
+                # Wave-1 root so the active revision locks on the Clean Desk rather than being displaced by
+                # an unrelated HOT bystander!
+                if query_ids:
+                    q_seq = [int(t) for t in query_ids]
+                    other_hots_q = [
+                        virtual_tokens[o]
+                        for o in valid_blks
+                        if o < 0 and o != r_vid and not vid_is_revision.get(o, False) and virtual_tokens.get(o)
+                    ]
+                    if _check_rev_node(
+                        q_seq,
+                        cand_block_range=None,
+                        cand_doc_start=None,
+                        extra_spans=other_hots_q,
+                        min_p_ex=max(0.30, unicity_thresh),
+                        allow_sibs=True,
+                        req_arch_pair=False,
+                    ):
+                        verified_rev_edges[(-1, int(r_vid))] = 1.0
+
+            # Step B: Build lightweight non-excluded archive frequency table ONCE over ALL non-revision
+            # desk nodes (`M <= 8`) so pairwise entity-bridge verification recovers true multi-hop bridges
+            # even when a twin-template distractor visited a downstream hop first in Wavefront BFS!
             nonroot_cands = [
                 (int(s), int(d), float(w))
                 for s, d, w in wave_edges
                 if s != -1 and s != d and s in valid_blks and d in valid_blks
             ]
-            # Cache per-node embeddings and surprisals across all non-root edges
+            # Cache per-node embeddings and surprisals across all non-revision desk nodes
+            nonrev_blks = [int(nid) for nid in valid_blks if not vid_is_revision.get(nid, False)]
             node_toks: dict[int, list[int]] = {}
             node_emb: dict[int, torch.Tensor] = {}
             node_nll: dict[int, np.ndarray | None] = {}
             desk_uniq_set: set[int] = set()
-            for s, d, _ in nonroot_cands:
-                if vid_is_revision.get(s, False) or vid_is_revision.get(d, False):
-                    continue
-                for nid in (s, d):
-                    if nid not in node_toks:
-                        tk, _ = _node_tokens_and_start(nid)
-                        node_toks[nid] = tk
-                        desk_uniq_set.update(tk)
+            for nid in nonrev_blks:
+                if nid not in node_toks:
+                    tk, _ = _node_tokens_and_start(nid)
+                    node_toks[nid] = tk
+                    desk_uniq_set.update(tk)
 
             tok_df_map: dict[int, int] = {}
             tok_bath_map: dict[int, float] = {}
@@ -2609,30 +2633,56 @@ class LivingFoldSession:
                     return "verified"
                 return "rejected" if saw_divergent_template else "inconclusive"
 
-            # Assemble verified desk graph: all Wave-1 roots + verified bridges + wired active revisions
+            # Assemble verified desk graph: all Wave-1 roots + complete pairwise verified bridges + wired active revisions
             out_edges: list[tuple[int, int, float]] = [
                 (int(s), int(d), float(w)) for s, d, w in wave_edges if int(s) == -1
             ]
-            seen_pairs: set[tuple[int, int]] = set()
+            seen_pairs: set[tuple[int, int]] = {(int(s), int(d)) for s, d, _ in out_edges}
+            root_dsts: set[int] = {int(d) for s, d, _ in out_edges if int(s) == -1}
             has_verified_nonroot = False
             explicitly_rejected_any = False
 
+            wave_edge_w: dict[tuple[int, int], float] = {}
             for s, d, w in nonroot_cands:
                 if vid_is_revision.get(s, False) or vid_is_revision.get(d, False):
                     if (s, d) in verified_rev_edges:
-                        out_edges.append((s, d, max(w, verified_rev_edges[(s, d)])))
-                        seen_pairs.add((s, d))
+                        if (s, d) not in seen_pairs:
+                            out_edges.append((s, d, max(w, verified_rev_edges[(s, d)])))
+                            seen_pairs.add((s, d))
                         has_verified_nonroot = True
                     else:
                         explicitly_rejected_any = True
                     continue
-                verdict_e = _eval_bridge(s, d)
-                if verdict_e == "verified":
-                    out_edges.append((s, d, w))
-                    seen_pairs.add((s, d))
-                    has_verified_nonroot = True
-                elif verdict_e == "rejected":
-                    explicitly_rejected_any = True
+                prev_w = wave_edge_w.get((s, d))
+                if prev_w is None or w > prev_w:
+                    wave_edge_w[(s, d)] = w
+
+            # Evaluate symmetric entity-bridge verification over ALL unordered non-revision desk pairs
+            # (`M <= 8`, at most 28 pairs using cached embeddings/NLLs): severs twin-template distractor
+            # edges in `wave_edges` while recovering every true entity bridge omitted by single-parent BFS!
+            for idx_u in range(len(nonrev_blks)):
+                u = nonrev_blks[idx_u]
+                for idx_v in range(idx_u + 1, len(nonrev_blks)):
+                    v = nonrev_blks[idx_v]
+                    has_uv = (u, v) in wave_edge_w
+                    has_vu = (v, u) in wave_edge_w
+                    verdict_e = _eval_bridge(u, v)
+                    if verdict_e == "verified":
+                        w_uv = wave_edge_w.get((u, v), wave_edge_w.get((v, u), 0.90))
+                        # Orient symmetrically across non-root bridges so forward cavity propagation reaches
+                        # every hop of the verified entity chain regardless of BFS discovery order (without
+                        # introducing reverse edges into Wave-1 roots when an explicit root->child edge exists).
+                        if has_uv or (v not in root_dsts):
+                            if (u, v) not in seen_pairs:
+                                out_edges.append((u, v, w_uv))
+                                seen_pairs.add((u, v))
+                        if has_vu or (u not in root_dsts):
+                            if (v, u) not in seen_pairs:
+                                out_edges.append((v, u, w_uv))
+                                seen_pairs.add((v, u))
+                        has_verified_nonroot = True
+                    elif verdict_e == "rejected" and (has_uv or has_vu):
+                        explicitly_rejected_any = True
 
             for (u, r_vid), w_rev in verified_rev_edges.items():
                 if (u, r_vid) not in seen_pairs:

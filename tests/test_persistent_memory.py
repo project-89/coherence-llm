@@ -1899,6 +1899,30 @@ def test_b4_v153_active_revision_wiring_twin_divergence_scale_free_q2_and_step2_
     assert ver_unrel is True and (7, 9) in unrel_pairs
     assert not any(d == -1001 or s == -1001 for s, d in unrel_pairs), f"Unrelated Rev falsely wired on Entity B desk: {ref_unrel}"
 
+    # Complete pairwise desk-graph bridge verification + Query-to-Revision Subject Wiring:
+    # (1) Recovers true entity bridge `(1 -> 3)` even when BFS visited `3` first from distractor `7`
+    #     (`wave_edges` only has `(-1, 1)`, `(1, 7)`, `(7, 3)`), while severing `(1, 7)` and `(7, 3)`.
+    # (2) Wires `(-1 -> -1001)` when `query_ids` directly queries `Bellweather Observatory`, while NEVER
+    #     wiring `(-1 -> -1001)` for unrelated `Dr Marcus Reid`!
+    hk_bfs = sess._make_desk_edge_hook([], set())
+    e_bfs, ver_bfs = hk_bfs([1, 3, 7], {1: b_ivs[1], 3: b_ivs[3], 7: b_ivs[7]}, {}, {}, [(-1, 1, 1.0), (1, 7, 0.8), (7, 3, 0.9)])
+    pairs_bfs = {(s, d) for s, d, _ in e_bfs}
+    assert ver_bfs is True and (1, 3) in pairs_bfs and (1, 7) not in pairs_bfs and (7, 3) not in pairs_bfs and (3, 7) not in pairs_bfs, (
+        f"BFS-omitted pairwise bridge recovery failed: {e_bfs}"
+    )
+    q_dir_ids = sess._encode_text("In which city is Bellweather Observatory located ?")
+    q_unrel_ids = sess._encode_text("In which city is collection directed by Dr Marcus Reid located ?")
+    hk_qdir = sess._make_desk_edge_hook([ent_e2, ent_rev], {5}, query_ids=q_dir_ids)
+    e_qdir, ver_qdir = hk_qdir([-1000, -1001], {}, v_map, v_rev, [(-1, -1000, 1.0)])
+    assert ver_qdir is True and (-1, -1001) in {(s, d) for s, d, _ in e_qdir}, (
+        f"Query-to-revision subject wiring missed direct query: {e_qdir}"
+    )
+    hk_qunr = sess._make_desk_edge_hook([ent_e2, ent_rev], {5}, query_ids=q_unrel_ids)
+    e_qunr, _ = hk_qunr([-1000, -1001], {}, v_map, v_rev, [(-1, -1000, 1.0)])
+    assert (-1, -1001) not in {(s, d) for s, d, _ in e_qunr}, (
+        f"Query-to-revision subject wiring leaked on unrelated query: {e_qunr}"
+    )
+
     # (b) Scale-free Stage-2 Q2 revision gate: diluted raw_pk=0.09 < 0.16 still cools blk 5, while unrelated stays immune!
     orig_s2 = eng._stage2_q2_minidesk
 
