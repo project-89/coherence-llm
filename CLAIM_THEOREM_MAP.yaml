@@ -705,6 +705,9 @@ mechanisms:
       - results/bench_v152_b4_persistent_memory_qwen25_3b_16k_packed_role_dev_t4.json
       - results/bench_v152_b4_persistent_memory_qwen25_3b_16k_packed_role_conf_t4.json
       - results/bench_v152_b4_persistent_memory_qwen25_3b_65k_packed_role_conf_t4.json
+      - results/bench_v153_b4_persistent_memory_qwen25_3b_16k_packed_role_dev_t4.json
+      - results/bench_v153_b4_persistent_memory_qwen25_3b_16k_packed_role_conf_t4.json
+      - results/bench_v153_b4_persistent_memory_qwen25_3b_65k_packed_role_conf_t4.json
     tests:
       - tests/test_persistent_memory.py::test_b4_sleep_consolidation_write_gate_and_zero_cache_mutation
       - tests/test_persistent_memory.py::test_b4_living_cache_save_load_zero_drift_and_tamper_fail_closed

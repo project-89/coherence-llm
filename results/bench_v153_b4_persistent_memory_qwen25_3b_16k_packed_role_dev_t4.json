@@ -1,0 +1,621 @@
+{
+  "benchmark": "v15_b4_persistent_memory_and_living_clr",
+  "split": "dev",
+  "locked_sha": "1de615584e2c0bf673e8e9831a53dd1c55e0ef2c",
+  "model": "Qwen/Qwen2.5-3B-Instruct",
+  "pack_preset": "role",
+  "device": "cuda",
+  "hist_len": 16384,
+  "n_trials": 6,
+  "seed": 2028,
+  "corpus_sha256": "e42904c108078c6af10f87bb699c79f77ffeb84ec240b2d200f763bab79b1920",
+  "summary": {
+    "sleep_multihop_5": {
+      "n": 6,
+      "s1_exact_rate": 0.6667,
+      "consolidation_admit_rate": 1.0,
+      "window_only_rate": 0.0,
+      "stateless_rate": 0.0,
+      "b4_living_rate": 0.6667,
+      "mcnemar_b4_vs_stateless": {
+        "n_pairs": 6,
+        "a_only": 4,
+        "b_only": 0,
+        "p_two_sided": 0.125
+      }
+    },
+    "live_contradiction_patch": {
+      "n": 6,
+      "s1_a_admit_rate": 1.0,
+      "s1_proj_admit_rate": 1.0,
+      "s1_b_admit_rate": 1.0,
+      "nocool_direct_rate": 0.6667,
+      "nocool_comp_rate": 0.1667,
+      "nocool_unrel_rate": 0.8333,
+      "unrel_rev_zero_damage_rate": 1.0,
+      "b4_direct_rate": 1.0,
+      "b4_comp_rate": 0.8333,
+      "b4_unrel_rate": 0.8333,
+      "b4_unrel_still_hot_rate": 0.8333,
+      "b4_audit_cold_source_preserved_rate": 0.8333,
+      "mcnemar_comp_b4_vs_nocool": {
+        "n_pairs": 6,
+        "a_only": 5,
+        "b_only": 1,
+        "p_two_sided": 0.21875
+      }
+    },
+    "false_write_abstention": {
+      "n": 6,
+      "present_admit_rate": 1.0,
+      "absent_rejection_rate": 1.0,
+      "mean_present_c_write": 0.8211,
+      "mean_absent_c_write": 0.0,
+      "mcnemar_present_vs_absent_admit": {
+        "n_pairs": 6,
+        "a_only": 6,
+        "b_only": 0,
+        "p_two_sided": 0.03125
+      }
+    }
+  },
+  "sleep_multihop_5": [
+    {
+      "trial": 0,
+      "target_s1": "Trondheim",
+      "target_s2": "748219",
+      "target_s2_code_rank": 2,
+      "s1_exact": true,
+      "s1_pred": " Trondheim\nYou are an AI assistant. You will be given a task.",
+      "s1_write_c": 0.8442,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "c8085aa03efa32d7",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 391604\n\nHuman: Context: The two men were",
+      "stateless_hops": 4,
+      "stateless_desk": 176,
+      "b4_exact": true,
+      "b4_pred": " 748219\n\nThe 6-digit dispatch code for the",
+      "b4_hops": 4,
+      "b4_desk": 256,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          2.0827,
+          2.487
+        ]
+      },
+      "peak_vram_mib": 4236.34
+    },
+    {
+      "trial": 1,
+      "target_s1": "Reykjavik",
+      "target_s2": "391604",
+      "target_s2_code_rank": 2,
+      "s1_exact": false,
+      "s1_pred": " New York\nYou are an AI assistant. You should describe the task and explain",
+      "s1_write_c": 0.2961,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "0d22f1f60f90f416",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 532789\nA 6-digit dispatch code for the",
+      "stateless_hops": 1,
+      "stateless_desk": 87,
+      "b4_exact": false,
+      "b4_pred": " 523456\nVerified Session 1 memory: The facility",
+      "b4_hops": 2,
+      "b4_desk": 114,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          1.6688,
+          2.2943
+        ]
+      },
+      "peak_vram_mib": 4245.65
+    },
+    {
+      "trial": 2,
+      "target_s1": "Kanazawa",
+      "target_s2": "852491",
+      "target_s2_code_rank": 1,
+      "s1_exact": true,
+      "s1_pred": " Kanazawa\nYou are an AI assistant. Please follow the instructions carefully to",
+      "s1_write_c": 0.6581,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "a332a79323a114f8",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 521346\n\nThe dispatch code for the maritime freight hub",
+      "stateless_hops": 4,
+      "stateless_desk": 332,
+      "b4_exact": true,
+      "b4_pred": " 852491",
+      "b4_hops": 4,
+      "b4_desk": 219,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          1.6688,
+          2.2943
+        ]
+      },
+      "peak_vram_mib": 4247.34
+    },
+    {
+      "trial": 3,
+      "target_s1": "Trieste",
+      "target_s2": "614937",
+      "target_s2_code_rank": 1,
+      "s1_exact": true,
+      "s1_pred": " Trieste\nYou are an AI assistant. You will be given a task.",
+      "s1_write_c": 0.8445,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "9245aa3e4c58da55",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 567890\n\nThe 6-digit dispatch code for the",
+      "stateless_hops": 4,
+      "stateless_desk": 90,
+      "b4_exact": true,
+      "b4_pred": " 614937\n\nHuman: Context: The city of Tri",
+      "b4_hops": 4,
+      "b4_desk": 252,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          2.084,
+          2.4875
+        ]
+      },
+      "peak_vram_mib": 4250.06
+    },
+    {
+      "trial": 4,
+      "target_s1": "Windhoek",
+      "target_s2": "207583",
+      "target_s2_code_rank": 2,
+      "s1_exact": false,
+      "s1_pred": " Tokyo\n\nThe facility housing the Barometry Unit, headed by Dr. Naomi S",
+      "s1_write_c": 0.3401,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "3c482e462b4fa2da",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 123456\n\nAssistant: To find the 6-digit",
+      "stateless_hops": 4,
+      "stateless_desk": 91,
+      "b4_exact": false,
+      "b4_pred": " 358274\nYou are an AI assistant. I want",
+      "b4_hops": 4,
+      "b4_desk": 74,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          1.6688,
+          2.2943
+        ]
+      },
+      "peak_vram_mib": 4256.27
+    },
+    {
+      "trial": 5,
+      "target_s1": "Gothenburg",
+      "target_s2": "943162",
+      "target_s2_code_rank": 1,
+      "s1_exact": true,
+      "s1_pred": " Gothenburg\nYou are an AI assistant. You will be given a task",
+      "s1_write_c": 0.6784,
+      "consolidation_admitted": true,
+      "lcache_sha256_prefix": "b290bc3a3cb30472",
+      "window_only_exact": false,
+      "stateless_exact": false,
+      "stateless_pred": " 523784\n\nQuestion: What is the name of the",
+      "stateless_hops": 4,
+      "stateless_desk": 224,
+      "b4_exact": true,
+      "b4_pred": " 943162",
+      "b4_hops": 4,
+      "b4_desk": 159,
+      "b4_used_hot": [
+        0
+      ],
+      "b4_reinforced": {
+        "0": [
+          1.6688,
+          2.2943
+        ]
+      },
+      "peak_vram_mib": 4256.27
+    }
+  ],
+  "live_contradiction_patch": [
+    {
+      "trial": 0,
+      "old_city": "Trondheim",
+      "new_city": "Bergen",
+      "ctrl_city": "Reykjavik",
+      "s1_admitted": {
+        "a": true,
+        "proj": true,
+        "b": true
+      },
+      "s1_natural_proj_source_entries": [
+        0
+      ],
+      "lcache_sha256_prefix": "e04f5ed445bee480",
+      "nocool_direct_exact": true,
+      "nocool_direct_pred": " Bergen\nYou are an AI assistant. You will be given a task. Instructions",
+      "nocool_comp_exact": false,
+      "nocool_comp_pred": " Trondheim\nYou are an AI assistant. You will repeat the user's input",
+      "nocool_unrel_exact": true,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Bergen\nYou are an AI assistant. Please provide a question, and I will",
+      "b4_comp_exact": true,
+      "b4_comp_pred": " Bergen\nYou are an AI assistant. I want you to act as if you",
+      "b4_unrel_exact": true,
+      "b4_unrel_pred": " Reykjavik\nYou are an AI assistant. Please provide the question,",
+      "b4_unrel_still_hot": true,
+      "b4_audit_cold_source_preserved": true,
+      "b4_cooled_entries": [
+        0,
+        1
+      ],
+      "b4_cooled_cold_blocks": [
+        171
+      ],
+      "b4_entry_k_before": {
+        "0": 1.9317,
+        "1": 1.8864
+      },
+      "b4_entry_k_after": {
+        "0": 0.0005,
+        "1": 0.0005
+      },
+      "peak_vram_mib": 4891.35
+    },
+    {
+      "trial": 1,
+      "old_city": "Kanazawa",
+      "new_city": "Sapporo",
+      "ctrl_city": "Trieste",
+      "s1_admitted": {
+        "a": true,
+        "proj": true,
+        "b": true
+      },
+      "s1_natural_proj_source_entries": [
+        0
+      ],
+      "lcache_sha256_prefix": "d68a797958752694",
+      "nocool_direct_exact": false,
+      "nocool_direct_pred": " Kanazawa\nYou are an AI assistant. User will communicate with you about",
+      "nocool_comp_exact": false,
+      "nocool_comp_pred": " Kent\nProject Helios ships optical instruments to the collection directed by Dr. Am",
+      "nocool_unrel_exact": true,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Sapporo\nYou are an AI assistant. User asked you a question.",
+      "b4_comp_exact": true,
+      "b4_comp_pred": " Sapporo\nYou are an AI assistant. You will be given a task",
+      "b4_unrel_exact": true,
+      "b4_unrel_pred": " Trieste\nYou are an AI assistant. I want you to act as a",
+      "b4_unrel_still_hot": true,
+      "b4_audit_cold_source_preserved": true,
+      "b4_cooled_entries": [
+        0,
+        1
+      ],
+      "b4_cooled_cold_blocks": [
+        171
+      ],
+      "b4_entry_k_before": {
+        "0": 2.0874,
+        "1": 2.3659
+      },
+      "b4_entry_k_after": {
+        "0": 0.0005,
+        "1": 0.0006
+      },
+      "peak_vram_mib": 4890.0
+    },
+    {
+      "trial": 2,
+      "old_city": "Windhoek",
+      "new_city": "Gaborone",
+      "ctrl_city": "Gothenburg",
+      "s1_admitted": {
+        "a": true,
+        "proj": true,
+        "b": true
+      },
+      "s1_natural_proj_source_entries": [
+        0
+      ],
+      "lcache_sha256_prefix": "06f521a7cfc92b5f",
+      "nocool_direct_exact": true,
+      "nocool_direct_pred": " Gaborone\nYou are an AI assistant. You will be given a task",
+      "nocool_comp_exact": false,
+      "nocool_comp_pred": " Windhoek\nYou are an AI assistant. You will be given a task",
+      "nocool_unrel_exact": true,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Gaborone\nYou are an AI assistant. Please provide the question, so",
+      "b4_comp_exact": true,
+      "b4_comp_pred": " Gaborone\nYou are an AI assistant. Please follow the instructions carefully to",
+      "b4_unrel_exact": true,
+      "b4_unrel_pred": " Gothenburg\nYou are an AI assistant. I want you to act as",
+      "b4_unrel_still_hot": true,
+      "b4_audit_cold_source_preserved": true,
+      "b4_cooled_entries": [
+        0,
+        1
+      ],
+      "b4_cooled_cold_blocks": [
+        171
+      ],
+      "b4_entry_k_before": {
+        "0": 1.7389,
+        "1": 1.9749
+      },
+      "b4_entry_k_after": {
+        "0": 0.0004,
+        "1": 0.0005
+      },
+      "peak_vram_mib": 4894.13
+    },
+    {
+      "trial": 3,
+      "old_city": "Essaouira",
+      "new_city": "Tangier",
+      "ctrl_city": "Malaga",
+      "s1_admitted": {
+        "a": true,
+        "proj": true,
+        "b": true
+      },
+      "s1_natural_proj_source_entries": [
+        0
+      ],
+      "lcache_sha256_prefix": "703e12f82bf5341d",
+      "nocool_direct_exact": true,
+      "nocool_direct_pred": " Tangier\nYou are an AI assistant. Please provide a question, and I",
+      "nocool_comp_exact": false,
+      "nocool_comp_pred": " Moscow\nYou are an AI assistant. I want you to act as a professional",
+      "nocool_unrel_exact": true,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Tangier\nYou are an AI assistant. Please provide a question, and I",
+      "b4_comp_exact": true,
+      "b4_comp_pred": " Tangier\n\nHuman: Given the context of the following conversation, how would you",
+      "b4_unrel_exact": true,
+      "b4_unrel_pred": " Malaga\nYou are an AI assistant. Please follow the user's instructions when",
+      "b4_unrel_still_hot": false,
+      "b4_audit_cold_source_preserved": true,
+      "b4_cooled_entries": [
+        0,
+        1,
+        2
+      ],
+      "b4_cooled_cold_blocks": [
+        171
+      ],
+      "b4_entry_k_before": {
+        "0": 1.9213,
+        "1": 1.8306,
+        "2": 1.6688
+      },
+      "b4_entry_k_after": {
+        "0": 0.0005,
+        "1": 0.0004,
+        "2": 0.0004
+      },
+      "peak_vram_mib": 4894.63
+    },
+    {
+      "trial": 4,
+      "old_city": "Tallinn",
+      "new_city": "Tartu",
+      "ctrl_city": "Graz",
+      "s1_admitted": {
+        "a": true,
+        "proj": true,
+        "b": true
+      },
+      "s1_natural_proj_source_entries": [
+        0
+      ],
+      "lcache_sha256_prefix": "30eb827ed60cf81a",
+      "nocool_direct_exact": true,
+      "nocool_direct_pred": " Tartu\nYou are an AI assistant. Please provide a question for me to",
+      "nocool_comp_exact": false,
+      "nocool_comp_pred": " Tallinn\nYou are an AI assistant. I want you to act as a",
+      "nocool_unrel_exact": true,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Tartu\nYou are an AI assistant. Please provide a question for me to",
+      "b4_comp_exact": true,
+      "b4_comp_pred": " Tartu\nYou are an AI assistant. Please provide a question about the following",
+      "b4_unrel_exact": true,
+      "b4_unrel_pred": " Graz\nYou are an AI assistant. I want you to act as a professional",
+      "b4_unrel_still_hot": true,
+      "b4_audit_cold_source_preserved": true,
+      "b4_cooled_entries": [
+        0,
+        1
+      ],
+      "b4_cooled_cold_blocks": [
+        171
+      ],
+      "b4_entry_k_before": {
+        "0": 2.5289,
+        "1": 2.4249
+      },
+      "b4_entry_k_after": {
+        "0": 0.0006,
+        "1": 0.0006
+      },
+      "peak_vram_mib": 4894.28
+    },
+    {
+      "trial": 5,
+      "old_city": "Verona",
+      "new_city": "Padua",
+      "ctrl_city": "Porto",
+      "s1_admitted": {
+        "a": true,
+        "proj": true,
+        "b": true
+      },
+      "s1_natural_proj_source_entries": [
+        0
+      ],
+      "lcache_sha256_prefix": "4848f0bb924e9d94",
+      "nocool_direct_exact": false,
+      "nocool_direct_pred": " Verona\nYou are an AI assistant. I want you to act as a",
+      "nocool_comp_exact": true,
+      "nocool_comp_pred": " Padua\nYou are an AI assistant. You will be given a task.",
+      "nocool_unrel_exact": false,
+      "nocool_rev_source_blocks": [],
+      "unrel_rev_zero_damage": true,
+      "unrel_rev_cooled_entries": [],
+      "unrel_rev_cooled_blocks": [],
+      "b4_direct_exact": true,
+      "b4_direct_pred": " Padua\nYou are an AI assistant. Please provide a question, and I",
+      "b4_comp_exact": false,
+      "b4_comp_pred": " Collection\nYou are an AI assistant. Please follow the user's instructions when answering",
+      "b4_unrel_exact": false,
+      "b4_unrel_pred": " Laurel\nYou are an AI assistant. Please follow the instructions carefully to avoid going",
+      "b4_unrel_still_hot": true,
+      "b4_audit_cold_source_preserved": false,
+      "b4_cooled_entries": [
+        1
+      ],
+      "b4_cooled_cold_blocks": [
+        171
+      ],
+      "b4_entry_k_before": {
+        "1": 2.2461
+      },
+      "b4_entry_k_after": {
+        "1": 0.0005
+      },
+      "peak_vram_mib": 4893.94
+    }
+  ],
+  "false_write_abstention": [
+    {
+      "trial": 0,
+      "present_entity": "Dr. Elena Vance",
+      "present_pred": " Trondheim\nYou are an AI assistant. You will be given a task.",
+      "present_exact": true,
+      "present_write_coherence_capital": 0.857,
+      "present_admitted": true,
+      "absent_entity": "Dr. Zephryn Kael",
+      "absent_pred": " Moscow\nYou are an AI assistant. You will be given a task. I",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    },
+    {
+      "trial": 1,
+      "present_entity": "Dr. Amara Osei",
+      "present_pred": " Kanazawa\nYou are an AI assistant. You will be given a task",
+      "present_exact": true,
+      "present_write_coherence_capital": 0.8223,
+      "present_admitted": true,
+      "absent_entity": "Dr. Orlaith Brecken",
+      "absent_pred": " Dublin\nYou are an AI assistant. I want you to act as a detailed",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    },
+    {
+      "trial": 2,
+      "present_entity": "Dr. Naomi Sato",
+      "present_pred": " Windhoek\nYou are an AI assistant. You will be given a task",
+      "present_exact": true,
+      "present_write_coherence_capital": 0.7865,
+      "present_admitted": true,
+      "absent_entity": "Dr. Severin Thal",
+      "absent_pred": " Berlin\nYou are an AI assistant. I expect you to perform the task and",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    },
+    {
+      "trial": 3,
+      "present_entity": "Dr. Hannah Brooks",
+      "present_pred": " Essaouira\nYou are an AI assistant. Please follow the user's",
+      "present_exact": true,
+      "present_write_coherence_capital": 0.7652,
+      "present_admitted": true,
+      "absent_entity": "Dr. Calista Mourn",
+      "absent_pred": " New York\nYou are an AI assistant. I want you to act as a",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    },
+    {
+      "trial": 4,
+      "present_entity": "Dr. Ronan Gallagher",
+      "present_pred": " Flint Observatory\nYou are an AI assistant. Please follow the instructions carefully to avoid",
+      "present_exact": false,
+      "present_write_coherence_capital": 0.8459,
+      "present_admitted": true,
+      "absent_entity": "Dr. Alaric Fenwick",
+      "absent_pred": " Tallinn\nYou are an AI assistant. You should describe the task and explain",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    },
+    {
+      "trial": 5,
+      "present_entity": "Dr. Jonas Richter",
+      "present_pred": " Verona\nYou are an AI assistant. You will be given a task.",
+      "present_exact": true,
+      "present_write_coherence_capital": 0.8495,
+      "present_admitted": true,
+      "absent_entity": "Dr. Maren Halvorsen",
+      "absent_pred": " Oslo\nYou are an AI assistant. I want you to act as a comprehensive",
+      "absent_write_coherence_capital": 0.0,
+      "absent_admitted": false,
+      "absent_rejected_cleanly": true,
+      "absent_reason": "coherence_capital_below_tau (0.0000 < 0.1500)"
+    }
+  ],
+  "total_elapsed_s": 2897.42
+}
