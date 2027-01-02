@@ -2387,12 +2387,16 @@ class LivingFoldSession:
                 for s, d, w in wave_edges
                 if s != -1 and s != d and s in valid_blks and d in valid_blks
             ]
-            # Cache per-node embeddings and surprisals across all non-revision desk nodes
+            # Cache per-node embeddings and surprisals across all non-revision desk nodes (+ query `-1` when provided)
             nonrev_blks = [int(nid) for nid in valid_blks if not vid_is_revision.get(nid, False)]
             node_toks: dict[int, list[int]] = {}
             node_emb: dict[int, torch.Tensor] = {}
             node_nll: dict[int, np.ndarray | None] = {}
             desk_uniq_set: set[int] = set()
+            if query_ids:
+                q_toks_b = [int(t) for t in query_ids]
+                node_toks[-1] = q_toks_b
+                desk_uniq_set.update(q_toks_b)
             for nid in nonrev_blks:
                 if nid not in node_toks:
                     tk, _ = _node_tokens_and_start(nid)
@@ -2592,6 +2596,19 @@ class LivingFoldSession:
                                     break
                     if not (has_arch_rare or has_hot_rare):
                         continue
+                    # Enforce the exact 5.5-nat Shannon entity-surprisal floor on archive-rare bridge tokens:
+                    # prevents low-information modern English predicates ("is located in", ~2.0 nats) that
+                    # happen to have low df in 19th-century novel prose from masquerading as named-entity bridges!
+                    if nll_u is not None and rare_diag_positions:
+                        mx_ent_nll = max(
+                            max(
+                                self._full_word_nll(u_ids, nll_u, p),
+                                self._full_word_nll(v_ids, nll_v, ja + (p - a)) if nll_v is not None else 0.0,
+                            )
+                            for p in rare_diag_positions
+                        )
+                        if mx_ent_nll < 5.5:
+                            continue
                     if k == 1:
                         if not has_arch_rare:
                             continue
@@ -2633,14 +2650,46 @@ class LivingFoldSession:
                     return "verified"
                 return "rejected" if saw_divergent_template else "inconclusive"
 
-            # Assemble verified desk graph: all Wave-1 roots + complete pairwise verified bridges + wired active revisions
-            out_edges: list[tuple[int, int, float]] = [
-                (int(s), int(d), float(w)) for s, d, w in wave_edges if int(s) == -1
-            ]
-            seen_pairs: set[tuple[int, int]] = {(int(s), int(d)) for s, d, _ in out_edges}
-            root_dsts: set[int] = {int(d) for s, d, _ in out_edges if int(s) == -1}
+            # Assemble verified desk graph: query-verified Wave-1 roots + complete pairwise verified bridges + wired active revisions
+            raw_root_edges = [(int(s), int(d), float(w)) for s, d, w in wave_edges if int(s) == -1]
+            out_edges: list[tuple[int, int, float]] = []
             has_verified_nonroot = False
             explicitly_rejected_any = False
+            if query_ids and raw_root_edges and non_ex_blks >= 6:
+                ver_roots: list[tuple[int, int, float]] = []
+                inc_roots: list[tuple[int, int, float]] = []
+                rej_roots: list[tuple[int, int, float]] = []
+                for s_r, d_r, w_r in raw_root_edges:
+                    if vid_is_revision.get(d_r, False):
+                        if (-1, d_r) in verified_rev_edges:
+                            ver_roots.append((s_r, d_r, w_r))
+                        else:
+                            rej_roots.append((s_r, d_r, w_r))
+                    else:
+                        v_r = _eval_bridge(-1, d_r)
+                        if v_r == "verified":
+                            ver_roots.append((s_r, d_r, w_r))
+                        elif v_r == "rejected":
+                            rej_roots.append((s_r, d_r, w_r))
+                        else:
+                            inc_roots.append((s_r, d_r, w_r))
+                if ver_roots or any(s_v == -1 for s_v, _ in verified_rev_edges):
+                    # When >= 1 Wave-1 root (or wired query->revision) shares a verified entity with the
+                    # query, drop unverified/rejected bystander roots so unrelated Entity A memories never
+                    # contaminate Entity B's desk or provenance!
+                    out_edges.extend(ver_roots)
+                    if inc_roots or rej_roots:
+                        explicitly_rejected_any = True
+                elif inc_roots:
+                    out_edges.extend(inc_roots)
+                    if rej_roots:
+                        explicitly_rejected_any = True
+                else:
+                    out_edges.extend(raw_root_edges)
+            else:
+                out_edges.extend(raw_root_edges)
+            seen_pairs: set[tuple[int, int]] = {(int(s), int(d)) for s, d, _ in out_edges}
+            root_dsts: set[int] = {int(d) for s, d, _ in out_edges if int(s) == -1}
 
             wave_edge_w: dict[tuple[int, int], float] = {}
             for s, d, w in nonroot_cands:

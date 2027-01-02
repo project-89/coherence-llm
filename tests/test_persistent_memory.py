@@ -1922,6 +1922,14 @@ def test_b4_v153_active_revision_wiring_twin_divergence_scale_free_q2_and_step2_
     assert (-1, -1001) not in {(s, d) for s, d, _ in e_qunr}, (
         f"Query-to-revision subject wiring leaked on unrelated query: {e_qunr}"
     )
+    # Root Twin-Template Divergence: querying `Dr Marcus Reid` MUST sever false Wave-1 root `(-1 -> 3)`
+    # (`Dr Elena Vance`) while keeping true root `(-1 -> 7)` (`Dr Marcus Reid`), preventing bystander
+    # Entity B from inheriting Entity A's provenance!
+    e_qroot, ver_qroot = hk_qunr([3, 7], {3: b_ivs[3], 7: b_ivs[7]}, {}, {}, [(-1, 3, 1.0), (-1, 7, 1.0)])
+    qroot_pairs = {(s, d) for s, d, _ in e_qroot}
+    assert ver_qroot is True and (-1, 7) in qroot_pairs and (-1, 3) not in qroot_pairs, (
+        f"Root twin-template divergence failed to sever unrelated Dr Elena Vance root: {e_qroot}"
+    )
 
     # (b) Scale-free Stage-2 Q2 revision gate: diluted raw_pk=0.09 < 0.16 still cools blk 5, while unrelated stays immune!
     orig_s2 = eng._stage2_q2_minidesk
